@@ -426,6 +426,9 @@ def make_qemu_cmd(
     audio_capture: Path | None = None,
     audio_ac97: bool = False,
     audio_usb: bool = False,
+    cpu_model: str | None = None,
+    cpu_cores: int = 1,
+    cpu_threads: int = 1,
 ) -> list[str]:
     cmd = [
         qemu_bin,
@@ -447,6 +450,15 @@ def make_qemu_cmd(
         "none",
         "-no-reboot",
     ]
+
+    if cpu_cores < 1 or cpu_threads not in (1, 2) or cpu_cores * cpu_threads > 64:
+        raise ValueError("CPU topology requires 1..64 logical CPUs and 1 or 2 threads/core")
+    if cpu_model is not None:
+        if not cpu_model.strip():
+            raise ValueError("CPU model must not be empty")
+        cmd.extend(["-cpu", cpu_model])
+    if cpu_cores != 1 or cpu_threads != 1:
+        cmd.extend(["-smp", f"{cpu_cores * cpu_threads},sockets=1,cores={cpu_cores},threads={cpu_threads}"])
 
     if networking:
         # E1000 NIC on QEMU user-mode networking (SLIRP): the guest gets a

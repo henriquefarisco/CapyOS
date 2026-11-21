@@ -46,7 +46,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\scripts\hyperv_host_preflight.p
   - eventos `Hyper-V-Worker` e `VMMS` quando `-IncludeEvents` for usado
 
 ### Disco
-- Use VHD fixo (`.vhd`) conectado em SCSI.
+- Provisione a imagem de origem em VHD fixo. Para o boot Gen2, converta uma cópia para VHDX fixo e conecte o VHDX em SCSI.
 - O fluxo oficial usa provisionamento GPT/ESP/BOOT/DATA via script.
 
 ## 2) Provisionar disco GPT no WSL
@@ -73,7 +73,7 @@ wsl -e bash -lc "cd /mnt/d/Projetos/CapyOS && make iso-uefi && python3 tools/scr
 
 Notas:
 - nao precisa `sudo`
-- confirme que `--img` aponta para o mesmo disco anexado na VM
+- confirme que `--img` aponta para a imagem de origem descartável e desconectada
 - se optar por `--volume-key`, o script agora exige
   `--allow-plain-volume-key` para deixar explicito que isso e apenas de
   laboratorio/smoke
@@ -82,6 +82,14 @@ Notas:
 ```bash
 cd /mnt/d/Projetos/CapyOS
 make inspect-disk IMG='/mnt/c/ProgramData/Microsoft/Windows/Virtual Hard Disks/CapyOSGen2.vhd'
+```
+
+Em PowerShell elevado, o coletor converte a origem para um VHDX novo,
+cria uma VM Gen2 e recolhe a saída da COM1 e dos comandos. A configuração
+da VM é removida ao final. Logs ficam em `build/ci/hyperv/<id>/`.
+
+```powershell
+.\tools\scripts\capture_hyperv_gen2_boot.ps1 -BaseVhd .\build\compat-intel-hyperv\base.vhd
 ```
 
 ## 3) Boot esperado

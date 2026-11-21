@@ -13,7 +13,7 @@ This runbook defines the first lab gate for resuming the Hyper-V compatibility t
 
 1. Use a Generation 2 VM.
 2. Disable Secure Boot unless the loader is signed for the selected template.
-3. Use a fixed VHD attached through SCSI.
+3. Attach a fixed VHDX through SCSI. Provision and inspect the offline fixed VHD source first, then convert it to VHDX. Hyper-V on Windows 11 rejected the legacy VHD container for this Gen2 VM.
 4. Use the synthetic `Network Adapter`; do not use a legacy NIC for Gen2.
 5. Configure serial/COM capture when available.
 6. Keep dynamic memory disabled for the first baseline pass.
@@ -26,15 +26,29 @@ powershell -ExecutionPolicy Bypass -File .\tools\scripts\hyperv_host_preflight.p
 
 ## Build and provision
 
-From the CapyOS workspace:
+For the automated English wizard, prepare a fresh lab disk in WSL:
 
 ```bash
-make all64 iso-uefi
-make provision-vhd IMG='<fixed-vhd-path>'
-make inspect-disk IMG='<fixed-vhd-path>'
+set -e
+make all64 iso-uefi manifest64 TOOLCHAIN64=elf
+mkdir -p build/ci
+lab=$(mktemp -d build/ci/hyperv-source.XXXXXX)
+python3 tools/scripts/provision_gpt.py --img "$lab/disk.img" \
+  --bootx64 build/boot/uefi_loader.efi --kernel build/capyos64.bin \
+  --manifest build/manifest.bin --language en --keyboard-layout us \
+  --volume-key CAPYOS-HYPERV-LAB-2026-0001 --allow-plain-volume-key --confirm
+qemu-img convert -f raw -O vpc -o subformat=fixed,force_size=on "$lab/disk.img" "$lab/base.vhd"
+python3 tools/scripts/inspect_disk.py "$lab/base.vhd"
+wslpath -w "$lab/base.vhd"
 ```
 
-`provision-vhd` must point at the same fixed VHD attached to the VM.
+In elevated Windows PowerShell, pass the path printed above to
+`tools/scripts/capture_hyperv_gen2_boot.ps1 -BaseVhd <path>`. The collector
+records the source SHA-256 and GPT layout, converts a copy to fixed VHDX,
+provisions the administrator, and collects the diagnostics below. On the second
+cold boot it authenticates again and reads the marker from the first boot.
+Logs and the per-boot verdict are in `build/ci/hyperv/<run-id>/`. The optional
+`-ExercisePromotion` also requests a native runtime step and network refresh.
 
 ## Boot evidence to capture
 

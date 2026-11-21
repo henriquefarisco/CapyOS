@@ -90,6 +90,17 @@ def test_accepts_json_preflight() -> None:
     require(result.failure_focus == "baseline accepted", "accepted focus should be stable")
 
 
+def test_preflight_secure_boot_enum() -> None:
+    for state, off in (("Off", True), ("On", False), ("Offline", False)):
+        text = f"Hyper-V preflight\ngeneration=2\ndynamic_memory_enabled=False\nsecure_boot={state}\n"
+        data = json.dumps({"hyperv_module": "Hyper-V", "vm": {
+            "generation": 2, "dynamic_memory_enabled": False, "secure_boot": state}})
+        for preflight in (text, data):
+            result = validate_evidence(BASE_EVIDENCE + preflight, require_host_preflight=True)
+            require(result.host_preflight_checks["secure_boot_off"] is off,
+                    f"unexpected secure boot result for {state}")
+
+
 def test_rejects_incomplete_json_preflight() -> None:
     incomplete = json.dumps({"hyperv_module": "Hyper-V", "vm": {"generation": 2}})
     result = validate_evidence(
@@ -673,6 +684,7 @@ def test_validation_profile() -> None:
 def main() -> int:
     tests = (
         test_accepts_json_preflight,
+        test_preflight_secure_boot_enum,
         test_rejects_incomplete_json_preflight,
         test_expectation_aliases,
         test_kernel_loader_failure_detection,

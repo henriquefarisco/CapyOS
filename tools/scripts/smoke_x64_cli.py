@@ -100,7 +100,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--verbose", action="store_true", help="Print live serial output")
     parser.add_argument("--check-acpi-power", action="store_true",
                         help="Require ACPI discovery/timer and power-status on both boots")
-    return parser.parse_args()
+    parser.add_argument("--artifact-dir", type=Path, default=Path("build"),
+                        help="Directory with boot/uefi_loader.efi, capyos64.bin and manifest.bin")
+    parser.add_argument("--cpu-model", help="Explicit QEMU CPU model; emulation is not physical certification")
+    parser.add_argument("--cpu-cores", type=int, default=1)
+    parser.add_argument("--cpu-threads", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--require-native-nvme", action="store_true",
+                        help="Require native GPT DATA selection and promotion on both boots")
+    args = parser.parse_args()
+    if args.require_native_nvme and (args.storage_bus != "nvme" or args.boot_perf_only):
+        parser.error("--require-native-nvme requires two boots on --storage-bus nvme")
+    return args
 
 
 
@@ -121,6 +131,14 @@ def check_acpi_power(session, timeout: float) -> None:
             raise RuntimeError(f"power-status missing {expected!r}")
     run_cmd(session, "power-status invalid", timeout, expect="Usage: power-status")
     print("[ok] ACPI power-status and unsupported capabilities verified")
+
+
+def check_native_nvme(session) -> None:
+    markers = ("[storage] NVMe nativo detectado: DATA pronta via gpt-data.",
+               "[storage] Promovendo backend nativo para volume DATA")
+    for marker in markers:
+        if marker not in session.text():
+            raise RuntimeError(f"native NVMe evidence missing: {marker}")
 
 
 def run_boot1(
@@ -144,6 +162,9 @@ def run_boot1(
         memory_mb=parsed.memory,
         storage_bus=parsed.storage_bus,
         verbose=parsed.verbose,
+        cpu_model=parsed.cpu_model,
+        cpu_cores=parsed.cpu_cores,
+        cpu_threads=parsed.cpu_threads,
     )
     try:
         maybe_run_first_boot_setup(
@@ -160,6 +181,8 @@ def run_boot1(
             password=parsed.password,
             allow_desktop=True,
         )
+        if parsed.require_native_nvme:
+            check_native_nvme(session)
         if parsed.require_shell or parsed.boot_perf_only or parsed.check_acpi_power:
             mode = ensure_shell_after_login(
                 session=session,
@@ -211,6 +234,9 @@ def run_boot2(
         memory_mb=parsed.memory,
         storage_bus=parsed.storage_bus,
         verbose=parsed.verbose,
+        cpu_model=parsed.cpu_model,
+        cpu_cores=parsed.cpu_cores,
+        cpu_threads=parsed.cpu_threads,
     )
     try:
         mk = session.marker()
@@ -226,6 +252,8 @@ def run_boot2(
             password=parsed.password,
             allow_desktop=True,
         )
+        if parsed.require_native_nvme:
+            check_native_nvme(session)
         if parsed.require_shell or parsed.check_acpi_power:
             mode = ensure_shell_after_login(
                 session=session,
@@ -275,7 +303,7 @@ def main() -> int:
     ovmf_vars_runtime: Path | None = None
     try:
         run_build_if_requested(repo_root, parsed.build)
-        bootx64, kernel, manifest = validate_installed_disk_artifacts(repo_root)
+        bootx64, kernel, manifest = validate_installed_disk_artifacts(repo_root, artifact_dir=parsed.artifact_dir)
         provision_disk(
             repo_root=repo_root,
             disk_path=disk_path,

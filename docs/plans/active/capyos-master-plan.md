@@ -1,25 +1,25 @@
 # CapyOS — Master Plan sequencial
 
-**Candidata 2026-11-17:** `0.11.4+20261117` prepara a publicacao da fatia 11A.
-A Latest publicada permanece `0.11.3+20261004` ate a promocao assinada.
-ABIs, pins e ancoras permanecem iguais; Hyper-V e hardware real nao estao certificados.
-[Notas e gates da candidata](../../releases/capyos-0.11.4+20261117.md).
+**Release publicada em 2026-11-17.** A versão estável `0.11.4+20261117` entrega a fatia 11A.
+Os 12 arquivos da Latest imutável foram verificados. A atualização de 0.11.3 passou
+em quatro boots VMware com rollback e confirmação. [Evidência da release](../../releases/capyos-0.11.4+20261117.md).
+Em 21 de novembro, o perfil Intel simulado passou com NVMe nativo nos dois boots.
+No Hyper-V Gen2, o segundo boot releu o arquivo gravado via EFI BlockIO no primeiro.
+O próximo critério da branch é estabelecer contato VMBus preservando o acesso a DATA.
+VMware continua sendo a plataforma oficial de release.
+[Validação Intel e Hyper-V da branch](../../operations/intel-hyperv-baseline-20261119.md).
 
-**Data de referência:** 2026-10-04 (0.11.3 stable publicada, Latest e imutável)
-**Versão atual:** `0.11.3+20261004`
-**Entrega publicada:** ponte OTA `0.11.2` e cache segmentado sem alterar CapyFS
-v2. CI, assinaturas de producao, promocao dos 14 assets e instalacao Full da ISO
-publicada no VMware passaram (run `e6f2c525aeea`).
-**Aceite de migracao:** recuperacao offline assinada de 0.10.0 -> ponte -> full
-por HTTPS passou no VMware, incluindo cinco boots, rollback/reaplicacao/cache,
-confirmacao final e recusa da mesma versao (run `8e6cdbede301`). Original e DATA
-preservados no bootstrap. O editor/manutencao do predecessor continuam limitados;
-nao se afirma bootstrap inteiramente online. [Procedimento/evidencia](../../operations/signed-offline-recovery.md).
+**Data de referência:** 2026-11-21
+**Versão atual:** `0.11.4+20261117`
+**Baseline de compatibilidade:** testar com CPU Intel 4C/8T, UEFI, NVMe e rede
+emulada. Os dispositivos físicos de referência são a placa ASUS H510M-E,
+a I219-V e a GTX 1660 SUPER. Validar separadamente boot, entrada, persistência
+StorVSC e rede NetVSC no Hyper-V. Registrar qual dispositivo cada teste executou.
 **Plataforma oficial atual de validação:** `VMware + UEFI + E1000`
 **Compatibilidade oficial planejada:** `Hyper-V + UEFI + VMBus/synthetic devices`, promovida somente após gates dedicados de boot, input, storage e rede.
 **Público alvo prioritário:** usuário desktop comum (não-técnico, experiência tipo Ubuntu/Win7 polida).
 **Status:** Etapas 1-10 publicadas; migracao offline+OTA aceita (2026-10-04).
-Etapa 11 em andamento: fatia 11A entregue localmente em 2026-11-17
+Etapa 11 em andamento: fatia 11A publicada em 2026-11-17
 (descoberta ACPI validada, PM timer real e `power-status`, QEMU + VMware).
 [Evidencia e limites](../../operations/etapa11-acpi-power-20261117.md).
 
@@ -105,7 +105,7 @@ Referências obrigatórias:
 | 8 | Release/update gate oficial + instalador polido | Concluída (0.9.2) | Etapa 7 | publicação Ed25519 imutável, ciclo A/B oficial e instalador wizard amigável |
 | 9 | Package manager + SDK + ABI estável | Concluída (0.10.0) | Etapa 8 | ecossistema instalável, ABI documentada e integração de package format desacoplado |
 | 10 | Áudio + multimídia básica | Concluída e publicada (0.11.3) | Etapa 9 | [Aceite integrado](../../operations/etapa10-acceptance-20261002.md): HDA/AC97/USB, mixer, playlist WAV/OGG e medidores |
-| 11 | WiFi + power management + suspend/resume | Em andamento; 11A entregue localmente | Etapa 10 | driver WiFi popular, WPA2/WPA3, ACPI battery, suspend S3 inicial |
+| 11 | WiFi + power management + suspend/resume | Em andamento; 11A publicada | Etapa 10 | driver WiFi popular, WPA2/WPA3, ACPI battery, suspend S3 inicial |
 | 12 | JS engine sandboxed | Bloqueada | Etapa 11 | JavaScript isolado no browser com bridge DOM controlada e engine sem syscalls diretas |
 | 13 | CapyLX L0-L5 unificado | Bloqueada | Etapa 12 | binários Linux estáticos + POSIX amplo + threads/futex/sockets, base futura para ports Linux de browsers grandes |
 | 14 | Wayland bridge + apps Linux GUI | Bloqueada | Etapa 13 | apps Linux GUI via Wayland mínimo integrados ao compositor CapyOS |

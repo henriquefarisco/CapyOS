@@ -4175,11 +4175,20 @@ smoke-x64-hyperv-boot:
 	$(MAKE) all64 iso-uefi manifest64
 	$(MAKE) provision-vhd IMG="$(IMG)"
 	$(MAKE) inspect-disk IMG="$(IMG)"
-	@echo "[manual] Boot the Hyper-V Gen2 VM attached to IMG=$(IMG)."
+	@echo "[manual] Convert the offline VHD $(IMG) to fixed VHDX before attaching it to Hyper-V Gen2."
 	@echo "[manual] Capture serial log plus: runtime-native show, net-status, net-dump-runtime, recovery-storage, info."
 	@echo "[manual] Baseline pass/fail criteria: docs/operations/hyperv-gen2-baseline-runbook.md"
 	@echo "[pending] Hyper-V boot smoke is a manual laboratory gate in this phase; attach evidence before treating it as passed."
 	@exit 2
+
+# Intel client proxy for the i3-10100F host. TCG cannot expose these five
+# Skylake features. 'enforce' rejects additional silent feature loss.
+INTEL_CLIENT_CPU = Skylake-Client-v3,pcid=off,tsc-deadline=off,invpcid=off,spec-ctrl=off,xsavec=off,enforce
+.PHONY: smoke-x64-intel-nvme
+smoke-x64-intel-nvme: all64 iso-uefi manifest64
+	CAPYOS_QEMU_ACCEL=tcg python3 tools/scripts/smoke_x64_cli.py --cpu-model $(INTEL_CLIENT_CPU) \
+		--cpu-cores 4 --cpu-threads 2 --storage-bus nvme --require-native-nvme --require-shell --check-acpi-power \
+		--disk build/ci/smoke_x64_intel_nvme.img --log build/ci/smoke_x64_intel_nvme.log
 
 smoke-x64-cli-nvme: all64 iso-uefi manifest64
 	@echo "Executando smoke test x64 (first-boot + login + persistencia) com NVMe..."

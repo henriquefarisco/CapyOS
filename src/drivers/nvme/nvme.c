@@ -9,6 +9,7 @@
 #include "drivers/storage/storage_smoke.h"
 #include "fs/block.h"
 #include "kernel/log/klog.h"
+#include "memory/vmm.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -162,18 +163,25 @@ static int nvme_admin_cmd(struct nvme_device *dev, struct nvme_sqe *cmd,
 
 /* Initialize NVMe controller */
 static int nvme_init_controller(struct nvme_device *dev, uint64_t bar_addr) {
-  dev->bar = (volatile uint8_t *)(uintptr_t)bar_addr;
-
+  /* PCI BARs are physical addresses. Firmware may place a 64-bit BAR
+   * above the kernel's identity map. Read CAP through a device mapping
+   * before deriving the extent up to the I/O queue 1 completion doorbell. */
+  volatile uint8_t *cap = vmm_map_device(bar_addr, 8);
+  if (!cap) {
+    klog(KLOG_ERROR, "[nvme] CAP mapping failed");
+    return -1;
+  }
   klog_hex(KLOG_INFO, "[nvme] BAR0=", bar_addr);
-
-  /* Read capabilities */
-  dev->cap_lo = mmio_read32(dev->bar + NVME_CAP);
-  dev->cap_hi = mmio_read32(dev->bar + NVME_CAP + 4);
-
-  /* Doorbell stride = 2^(2+DSTRD), DSTRD is bits 35:32 of CAP (bits 3:0 of
-   * cap_hi) */
+  dev->cap_lo = mmio_read32(cap + NVME_CAP);
+  dev->cap_hi = mmio_read32(cap + NVME_CAP + 4);
   uint32_t dstrd = dev->cap_hi & 0xF;
-  dev->doorbell_stride = 4 << dstrd;
+  dev->doorbell_stride = 4u << dstrd;
+  size_t extent = 0x1000u + 3u * dev->doorbell_stride + sizeof(uint32_t);
+  dev->bar = vmm_map_device(bar_addr, extent);
+  if (!dev->bar) {
+    klog(KLOG_ERROR, "[nvme] register mapping failed");
+    return -1;
+  }
 
   klog_hex(KLOG_INFO, "[nvme] CAP_hi=", dev->cap_hi);
   klog_hex(KLOG_INFO, "[nvme] CAP_lo=", dev->cap_lo);
@@ -777,20 +785,23 @@ int nvme_init(void) {
   klog_hex(KLOG_INFO, "[nvme] found NVMe device=", pci_dev.device);
   klog_hex(KLOG_INFO, "[nvme] found NVMe function=", pci_dev.function);
 
-  /* Enable bus mastering and memory access */
-  uint16_t cmd = pci_config_read16(pci_dev.bus, pci_dev.device,
-                                   pci_dev.function, PCI_COMMAND);
-  cmd |= PCI_CMD_MEMORY_SPACE | PCI_CMD_BUS_MASTER;
-  pci_config_write16(pci_dev.bus, pci_dev.device, pci_dev.function, PCI_COMMAND,
-                     cmd);
-
-  /* Get BAR0 (NVMe memory-mapped registers) */
-  uint64_t bar0 =
-      pci_read_bar64(pci_dev.bus, pci_dev.device, pci_dev.function, 0);
-  if (bar0 == 0) {
-    klog(KLOG_ERROR, "[nvme] BAR0 is zero");
+  uint32_t raw = pci_config_read32(pci_dev.bus, pci_dev.device,
+                                   pci_dev.function, PCI_BAR0);
+  if ((raw & 7u) != 0 && (raw & 7u) != 4u) {
+    klog(KLOG_ERROR, "[nvme] BAR0 is not a 32/64-bit memory resource");
     return -1;
   }
+  uint64_t bar0 =
+      pci_read_bar64(pci_dev.bus, pci_dev.device, pci_dev.function, 0);
+  if (!bar0 || (bar0 & (NVME_PAGE_SIZE - 1u))) {
+    klog(KLOG_ERROR, "[nvme] invalid BAR0 address");
+    return -1;
+  }
+
+  uint16_t cmd = pci_config_read16(pci_dev.bus, pci_dev.device,
+                                   pci_dev.function, PCI_COMMAND);
+  pci_config_write16(pci_dev.bus, pci_dev.device, pci_dev.function, PCI_COMMAND,
+                     cmd | PCI_CMD_MEMORY_SPACE | PCI_CMD_BUS_MASTER);
 
   /* Initialize controller */
   if (nvme_init_controller(&g_nvme_dev, bar0) != 0) {

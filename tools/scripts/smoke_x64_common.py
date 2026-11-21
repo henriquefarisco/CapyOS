@@ -336,6 +336,9 @@ def boot_with_session(
     audio_capture: Path | None = None,
     audio_ac97: bool = False,
     audio_usb: bool = False,
+    cpu_model: str | None = None,
+    cpu_cores: int = 1,
+    cpu_threads: int = 1,
 ) -> SmokeSession:
     port = choose_free_port()
     cmd = make_qemu_cmd(
@@ -355,7 +358,11 @@ def boot_with_session(
         extra_disks=extra_disks,
         audio_ac97=audio_ac97,
         audio_usb=audio_usb,
+        cpu_model=cpu_model,
+        cpu_cores=cpu_cores,
+        cpu_threads=cpu_threads,
     )
+    print("[info] QEMU command:", cmd, flush=True)
     session = SmokeSession(
         cmd=cmd,
         serial_port=port,

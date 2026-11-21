@@ -7,13 +7,13 @@ CapyOS e um sistema operacional experimental, open source, focado na trilha
 grafico, login, shell, filesystem CAPYFS, rede, criptografia e um pipeline de
 release validado por testes automatizados.
 
-Versao de referencia: `0.11.4` (build `0.11.4+20261117`; canal `stable`; candidata em validacao para publicacao; ver `VERSION.yaml`)
+Versao de referencia: `0.11.4` (build `0.11.4+20261117`; canal `stable`; Latest assinada e imutavel; ver `VERSION.yaml`)
 
-A candidata acrescenta descoberta ACPI validada e o diagnostico `power-status`.
+A versao acrescenta descoberta ACPI validada e o diagnostico `power-status`.
 Hyper-V e hardware fisico ainda exigem gates dedicados. Clientes 0.10.0 precisam
 da recuperacao offline assinada pela ponte 0.11.2 antes de receber kernels maiores;
 ver [procedimento e limites](docs/operations/signed-offline-recovery.md).
-[Notas da candidata](docs/releases/capyos-0.11.4+20261117.md).
+[Notas da release](docs/releases/capyos-0.11.4+20261117.md).
 
 ## Destaques
 

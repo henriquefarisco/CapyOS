@@ -97,8 +97,8 @@ HOST_PREFLIGHT_CHECKS = {
         re.compile(r'"generation"\s*:\s*2\b', re.IGNORECASE),
     ),
     "secure_boot_off": (
-        re.compile(r"\bsecure_boot\s*=\s*False\b", re.IGNORECASE),
-        re.compile(r'"secure_boot"\s*:\s*false\b', re.IGNORECASE),
+        re.compile(r"^\s*secure_boot\s*=\s*(?:False|Off)\s*$", re.IGNORECASE | re.MULTILINE),
+        re.compile(r'"secure_boot"\s*:\s*(?:false\b|"off")', re.IGNORECASE),
     ),
     "dynamic_memory_off": (
         re.compile(r"\bdynamic_memory_enabled\s*=\s*False\b", re.IGNORECASE),
