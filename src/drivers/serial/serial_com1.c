@@ -6,8 +6,19 @@
 #include "drivers/io.h"
 
 #define COM1_PORT 0x3F8
+#define COM1_TX_MAX_SPINS 4096u
+
+static int g_com1_absent = 0;
+static int g_com1_tx_stalled = 0;
 
 void com1_init(void) {
+  uint8_t lsr = inb(COM1_PORT + 5);
+  g_com1_tx_stalled = 0;
+  if (lsr == 0xFFu) {
+    g_com1_absent = 1;
+    return;
+  }
+  g_com1_absent = 0;
   outb(COM1_PORT + 1, 0x00); /* Disable interrupts */
   outb(COM1_PORT + 3, 0x80); /* Enable DLAB (set baud rate divisor) */
   outb(COM1_PORT + 0, 0x03); /* Divisor lo: 38400 baud */
@@ -18,17 +29,40 @@ void com1_init(void) {
 }
 
 void com1_putc(char c) {
-  for (unsigned spin = 0; spin < 200000; ++spin) {
-    if (inb(COM1_PORT + 5) & 0x20) {
+  uint8_t lsr = 0;
+  if (g_com1_absent) {
+    return;
+  }
+  lsr = inb(COM1_PORT + 5);
+  if (lsr == 0xFFu) {
+    g_com1_absent = 1;
+    return;
+  }
+  if (lsr & 0x20u) {
+    g_com1_tx_stalled = 0;
+    outb(COM1_PORT, (unsigned char)c);
+    return;
+  }
+  if (g_com1_tx_stalled) {
+    return;
+  }
+  for (unsigned spin = 0; spin < COM1_TX_MAX_SPINS; ++spin) {
+    lsr = inb(COM1_PORT + 5);
+    if (lsr == 0xFFu) {
+      g_com1_absent = 1;
+      return;
+    }
+    if (lsr & 0x20u) {
       outb(COM1_PORT, (unsigned char)c);
       return;
     }
     __asm__ volatile("pause");
   }
+  g_com1_tx_stalled = 1;
 }
 
 void com1_puts(const char *s) {
-  if (!s) return;
+  if (!s || g_com1_absent) return;
   while (*s) {
     if (*s == '\n')
       com1_putc('\r');
@@ -37,9 +71,21 @@ void com1_puts(const char *s) {
 }
 
 int com1_data_ready(void) {
-  return (inb(COM1_PORT + 5) & 0x01) ? 1 : 0;
+  uint8_t lsr = 0;
+  if (g_com1_absent) {
+    return 0;
+  }
+  lsr = inb(COM1_PORT + 5);
+  if (lsr == 0xFFu) {
+    g_com1_absent = 1;
+    return 0;
+  }
+  return (lsr & 0x01u) ? 1 : 0;
 }
 
 char com1_getc(void) {
+  if (g_com1_absent) {
+    return 0;
+  }
   return (char)inb(COM1_PORT);
 }

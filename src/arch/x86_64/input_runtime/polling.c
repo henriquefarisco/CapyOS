@@ -72,20 +72,63 @@ int x64_input_poll_char(struct x64_input_runtime *runtime, char *out_char) {
   for (uint32_t i = 0; i < runtime->order_count; ++i) {
     enum x64_input_backend backend = runtime->order[i];
     switch (backend) {
-    case X64_INPUT_BACKEND_EFI:
+    case X64_INPUT_BACKEND_EFI: {
+      uint16_t efi_uc = 0;
+      uint16_t efi_sc = 0;
       if (runtime->has_efi &&
-          efi_poll_char(runtime->efi_system_table, &c)) {
-        if (c == '\n' || c == '\b' || c == '\t') {
-          *out_char = c;
+          efi_poll_key(runtime->efi_system_table, &efi_uc, &efi_sc)) {
+        if (efi_uc == 0u) {
+          uint8_t arrow_sc = 0;
+          if (efi_sc == 0x01u) arrow_sc = 0x48u;      /* Up */
+          else if (efi_sc == 0x02u) arrow_sc = 0x50u; /* Down */
+          else if (efi_sc == 0x03u) arrow_sc = 0x4Du; /* Right */
+          else if (efi_sc == 0x04u) arrow_sc = 0x4Bu; /* Left */
+          if (arrow_sc && emit_arrow_escape(runtime, arrow_sc, out_char)) {
+            x64_input_note_backend(runtime, backend);
+            return 1;
+          }
+          if (efi_sc == 0x17u) {
+            *out_char = 0x1B;
+            x64_input_note_backend(runtime, backend);
+            return 1;
+          }
+          if (efi_sc == 0x08u) {
+            *out_char = '\b';
+            x64_input_note_backend(runtime, backend);
+            return 1;
+          }
+          break;
+        }
+        if (efi_uc == 0x0Du) {
+          *out_char = '\n';
           x64_input_note_backend(runtime, backend);
           return 1;
         }
-        if (translate_efi_char_to_active_layout(runtime, c, out_char)) {
+        if (efi_uc == 0x08u) {
+          *out_char = '\b';
           x64_input_note_backend(runtime, backend);
           return 1;
+        }
+        if (efi_uc == 0x09u) {
+          *out_char = '\t';
+          x64_input_note_backend(runtime, backend);
+          return 1;
+        }
+        if (efi_uc == 0x1Bu) {
+          *out_char = 0x1B;
+          x64_input_note_backend(runtime, backend);
+          return 1;
+        }
+        if (efi_uc >= 0x20u && efi_uc <= 0x7Eu) {
+          c = (char)efi_uc;
+          if (translate_efi_char_to_active_layout(runtime, c, out_char)) {
+            x64_input_note_backend(runtime, backend);
+            return 1;
+          }
         }
       }
       break;
+    }
     case X64_INPUT_BACKEND_PS2:
       if (runtime->has_ps2 && ps2_poll_scancode(&sc)) {
         int was_extended = 0;

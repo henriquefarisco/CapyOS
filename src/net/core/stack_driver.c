@@ -2,6 +2,7 @@
 
 #include "kernel/log/klog.h"
 #include "drivers/net/e1000.h"
+#include "drivers/net/netvsc_vmbus.h"
 #include "drivers/net/tulip.h"
 #include "drivers/net/virtio_net.h"
 #include "drivers/net/rtl8139.h"
@@ -33,7 +34,7 @@ int net_stack_driver_send_frame(const struct net_nic_probe *nic,
     return vmxnet3_send_frame(frame, len);
   }
   if (nic->kind == NET_NIC_KIND_HYPERV_NETVSC) {
-    return -2;
+    return netvsc_vmbus_send_frame(frame, len);
   }
 #ifndef UNIT_TEST
   if (nic->kind == NET_NIC_KIND_EFI_SNP) {
@@ -64,7 +65,7 @@ int net_stack_driver_poll_frame(const struct net_nic_probe *nic, uint8_t *out,
     return vmxnet3_poll_frame(out, cap, len);
   }
   if (nic->kind == NET_NIC_KIND_HYPERV_NETVSC) {
-    return 0;
+    return netvsc_vmbus_poll_frame(out, cap, len);
   }
 #ifndef UNIT_TEST
   if (nic->kind == NET_NIC_KIND_EFI_SNP) {
@@ -145,6 +146,7 @@ int net_stack_driver_init_runtime(const struct net_nic_probe *nic,
    * stack can proceed; ready will be promoted once the backend reaches
    * NETVSC_BACKEND_READY via net_stack_refresh_runtime(). */
   if (nic->kind == NET_NIC_KIND_HYPERV_NETVSC) {
+    netvsc_vmbus_set_datapath_active(0);
     klog(KLOG_INFO, "[drv] NetVSC deferred init (VMBus handshake later).");
     return 0;
   }
@@ -157,11 +159,7 @@ int net_stack_driver_data_path_ready(const struct net_nic_probe *nic) {
     return 0;
   }
   if (nic->kind == NET_NIC_KIND_HYPERV_NETVSC) {
-#ifdef CAPYOS_HYPERV_NETVSC_DATA_PATH
-    return 1;
-#else
-    return 0;
-#endif
+    return netvsc_vmbus_data_path_ready();
   }
 #ifndef UNIT_TEST
   if (nic->kind == NET_NIC_KIND_EFI_SNP) {

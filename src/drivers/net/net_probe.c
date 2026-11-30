@@ -96,7 +96,7 @@ static int probe_try_efi_snp(struct net_nic_probe *out) {
   uint8_t mac[6] = {0};
   uint16_t mtu = 1500;
 
-  if (!out) {
+  if (!out || hyperv_detect()) {
     return -1;
   }
 

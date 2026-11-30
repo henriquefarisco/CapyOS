@@ -37,7 +37,7 @@ static void storvsc_log_hex(uint64_t value) {
 }
 
 #define STORVSC_PAGE_BYTES 4096u
-#define STORVSC_CONTROL_WAIT_LIMIT 24u
+#define STORVSC_CONTROL_WAIT_LIMIT 120u
 
 static uint32_t g_storvsc_next_open_id = STORVSC_BACKEND_OPEN_ID;
 static uint32_t g_storvsc_next_gpadl_handle = STORVSC_BACKEND_GPADL_HANDLE;
@@ -52,7 +52,8 @@ static uint32_t storvsc_backend_alloc_open_id(void) {
 
 static uint32_t storvsc_backend_alloc_gpadl_handle(void) {
   uint32_t value = g_storvsc_next_gpadl_handle++;
-  if (g_storvsc_next_gpadl_handle == 0u) {
+  if (g_storvsc_next_gpadl_handle >= STORVSC_BACKEND_GPADL_LIMIT ||
+      g_storvsc_next_gpadl_handle < STORVSC_BACKEND_GPADL_HANDLE) {
     g_storvsc_next_gpadl_handle = STORVSC_BACKEND_GPADL_HANDLE;
   }
   return value ? value : STORVSC_BACKEND_GPADL_HANDLE;

@@ -156,8 +156,40 @@ static inline int efi_poll_char(uint64_t system_table_addr, char *out_char) {
     return 1;
   }
 
-  /* Escape or other non-printable - ignore */
+  /* UEFI ScanCode fallbacks when UnicodeChar == 0 */
+  if (key.ScanCode == 0x17) {
+    *out_char = 0x1B;
+    return 1;
+  }
+  if (key.ScanCode == 0x08) {
+    *out_char = '\b';
+    return 1;
+  }
+  /* Other non-printable - ignore */
   return 0;
+}
+
+static inline int efi_poll_key(uint64_t system_table_addr,
+                               uint16_t *out_unicode,
+                               uint16_t *out_scancode) {
+  if (!system_table_addr || !out_unicode || !out_scancode)
+    return 0;
+
+  EFI_SYSTEM_TABLE_K *st = (EFI_SYSTEM_TABLE_K *)(uintptr_t)system_table_addr;
+  if (!st->ConIn || !st->ConIn->ReadKeyStroke)
+    return 0;
+
+  EFI_INPUT_KEY key;
+  key.ScanCode = 0;
+  key.UnicodeChar = 0;
+
+  EFI_STATUS_K status = st->ConIn->ReadKeyStroke(st->ConIn, &key);
+  if (status & EFI_ERROR_BIT_K) {
+    return 0;
+  }
+  *out_unicode = key.UnicodeChar;
+  *out_scancode = key.ScanCode;
+  return 1;
 }
 
 #endif

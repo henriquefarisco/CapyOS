@@ -218,6 +218,110 @@ int run_netvsc_control_tests(void) {
         }
     }
 
+    {
+        struct netvsc_control_state fb;
+        uint8_t init_ok[] = {
+            0x02, 0x00, 0x00, 0x80, 0x34, 0x00, 0x00, 0x00,
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x20, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00
+        };
+        uint8_t query_err[24];
+        uint8_t mac_ok[30];
+        uint8_t set_ok[16] = {
+            0x05, 0x00, 0x00, 0x80, 0x10, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        };
+
+        netvsc_control_init(&fb);
+        len = netvsc_control_build_next_request(&fb, buffer, sizeof(buffer));
+        if (len != 24u || read_u32_le(buffer + 20u) != 16384u) {
+            printf("[netvsc] max_transfer_size should be 16384\n");
+            fails++;
+        }
+        write_u32_le(&init_ok[8], fb.last_request_id);
+        (void)netvsc_control_handle_response(&fb, init_ok, sizeof(init_ok));
+
+        /* MTU unsupported -> defaults to 1500 without failing. */
+        len = netvsc_control_build_next_request(&fb, buffer, sizeof(buffer));
+        memset(query_err, 0, sizeof(query_err));
+        write_u32_le(&query_err[0], RNDIS_MSG_QUERY_COMPLETE);
+        write_u32_le(&query_err[4], (uint32_t)sizeof(query_err));
+        write_u32_le(&query_err[8], fb.last_request_id);
+        write_u32_le(&query_err[12], 0xC00000BBu);
+        if (len == 0u ||
+            netvsc_control_handle_response(&fb, query_err, sizeof(query_err)) != 1 ||
+            fb.mtu != 1500u || fb.phase != NETVSC_CONTROL_IDLE) {
+            printf("[netvsc] MTU unsupported fallback failed\n");
+            fails++;
+        }
+
+        /* CURRENT_ADDRESS fails -> falls back to PERMANENT_ADDRESS. */
+        len = netvsc_control_build_next_request(&fb, buffer, sizeof(buffer));
+        write_u32_le(&query_err[8], fb.last_request_id);
+        if (len == 0u ||
+            netvsc_control_handle_response(&fb, query_err, sizeof(query_err)) != 1 ||
+            fb.mac_valid != 0u || !fb.mac_fallback_tried) {
+            printf("[netvsc] MAC fallback trigger failed\n");
+            fails++;
+        }
+        len = netvsc_control_build_next_request(&fb, buffer, sizeof(buffer));
+        if (len == 0u ||
+            read_u32_le(buffer + 12u) != NETVSC_RNDIS_OID_802_3_PERMANENT_ADDRESS) {
+            printf("[netvsc] MAC fallback did not query PERMANENT_ADDRESS\n");
+            fails++;
+        }
+        memset(mac_ok, 0, sizeof(mac_ok));
+        write_u32_le(&mac_ok[0], RNDIS_MSG_QUERY_COMPLETE);
+        write_u32_le(&mac_ok[4], (uint32_t)sizeof(mac_ok));
+        write_u32_le(&mac_ok[8], fb.last_request_id);
+        write_u32_le(&mac_ok[12], RNDIS_STATUS_SUCCESS);
+        write_u32_le(&mac_ok[16], 6u);
+        write_u32_le(&mac_ok[20], 16u);
+        mac_ok[24] = 0x00u; mac_ok[25] = 0x15u; mac_ok[26] = 0x5Du;
+        mac_ok[27] = 0x01u; mac_ok[28] = 0x02u; mac_ok[29] = 0x03u;
+        if (netvsc_control_handle_response(&fb, mac_ok, sizeof(mac_ok)) != 1 ||
+            !fb.mac_valid || fb.mac[2] != 0x5Du) {
+            printf("[netvsc] MAC fallback completion failed\n");
+            fails++;
+        }
+        len = netvsc_control_build_next_request(&fb, buffer, sizeof(buffer));
+        write_u32_le(&set_ok[8], fb.last_request_id);
+        if (len == 0u ||
+            netvsc_control_handle_response(&fb, set_ok, sizeof(set_ok)) != 1 ||
+            !netvsc_control_is_ready(&fb)) {
+            printf("[netvsc] fallback flow failed to reach READY\n");
+            fails++;
+        }
+    }
+
+    {
+        /* All-zero CURRENT_ADDRESS must also fall back to PERMANENT_ADDRESS. */
+        struct netvsc_control_state zmac;
+        uint8_t zero_mac_resp[30];
+        netvsc_control_init(&zmac);
+        zmac.initialized = 1u;
+        zmac.mtu = 1500u;
+        len = netvsc_control_build_next_request(&zmac, buffer, sizeof(buffer));
+        memset(zero_mac_resp, 0, sizeof(zero_mac_resp));
+        write_u32_le(&zero_mac_resp[0], RNDIS_MSG_QUERY_COMPLETE);
+        write_u32_le(&zero_mac_resp[4], (uint32_t)sizeof(zero_mac_resp));
+        write_u32_le(&zero_mac_resp[8], zmac.last_request_id);
+        write_u32_le(&zero_mac_resp[12], RNDIS_STATUS_SUCCESS);
+        write_u32_le(&zero_mac_resp[16], 6u);
+        write_u32_le(&zero_mac_resp[20], 16u);
+        if (len == 0u ||
+            netvsc_control_handle_response(&zmac, zero_mac_resp,
+                                           sizeof(zero_mac_resp)) != 1 ||
+            zmac.mac_valid != 0u || !zmac.mac_fallback_tried) {
+            printf("[netvsc] all-zero MAC did not trigger fallback\n");
+            fails++;
+        }
+    }
+
     if (fails == 0) {
         printf("[tests] netvsc_control OK\n");
     }

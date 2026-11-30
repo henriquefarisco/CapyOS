@@ -54,6 +54,7 @@
 #define BLK_SRB_STATUS_BUS_RESET 0x0Eu
 #define BLK_SRB_STATUS_PARITY_ERROR 0x0Fu
 #define BLK_SRB_STATUS_NO_HBA 0x11u
+#define BLK_SRB_STATUS_DATA_OVERRUN 0x12u
 #define BLK_SRB_STATUS_UNEXPECTED_BUS_FREE 0x13u
 #define BLK_SRB_STATUS_PHASE_SEQUENCE_FAILURE 0x14u
 #define BLK_SRB_STATUS_REQUEST_FLUSHED 0x16u
@@ -145,6 +146,7 @@ enum block_io_error_class block_io_classify_scsi(uint8_t scsi_status,
   switch (srb_base) {
   case 0u:
   case BLK_SRB_STATUS_SUCCESS:
+  case BLK_SRB_STATUS_DATA_OVERRUN:
     break;
   case BLK_SRB_STATUS_TIMEOUT:
   case BLK_SRB_STATUS_COMMAND_TIMEOUT:

@@ -46,6 +46,8 @@ static void runtime_log_hex(uint64_t value) {
 }
 
 #define VMBUS_SINGLE_MESSAGE_MAX_PFNS 24u
+#define VMBUS_BODY_MESSAGE_MAX_PFNS 26u
+#define VMBUS_MAX_GPADL_PFNS 1024u
 #define VMBUS_DATA_PACKET_FLAG_COMPLETION_REQUESTED 1u
 #define VMBUS_GPADL_WAIT_LOOPS 500000
 #define VMBUS_OPEN_WAIT_LOOPS 500000
@@ -78,6 +80,13 @@ struct vmbus_gpadl_header_msg {
   uint64_t pfn_array[VMBUS_SINGLE_MESSAGE_MAX_PFNS];
 } __attribute__((packed));
 
+struct vmbus_gpadl_body_msg {
+  struct vmbus_channel_message_header header;
+  uint32_t msgnumber;
+  uint32_t gpadl;
+  uint64_t pfn_array[VMBUS_BODY_MESSAGE_MAX_PFNS];
+} __attribute__((packed));
+
 struct vmbus_gpadl_created_msg {
   struct vmbus_channel_message_header header;
   uint32_t child_relid;
@@ -93,6 +102,10 @@ _Static_assert(offsetof(struct vmbus_gpadl_header_msg, byte_count) == 20u,
                "GPADL header byte_count offset drifted");
 _Static_assert(offsetof(struct vmbus_gpadl_header_msg, pfn_array) == 28u,
                "GPADL header PFN offset drifted");
+_Static_assert(offsetof(struct vmbus_gpadl_body_msg, pfn_array) == 16u,
+               "GPADL body PFN offset drifted");
+_Static_assert(sizeof(struct vmbus_gpadl_body_msg) <= 240u,
+               "GPADL body exceeds VMBus payload limit");
 _Static_assert(sizeof(struct vmbus_gpadl_created_msg) == 20u,
                "GPADL_CREATED layout drifted");
 
@@ -257,46 +270,56 @@ static int vmbus_channel_runtime_apply_ring_fallback(
   return 1;
 }
 
-static int vmbus_channel_runtime_establish_gpadl(
-    struct vmbus_channel_runtime *channel,
+int vmbus_channel_runtime_establish_gpadl_buffer_common(
+    struct vmbus_channel_runtime *channel, const void *buffer,
+    uint32_t buffer_size, uint32_t gpadl_handle,
     const struct vmbus_channel_runtime_ops *ops) {
   struct vmbus_gpadl_header_msg msg;
+  uint64_t base_pfn = 0u;
   uint64_t first_pfn = 0u;
   uint64_t last_pfn = 0u;
   uint32_t page_count = 0;
+  uint32_t hdr_pfns = 0;
+  uint32_t pfn_offset = 0;
   uint32_t msg_len = 0;
 
-  if (!channel || !ops || !ops->post_msg || !ops->wait_message ||
-      !channel->ring_buffer || (channel->ring_size % VMBUS_PAGE_SIZE) != 0u) {
+  if (!channel || !ops || !ops->post_msg || !ops->wait_message || !buffer ||
+      buffer_size == 0u || (buffer_size % VMBUS_PAGE_SIZE) != 0u ||
+      (((uintptr_t)buffer) & (VMBUS_PAGE_SIZE - 1u)) != 0u ||
+      gpadl_handle == 0u || channel->child_relid == 0u) {
     return -1;
   }
 
-  page_count = channel->ring_size / VMBUS_PAGE_SIZE;
-  if (page_count > VMBUS_SINGLE_MESSAGE_MAX_PFNS) {
+  page_count = buffer_size / VMBUS_PAGE_SIZE;
+  if (page_count == 0u || page_count > VMBUS_MAX_GPADL_PFNS) {
     channel->last_gpadl_status = 0xFFFFFFFFu;
     return -2;
   }
 
+  base_pfn = ((uint64_t)(uintptr_t)buffer) >> 12;
+  hdr_pfns = (page_count <= VMBUS_SINGLE_MESSAGE_MAX_PFNS)
+                 ? page_count
+                 : VMBUS_SINGLE_MESSAGE_MAX_PFNS;
+
   channel_memzero(&msg, (uint32_t)sizeof(msg));
   msg.header.msgtype = CHANNELMSG_GPADL_HEADER;
   msg.child_relid = channel->child_relid;
-  msg.gpadl = channel->gpadl_handle;
+  msg.gpadl = gpadl_handle;
   msg.range_buflen = (uint16_t)(8u + (page_count * sizeof(uint64_t)));
   msg.rangecount = 1;
-  msg.byte_count = channel->ring_size;
+  msg.byte_count = buffer_size;
   msg.byte_offset = 0;
-  for (uint32_t i = 0; i < page_count; ++i) {
-    msg.pfn_array[i] =
-        (((uint64_t)(uintptr_t)channel->ring_buffer) >> 12) + (uint64_t)i;
+  for (uint32_t i = 0; i < hdr_pfns; ++i) {
+    msg.pfn_array[i] = base_pfn + (uint64_t)i;
   }
-  first_pfn = msg.pfn_array[0];
-  last_pfn = msg.pfn_array[page_count - 1u];
-  msg_len = 28u + (page_count * (uint32_t)sizeof(uint64_t));
+  first_pfn = base_pfn;
+  last_pfn = base_pfn + (uint64_t)(page_count - 1u);
+  msg_len = 28u + (hdr_pfns * (uint32_t)sizeof(uint64_t));
 
   runtime_log("[vmbus] GPADL relid=");
   runtime_log_hex((uint64_t)channel->child_relid);
   runtime_log(" gpadl=");
-  runtime_log_hex((uint64_t)channel->gpadl_handle);
+  runtime_log_hex((uint64_t)gpadl_handle);
   runtime_log(" pages=");
   runtime_log_hex((uint64_t)page_count);
   runtime_log(" first_pfn=");
@@ -314,7 +337,33 @@ static int vmbus_channel_runtime_establish_gpadl(
     return -3;
   }
 
-  for (int i = 0; i < 8; ++i) {
+  pfn_offset = hdr_pfns;
+  {
+    uint32_t body_msgno = 1u;
+    while (pfn_offset < page_count) {
+      struct vmbus_gpadl_body_msg body;
+      uint32_t chunk = page_count - pfn_offset;
+      uint32_t body_len = 0;
+      if (chunk > VMBUS_BODY_MESSAGE_MAX_PFNS) {
+        chunk = VMBUS_BODY_MESSAGE_MAX_PFNS;
+      }
+      channel_memzero(&body, (uint32_t)sizeof(body));
+      body.header.msgtype = CHANNELMSG_GPADL_BODY;
+      body.msgnumber = body_msgno++;
+      body.gpadl = gpadl_handle;
+      for (uint32_t i = 0; i < chunk; ++i) {
+        body.pfn_array[i] = base_pfn + (uint64_t)(pfn_offset + i);
+      }
+      body_len = 16u + (chunk * (uint32_t)sizeof(uint64_t));
+      if (ops->post_msg(&body, body_len) != 0) {
+        channel->last_gpadl_status = 0xFFFFFFFDu;
+        return -3;
+      }
+      pfn_offset += chunk;
+    }
+  }
+
+  for (int i = 0; i < 16; ++i) {
     struct vmbus_gpadl_created_msg created_msg;
     int ret = 0;
     channel_memzero(&created_msg, (uint32_t)sizeof(created_msg));
@@ -322,47 +371,30 @@ static int vmbus_channel_runtime_establish_gpadl(
     if (ret <= 0) {
       continue;
     }
-    runtime_log("[vmbus] GPADL recv len=");
-    runtime_log_hex((uint64_t)(uint32_t)ret);
-    runtime_log(" msgtype=");
-    runtime_log_hex((uint64_t)created_msg.header.msgtype);
-    runtime_log(" relid=");
-    runtime_log_hex((uint64_t)created_msg.child_relid);
-    runtime_log(" gpadl=");
-    runtime_log_hex((uint64_t)created_msg.gpadl);
-    runtime_log(" status=");
-    runtime_log_hex((uint64_t)created_msg.creation_status);
-    runtime_log("\n");
     if (created_msg.header.msgtype == CHANNELMSG_GPADL_CREATED &&
         created_msg.child_relid == channel->child_relid &&
-        created_msg.gpadl == channel->gpadl_handle) {
-      runtime_log("[vmbus] GPADL created status=");
-      runtime_log_hex((uint64_t)created_msg.creation_status);
-      runtime_log("\n");
+        created_msg.gpadl == gpadl_handle) {
       channel->last_gpadl_status = created_msg.creation_status;
-      if (created_msg.creation_status != 0u) {
-        runtime_log("[vmbus] GPADL host rejeitou relid=");
-        runtime_log_hex((uint64_t)channel->child_relid);
-        runtime_log(" gpadl=");
-        runtime_log_hex((uint64_t)channel->gpadl_handle);
-        runtime_log(" pages=");
-        runtime_log_hex((uint64_t)page_count);
-        runtime_log(" first_pfn=");
-        runtime_log_hex(first_pfn);
-        runtime_log(" last_pfn=");
-        runtime_log_hex(last_pfn);
-        runtime_log("\n");
-      }
       return created_msg.creation_status == 0 ? 0 : -4;
     }
   }
 
-  runtime_log("[vmbus] GPADL timeout.\n");
   klog(KLOG_ERROR, "[vmbus] GPADL CREATED timeout: host did not respond.");
   klog_hex(KLOG_ERROR, "[vmbus] GPADL relid=", (uint64_t)channel->child_relid);
-  klog_hex(KLOG_ERROR, "[vmbus] GPADL handle=", (uint64_t)channel->gpadl_handle);
+  klog_hex(KLOG_ERROR, "[vmbus] GPADL handle=", (uint64_t)gpadl_handle);
   channel->last_gpadl_status = 0xFFFFFFFCu;
   return -5;
+}
+
+static int vmbus_channel_runtime_establish_gpadl(
+    struct vmbus_channel_runtime *channel,
+    const struct vmbus_channel_runtime_ops *ops) {
+  if (!channel) {
+    return -1;
+  }
+  return vmbus_channel_runtime_establish_gpadl_buffer_common(
+      channel, channel->ring_buffer, channel->ring_size, channel->gpadl_handle,
+      ops);
 }
 
 static int vmbus_channel_runtime_open_internal(
@@ -649,9 +681,9 @@ int vmbus_channel_runtime_open_common(
   return 0;
 }
 
-int vmbus_channel_runtime_send_inband_common(
+int vmbus_channel_runtime_send_inband_flags_common(
     struct vmbus_channel_runtime *channel, const void *payload,
-    uint32_t payload_len, uint64_t trans_id,
+    uint32_t payload_len, uint16_t flags, uint64_t trans_id,
     const struct vmbus_channel_runtime_ops *ops) {
   if (!channel || !channel->opened || !channel->send_ring || !ops ||
       !ops->signal_event) {
@@ -661,9 +693,17 @@ int vmbus_channel_runtime_send_inband_common(
       channel->child_relid, channel->connection_id, channel->monitor_id,
       channel->monitor_allocated, channel->is_dedicated_interrupt,
       (volatile struct hv_ring_buffer *)channel->send_ring,
-      channel->send_ring_size, payload, payload_len,
-      VMBUS_DATA_PACKET_FLAG_COMPLETION_REQUESTED, trans_id, ops->signal_relid,
-      ops->signal_monitor, ops->signal_event);
+      channel->send_ring_size, payload, payload_len, flags, trans_id,
+      ops->signal_relid, ops->signal_monitor, ops->signal_event);
+}
+
+int vmbus_channel_runtime_send_inband_common(
+    struct vmbus_channel_runtime *channel, const void *payload,
+    uint32_t payload_len, uint64_t trans_id,
+    const struct vmbus_channel_runtime_ops *ops) {
+  return vmbus_channel_runtime_send_inband_flags_common(
+      channel, payload, payload_len,
+      VMBUS_DATA_PACKET_FLAG_COMPLETION_REQUESTED, trans_id, ops);
 }
 
 int vmbus_channel_runtime_send_prebuilt_common(

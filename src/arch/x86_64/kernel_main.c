@@ -111,7 +111,7 @@ void login_render_window_layout(void);
  * `%gs:CPU_LOCAL_KERNEL_RSP_OFFSET`. Sized at 16 KiB which matches
  * the per-task kernel_stack_size; phase 8 will replace this static
  * with a per-task stack swapped in by the scheduler. */
-static uint8_t g_syscall_kernel_stack[16 * 1024]
+uint8_t g_syscall_kernel_stack[16 * 1024]
     __attribute__((aligned(16)));
 
 /* ── globals owned by this TU ────────────────────────────────────────── */
@@ -665,27 +665,7 @@ __attribute__((noreturn)) void kernel_main64(const struct boot_handoff *h) {
   dbgcon_putc('6');
 
   /* Read-only Etapa 11 platform probe; no sleep or ownership transition. */
-  struct acpi_power_info power_info;
-  if (acpi_power_snapshot(&power_info) == 0) {
-    klog(KLOG_INFO, power_info.uses_xsdt ? "[acpi] power tables: XSDT validated" :
-                                         "[acpi] power tables: RSDT validated");
-    com1_puts(power_info.uses_xsdt ? "[acpi] power tables: XSDT validated\r\n" :
-                                   "[acpi] power tables: RSDT validated\r\n");
-    uint32_t before, after;
-    if (acpi_power_timer_read(&before) == 0) {
-      for (unsigned i = 0; i < 10000; ++i) {
-        if (acpi_power_timer_read(&after) != 0) break;
-        if (acpi_pm_timer_delta(before, after, power_info.timer_bits)) {
-          klog(KLOG_INFO, "[smoke] acpi-power ready");
-          com1_puts("[smoke] acpi-power ready\r\n");
-          break;
-        }
-      }
-    }
-  } else {
-    klog(KLOG_INFO, "[acpi] power tables unavailable or invalid");
-    com1_puts("[acpi] power tables unavailable or invalid\r\n");
-  }
+  kernel_boot_probe_acpi_power();
 
   /* Stage 7/8: Input devices */
   boot_ui_splash_set_status("Detecting input devices...");
@@ -708,7 +688,14 @@ __attribute__((noreturn)) void kernel_main64(const struct boot_handoff *h) {
   /* Restore the logo after storage/setup diagnostics and retain it until EOF.
    * Dedicated audio fixture smokes exclude the production intro from capture. */
   if (boot_splash_enabled) boot_ui_splash_begin();
-  kernel_boot_play_startup_sound();
+  if (kernel_boot_play_startup_sound() != 0 && boot_splash_enabled) {
+    /* A basic Hyper-V console has no playback clock. Give the graphical
+     * intro its own bounded timeline before switching to the login screen. */
+    for (uint32_t frame = 1; frame <= 16; ++frame) {
+      boot_ui_splash_advance(frame, 16);
+      x64_timebase_wait_us(60000u);
+    }
+  }
 #endif
   boot_ui_splash_end();
   fbcon_set_visual_muted(0);

@@ -15,5 +15,5 @@ struct boot_audio_io {
 };
 /* Returns zero only after natural EOF. Failure never prevents the caller booting. */
 int boot_audio_play(const uint8_t *data, size_t size, const struct boot_audio_io *io);
-void kernel_boot_play_startup_sound(void);
+int kernel_boot_play_startup_sound(void);
 #endif

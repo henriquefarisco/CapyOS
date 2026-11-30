@@ -117,7 +117,7 @@ static int capy_wizard_rerun(struct shell_context *ctx, int modules_only) {
          * targets may leave capypkg unbound when this command is entered. */
         int installed = 0;
         int failed = 0;
-        kernel_capypkg_bind_runtime_adapters();
+        shell_pkg_prepare_runtime_network();
         previous_session = session_active();
         session_set_active(NULL);
         rc = capypkg_bootstrap_run(1, &installed, &failed);

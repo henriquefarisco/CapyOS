@@ -63,7 +63,7 @@ def same_windows_path(left: Path, right: Path) -> bool:
 
 
 class PhaseProcess:
-    def __init__(self, console: "VmwareConsole") -> None:
+    def __init__(self, console: "WindowsPipeConsole") -> None:
         self.console = console
         self.returncode = 0
 
@@ -87,19 +87,15 @@ class PhaseProcess:
         return None
 
 
-class VmwareConsole:
+class WindowsPipeConsole:
     def __init__(
         self,
-        vmrun: Path,
-        vmx: Path,
         pipe_name: str,
         log_path: Path,
         *,
         secrets: tuple[str, ...] = (),
         verbose: bool = False,
     ) -> None:
-        self.vmrun = vmrun
-        self.vmx = vmx
         self.pipe_path = "\\\\.\\pipe\\" + pipe_name
         self.log_path = log_path
         self.secrets = secrets
@@ -111,45 +107,12 @@ class VmwareConsole:
         self._pipe: int | None = None
         self._reader: threading.Thread | None = None
 
-    def start(self) -> None:
-        command = [str(self.vmrun), "-T", "ws", "start", str(self.vmx), "nogui"]
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
-        self.write_vmrun_log("start", result)
-        if result.returncode != 0:
-            start_error = result.stderr.strip() or result.stdout.strip() or "vmrun start failed"
-            try:
-                self.stop()
-            except BaseException as cleanup_error:
-                raise RuntimeError(
-                    f"{start_error}; cleanup failed: {cleanup_error}"
-                ) from cleanup_error
-            raise RuntimeError(start_error)
-        try:
-            self._pipe = self._open_pipe(30.0)
-            self._reader = threading.Thread(target=self._read_pipe, daemon=True)
-            self._reader.start()
-        except BaseException:
-            self.stop()
-            raise
+    def connect(self) -> None:
+        self._pipe = self._open_pipe(30.0)
+        self._reader = threading.Thread(target=self._read_pipe, daemon=True)
+        self._reader.start()
 
-    def stop(self) -> None:
-        # Persist the serial tail before asking VMware to stop.  In particular,
-        # this preserves diagnostics if vmrun itself stalls during teardown.
-        self.write_public_log()
-        result = subprocess.run(
-            [str(self.vmrun), "-T", "ws", "stop", str(self.vmx), "hard"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.write_vmrun_log("stop", result)
-        list_result = subprocess.run(
-            [str(self.vmrun), "-T", "ws", "list"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.write_vmrun_log("list-after-stop", list_result)
+    def disconnect(self) -> None:
         self.ended.set()
         if self._pipe is not None:
             try:
@@ -160,11 +123,6 @@ class VmwareConsole:
         if self._reader is not None:
             self._reader.join(timeout=2.0)
         self.write_public_log()
-        if list_result.returncode != 0:
-            raise RuntimeError("vmrun list failed after stopping disposable VM")
-        running = parse_vmrun_list(list_result.stdout)
-        if any(same_windows_path(path, self.vmx) for path in running):
-            raise RuntimeError("disposable VMware VM remained running after hard stop")
 
     def write_public_log(self) -> None:
         text = sanitize_public_text(self.text(), self.secrets)
@@ -173,19 +131,9 @@ class VmwareConsole:
         temporary.write_text(text, encoding="utf-8")
         os.replace(temporary, self.log_path)
 
-    def write_vmrun_log(self, action: str, result: subprocess.CompletedProcess[str]) -> None:
-        path = self.log_path.with_suffix(".vmrun.log")
-        output = sanitize_public_text(
-            f"action={action}\nexit_code={result.returncode}\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}\n",
-            self.secrets,
-        )
-        with path.open("a", encoding="utf-8") as stream:
-            stream.write(output)
-
     def _open_pipe(self, timeout: float):
         if os.name != "nt" or msvcrt is None:
-            raise RuntimeError("VMware installer named-pipe console requires Windows Python")
+            raise RuntimeError("Win32 named-pipe console requires Windows Python")
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.WaitNamedPipeW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD)
         kernel32.WaitNamedPipeW.restype = wintypes.BOOL
@@ -211,7 +159,7 @@ class VmwareConsole:
                         int(handle), os.O_RDWR | os.O_BINARY
                     )
             time.sleep(0.1)
-        raise TimeoutError(f"timeout opening VMware serial pipe {self.pipe_path}")
+        raise TimeoutError(f"timeout opening serial pipe {self.pipe_path}")
 
     def _read_pipe(self) -> None:
         while not self.ended.is_set() and self._pipe is not None:
@@ -290,12 +238,12 @@ class VmwareConsole:
 
     def send_byte(self, value: int) -> None:
         if self._pipe is None or not 0 <= value <= 255:
-            raise RuntimeError("VMware serial pipe is unavailable")
+            raise RuntimeError("serial pipe is unavailable")
         os.write(self._pipe, bytes([value]))
 
     def send_text(self, text: str, newline: bool = False) -> None:
         if self._pipe is None:
-            raise RuntimeError("VMware serial pipe is unavailable")
+            raise RuntimeError("serial pipe is unavailable")
         payload = text.encode("ascii", errors="ignore") + (b"\r" if newline else b"")
         for index, value in enumerate(payload):
             os.write(self._pipe, bytes([value]))
@@ -307,7 +255,7 @@ class VmwareConsole:
 
     def send_firmware_line(self, text: str) -> None:
         if self._pipe is None:
-            raise RuntimeError("VMware serial pipe is unavailable")
+            raise RuntimeError("serial pipe is unavailable")
         payload = text.encode("ascii", errors="ignore") + b"\n"
         for index, value in enumerate(payload):
             os.write(self._pipe, bytes([value]))
@@ -334,7 +282,7 @@ class VmwareConsole:
             if contains():
                 return
             if self.ended.is_set():
-                raise RuntimeError(f"VMware phase ended before pattern {pattern!r}")
+                raise RuntimeError(f"VM phase ended before pattern {pattern!r}")
             time.sleep(0.05)
         if contains():
             return
@@ -348,13 +296,74 @@ class VmwareConsole:
                 if pattern in text:
                     return pattern
             if self.ended.is_set():
-                raise RuntimeError(f"VMware phase ended before patterns {patterns!r}")
+                raise RuntimeError(f"VM phase ended before patterns {patterns!r}")
             time.sleep(0.05)
         text = self.text()[start_at:]
         for pattern in patterns:
             if pattern in text:
                 return pattern
         raise TimeoutError(f"timeout waiting for patterns: {patterns!r}")
+
+class VmwareConsole(WindowsPipeConsole):
+    def __init__(self, vmrun: Path, vmx: Path, pipe_name: str, log_path: Path,
+                 *, secrets: tuple[str, ...] = (), verbose: bool = False) -> None:
+        super().__init__(pipe_name, log_path, secrets=secrets, verbose=verbose)
+        self.vmrun = vmrun
+        self.vmx = vmx
+
+    def start(self) -> None:
+        command = [str(self.vmrun), "-T", "ws", "start", str(self.vmx), "nogui"]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.write_vmrun_log("start", result)
+        if result.returncode != 0:
+            start_error = result.stderr.strip() or result.stdout.strip() or "vmrun start failed"
+            try:
+                self.stop()
+            except BaseException as cleanup_error:
+                raise RuntimeError(
+                    f"{start_error}; cleanup failed: {cleanup_error}"
+                ) from cleanup_error
+            raise RuntimeError(start_error)
+        try:
+            self.connect()
+        except BaseException:
+            self.stop()
+            raise
+
+    def stop(self) -> None:
+        # Persist the serial tail before asking VMware to stop.  In particular,
+        # this preserves diagnostics if vmrun itself stalls during teardown.
+        self.write_public_log()
+        result = subprocess.run(
+            [str(self.vmrun), "-T", "ws", "stop", str(self.vmx), "hard"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.write_vmrun_log("stop", result)
+        list_result = subprocess.run(
+            [str(self.vmrun), "-T", "ws", "list"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.write_vmrun_log("list-after-stop", list_result)
+        self.disconnect()
+        if list_result.returncode != 0:
+            raise RuntimeError("vmrun list failed after stopping disposable VM")
+        running = parse_vmrun_list(list_result.stdout)
+        if any(same_windows_path(path, self.vmx) for path in running):
+            raise RuntimeError("disposable VMware VM remained running after hard stop")
+
+    def write_vmrun_log(self, action: str, result: subprocess.CompletedProcess[str]) -> None:
+        path = self.log_path.with_suffix(".vmrun.log")
+        output = sanitize_public_text(
+            f"action={action}\nexit_code={result.returncode}\n"
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}\n",
+            self.secrets,
+        )
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(output)
 
 
 def parse_args() -> argparse.Namespace:

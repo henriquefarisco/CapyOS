@@ -37,6 +37,8 @@ static void ring_memcpy(void *dst, const void *src, uint32_t len) {
   }
 }
 
+static int ring_verbose_io(void) __attribute__((unused));
+
 static int ring_verbose_io(void) {
 #ifdef CAPYOS_HYPERV_VERBOSE_IO
   return 1;
@@ -140,8 +142,9 @@ static int vmbus_ring_signal_after_write(
     vmbus_signal_monitor_fn signal_monitor,
     vmbus_signal_event_fn signal_event) {
   uint32_t interrupt_mask = 0u;
-  uint32_t read_index = 0u;
+  (void)write_index;
 
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
   interrupt_mask = send_ring->interrupt_mask;
   if (interrupt_mask != 0u) {
     ring_log("[vmbus] signal_skip mask=");
@@ -150,16 +153,9 @@ static int vmbus_ring_signal_after_write(
     return 0;
   }
 
-  __asm__ volatile("" ::: "memory");
-  read_index = send_ring->read_index;
-  if (write_index != read_index) {
-    ring_log("[vmbus] signal_skip old_write=");
-    ring_log_hex((uint64_t)write_index);
-    ring_log(" read=");
-    ring_log_hex((uint64_t)read_index);
-    ring_log("\n");
-    return 0;
-  }
+  /* Always signal the host when interrupt_mask == 0. Skipping HvSignalEvent
+   * when old_write != read_index races with the host VSP draining a previous
+   * packet on another CPU, stranding back-to-back NetVSC/NVSP/RNDIS sends. */
 
   if (monitor_allocated && signal_monitor) {
     ring_log("[vmbus] signal_monitor relid=");
@@ -171,6 +167,9 @@ static int vmbus_ring_signal_after_write(
       signal_relid(child_relid);
     }
     signal_monitor(monitor_id);
+    if (signal_event && connection_id != 0u) {
+      (void)signal_event(connection_id);
+    }
     return 0;
   }
 
@@ -348,12 +347,8 @@ int vmbus_read_raw_packet_runtime(volatile struct hv_ring_buffer *recv_ring,
   ring_copy_out(&desc, recv_ring, data_size, read_index,
                 (uint32_t)sizeof(desc));
   packet_len = (uint32_t)desc.len8 << 3;
-  if (packet_len < (uint32_t)sizeof(desc) ||
-      packet_len > (available - (uint32_t)VMBUS_PKT_TRAILER)) {
-    if (available <= (uint32_t)VMBUS_PKT_TRAILER) {
-      return 0;
-    }
-    packet_len = available - (uint32_t)VMBUS_PKT_TRAILER;
+  if (packet_len < (uint32_t)sizeof(desc)) {
+    return -4;
   }
   total_len = packet_len + (uint32_t)VMBUS_PKT_TRAILER;
   if (available < total_len) {

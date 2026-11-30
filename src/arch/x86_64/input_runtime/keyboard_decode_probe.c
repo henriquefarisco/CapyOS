@@ -5,7 +5,7 @@ int ps2_poll_scancode(uint8_t *out_scancode) {
     return 0;
   }
   uint8_t status = inb_local(0x64);
-  if (!(status & 0x01u)) {
+  if (status == 0xFFu || !(status & 0x01u)) {
     return 0;
   }
   if (status & 0x20u) {
@@ -20,7 +20,8 @@ int com1_poll_char(char *out_char) {
   if (!out_char) {
     return 0;
   }
-  if (inb_local(0x3F8 + 5) & 0x01u) {
+  uint8_t lsr = inb_local(0x3F8 + 5);
+  if (lsr != 0xFFu && (lsr & 0x01u)) {
     *out_char = (char)inb_local(0x3F8);
     return 1;
   }
@@ -230,6 +231,11 @@ int ps2_controller_detect_active(void) {
   if (ps2_controller_detect_passive()) {
     g_has_ps2_active = 1;
     return 1;
+  }
+
+  if (inb_local(0x64) == 0xFFu) {
+    g_has_ps2_active = 0;
+    return 0;
   }
 
   ps2_flush();

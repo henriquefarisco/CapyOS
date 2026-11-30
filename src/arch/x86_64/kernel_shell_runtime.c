@@ -201,20 +201,28 @@ static int shell_bootstrap_filesystem(
   storage_io.print_dec_u32 = io ? io->print_dec_u32 : NULL;
   storage_io.putc = io ? io->putc : NULL;
 
+  int was_using_firmware = 0;
+
   data_dev = x64_storage_runtime_open_handoff_data_device(
       state->handoff, &storage_io, state->data_io_probe);
-  if (data_dev && x64_storage_runtime_uses_firmware() &&
-      x64_storage_runtime_hyperv_present()) {
+  was_using_firmware = data_dev && x64_storage_runtime_uses_firmware();
+  ops->after_native_runtime_ready();
+
+  /* Never carry a pre-ExitBootServices firmware block_device across the
+   * transition once Boot Services are offline: open_handoff_data_device()
+   * resets g_storage_backend before probing native drivers, so checking
+   * x64_storage_runtime_uses_firmware() afterward would miss a stale handle. */
+  if (ops->boot_services_active && !ops->boot_services_active() &&
+      (was_using_firmware ||
+       (data_dev && x64_storage_runtime_uses_firmware()))) {
     io_print(io,
-             "[fs] Hyper-V DATA via EFI BlockIO; adiando ExitBootServices "
-             "para preservar persistencia.\n");
-  } else {
-    ops->after_native_runtime_ready();
+             "[fs] aviso: firmware BlockIO aposentado apos ExitBootServices; "
+             "promovendo backend nativo.\n");
+    data_dev = NULL;
   }
 
   if (state->handoff &&
       (!data_dev || x64_storage_runtime_uses_firmware())) {
-    int was_using_firmware = data_dev && x64_storage_runtime_uses_firmware();
     struct block_device *refreshed_dev =
         x64_storage_runtime_open_handoff_data_device(
             state->handoff, &storage_io, state->data_io_probe);

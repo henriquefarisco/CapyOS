@@ -37,7 +37,8 @@ static uint32_t netvsc_backend_alloc_open_id(void) {
 
 static uint32_t netvsc_backend_alloc_gpadl_handle(void) {
   uint32_t value = g_netvsc_next_gpadl_handle++;
-  if (g_netvsc_next_gpadl_handle == 0u) {
+  if (g_netvsc_next_gpadl_handle >= NETVSC_BACKEND_GPADL_LIMIT ||
+      g_netvsc_next_gpadl_handle < NETVSC_BACKEND_GPADL_HANDLE) {
     g_netvsc_next_gpadl_handle = NETVSC_BACKEND_GPADL_HANDLE;
   }
   return value ? value : NETVSC_BACKEND_GPADL_HANDLE;
@@ -207,6 +208,9 @@ int netvsc_backend_step(struct netvsc_backend_state *state,
       state->phase = NETVSC_BACKEND_FAILED;
       state->last_error = -5;
       return state->last_error;
+    }
+    if (rc == 0) {
+      return 0;
     }
     state->waiting_response = 0u;
     if (netvsc_session_is_ready(&state->session)) {

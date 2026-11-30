@@ -1,11 +1,16 @@
 # CapyOS — Status executivo
 
-**Candidata 2026-11-17:** `0.11.4+20261117` prepara a publicacao da fatia 11A.
-A Latest publicada permanece `0.11.3+20261004` ate a promocao assinada.
-ABIs, pins e ancoras permanecem iguais; Hyper-V e hardware real nao estao certificados.
-[Notas e gates da candidata](../releases/capyos-0.11.4+20261117.md).
+**Release publicada em 2026-11-17.** A versão estável `0.11.4+20261117` entrega a fatia 11A.
+Os 12 arquivos da Latest imutável foram verificados. A atualização de 0.11.3 passou
+em quatro boots VMware com rollback e confirmação. [Evidência da release](../releases/capyos-0.11.4+20261117.md).
+Em 21 de novembro, o perfil Intel simulado passou com NVMe nativo nos dois boots.
+No Hyper-V Gen2, o segundo boot releu o arquivo gravado via EFI BlockIO no primeiro.
+Em 29–30 de novembro, o perfil Full iniciou o desktop em dois boots com StorVSC, NetVSC,
+DHCP, DNS, HTTPS (`WinNAT` checksum PPI, relógio UEFI/RTC, fila RX 256, `capy wizard`) e teclado/mouse sintéticos no Default Switch, com todos os testes unitários Hyper-V/UEFI/RTC/SNP integrados ao `make test`. [Evidência Gen2](../operations/hyperv-gen2-desktop-rede-20261129.md).
+VMware continua sendo a plataforma oficial de release.
+[Validação Intel e Hyper-V da branch](../operations/intel-hyperv-baseline-20261119.md).
 
-**Data:** 2026-11-17 | **Versao publicada:** `0.11.3+20261004` (inalterada; entrega 11A somente local) | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop comum
+**Data:** 2026-11-30 | **Versao publicada:** `0.11.4+20261117` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop comum
 
 > **Fonte de verdade:** [`active/capyos-master-plan.md`](active/capyos-master-plan.md).
 > **Implementação finalizada (alpha.93):**
@@ -24,7 +29,7 @@ ABIs, pins e ancoras permanecem iguais; Hyper-V e hardware real nao estao certif
 
 ## Progresso global
 
-- **Etapa 11 iniciada; fatia 11A entregue localmente (2026-11-17):**
+- **Etapa 11 iniciada; validação local da fatia 11A antes da publicação (2026-11-17):**
   ACPI validada desde a selecao/copia do RSDP no loader ate FADT/DSDT no kernel;
   `power-status` e leitura do PM timer real. Passaram 277 verificacoes focadas
   com ASan/UBSan, suite host completa, layout audit, build kernel/UEFI/ISO,
@@ -33,7 +38,7 @@ ABIs, pins e ancoras permanecem iguais; Hyper-V e hardware real nao estao certif
   a mesma ISO: QEMU/VMware sem UART e instalacao limpa basic/core no VMware,
   com reboot/persistencia e guard intacto. ISO de desenvolvimento e hashes registrados em
   [evidencia 11A](../operations/etapa11-acpi-power-20261117.md).
-  Sem nova release, ABI ou pins. WiFi, bateria/thermal no tray e S3 ainda
+  A publicação posterior preservou ABI e pins. WiFi, bateria/thermal no tray e S3 ainda
   pendentes; Etapa 11 nao concluida e Etapa 12 permanece bloqueada.
 
 - **Migracao legada offline+OTA aceita (2026-10-04):**

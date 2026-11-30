@@ -104,6 +104,7 @@ extern uint32_t g_theme_splash_bar_fill;
 /* ── shared globals (defined in kernel_main.c) ───────────────────────── */
 
 extern const struct boot_handoff *g_h;
+extern uint8_t g_syscall_kernel_stack[16 * 1024];
 extern struct x64_input_runtime g_input_runtime;
 extern int g_exit_boot_services_attempted;
 extern int g_exit_boot_services_done;
@@ -135,6 +136,7 @@ extern const uint32_t g_kdf_iterations;
 /* ── fbcon API (framebuffer_console.c) ───────────────────────────────── */
 
 void fbcon_init(const struct boot_handoff *h);
+void fbcon_init_backbuffer(void);
 void fbcon_fill_rect_px(uint32_t x0, uint32_t y0, uint32_t w, uint32_t h,
                         uint32_t color);
 void fbcon_scroll(void);
@@ -303,6 +305,7 @@ struct boot_warnings;
 struct login_runtime_ops;
 
 void kernel_boot_register_linux_abi_shims(void);
+void kernel_boot_probe_acpi_power(void);
 void kernel_boot_stage_keyboard_setup(void);
 void kernel_boot_stage_input(struct boot_warnings *warnings);
 void kernel_boot_stage_network_and_policy(struct boot_warnings *warnings);

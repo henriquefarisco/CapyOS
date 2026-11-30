@@ -14,6 +14,7 @@ struct rtc_time {
 };
 
 void rtc_init(void);
+void rtc_sync_efi_time(uint64_t efi_system_table);
 void rtc_read(struct rtc_time *out);
 uint64_t rtc_unix_timestamp(void);
 void rtc_format_time(const struct rtc_time *t, char *buf, int buf_size);

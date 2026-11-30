@@ -70,6 +70,8 @@ struct efi_block_device {
   struct efi_block_ctx ctx;
 };
 
+void efi_block_retire(void);
+int efi_block_is_retired(void);
 int efi_block_device_init(struct efi_block_device *out, uint64_t bio_ptr,
                           uint32_t media_id, uint32_t block_size,
                           uint64_t last_lba);

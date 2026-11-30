@@ -21,8 +21,13 @@ Escopo atual:
 - `architecture/graphical-session-operational.md`
   - Etapa 2 da sessão gráfica operacional, frame pacing e próximos slices
 - `setup/hyper-v.md`
-  - guia historico de investigacao; Hyper-V e compatibilidade oficial planejada,
-    mas ainda fora da plataforma atual ate gates dedicados
+  - guia operacional de VM Hyper-V Geracao 2 (VMBus, `StorVSC`, `NetVSC`, `SynthHID` e Default Switch)
+- `operations/hyperv-gen2-baseline-runbook.md`
+  - runbook e criterios de baseline e evidencias para Hyper-V Geracao 2
+- `operations/hyperv-gen2-desktop-rede-20261129.md`
+  - evidencia validada de instalacao Full via ISO, rede `NetVSC`/RNDIS, `StorVSC` e desktop no Hyper-V Gen2
+- `operations/intel-hyperv-baseline-20261119.md`
+  - validacao de NVMe 64-bit BAR e linha de base Intel + Hyper-V da branch
 - `testing/boot-and-cli-validation.md`
   - roteiro de validacao do boot, login, CLI e persistencia
 - `testing/pr-and-release-checklist.md`

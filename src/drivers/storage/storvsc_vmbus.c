@@ -1,4 +1,5 @@
 #include "arch/x86_64/framebuffer_console.h"
+#include "arch/x86_64/timebase.h"
 #include "drivers/storage/storvsc_vmbus.h"
 
 #include "drivers/hyperv/hyperv.h"
@@ -72,6 +73,12 @@ static uint32_t storvsc_vmbus_read_u32(const uint8_t *src) {
          ((uint32_t)src[2] << 16) | ((uint32_t)src[3] << 24);
 }
 
+static uint32_t g_storvsc_offer_index = 0u;
+
+void storvsc_vmbus_set_offer_index(uint32_t idx) {
+  g_storvsc_offer_index = idx;
+}
+
 static int storvsc_vmbus_query_offer(struct vmbus_offer_info *out) {
   static const struct hv_guid k_hyperv_storage_guid = {
       .data1 = HV_STORAGE_GUID_DATA1,
@@ -81,7 +88,8 @@ static int storvsc_vmbus_query_offer(struct vmbus_offer_info *out) {
                 HV_STORAGE_GUID_DATA4_2, HV_STORAGE_GUID_DATA4_3,
                 HV_STORAGE_GUID_DATA4_4, HV_STORAGE_GUID_DATA4_5,
                 HV_STORAGE_GUID_DATA4_6, HV_STORAGE_GUID_DATA4_7}};
-  return vmbus_query_cached_offer(&k_hyperv_storage_guid, out);
+  return vmbus_query_cached_offer_index(&k_hyperv_storage_guid,
+                                        g_storvsc_offer_index, out);
 }
 
 int storvsc_vmbus_offer_cached(struct vmbus_offer_info *out) {
@@ -97,7 +105,10 @@ int storvsc_vmbus_offer_refresh_connected(struct vmbus_offer_info *out) {
                 HV_STORAGE_GUID_DATA4_2, HV_STORAGE_GUID_DATA4_3,
                 HV_STORAGE_GUID_DATA4_4, HV_STORAGE_GUID_DATA4_5,
                 HV_STORAGE_GUID_DATA4_6, HV_STORAGE_GUID_DATA4_7}};
-  return vmbus_refresh_connected_offer(&k_hyperv_storage_guid, out);
+  return vmbus_refresh_connected_offer(&k_hyperv_storage_guid, out) == 0
+             ? vmbus_query_cached_offer_index(&k_hyperv_storage_guid,
+                                              g_storvsc_offer_index, out)
+             : -1;
 }
 
 int storvsc_vmbus_bus_connected(void) { return vmbus_runtime_connected(); }
@@ -131,25 +142,27 @@ static int storvsc_vmbus_recv_control(struct vmbus_channel_runtime *channel,
   if (diag) {
     storvsc_vmbus_zero(diag, sizeof(*diag));
   }
-  for (uint32_t attempt = 0u; attempt < 8u; ++attempt) {
+  for (uint32_t attempt = 0u; attempt < 64u; ++attempt) {
     rc = vmbus_channel_runtime_read(channel, buf, (uint32_t)cap, &packet_len);
     if (diag) {
       diag->read_rc = rc;
       diag->packet_len = packet_len;
     }
-    if (rc <= 0) {
+    if (rc == 0) {
+      x64_timebase_wait_us(200ULL);
+      continue;
+    }
+    if (rc < 0) {
       *out_len = 0u;
-      if (rc < 0) {
-        storvsc_vmbus_log("[storvsc] recv raw falhou rc=");
-        storvsc_vmbus_log_hex((uint64_t)(uint32_t)(-rc));
-        if (packet_len != 0u) {
-          storvsc_vmbus_log(" packet_len=");
-          storvsc_vmbus_log_hex((uint64_t)packet_len);
-          storvsc_vmbus_log(" cap=");
-          storvsc_vmbus_log_hex((uint64_t)cap);
-        }
-        storvsc_vmbus_log("\n");
+      storvsc_vmbus_log("[storvsc] recv raw falhou rc=");
+      storvsc_vmbus_log_hex((uint64_t)(uint32_t)(-rc));
+      if (packet_len != 0u) {
+        storvsc_vmbus_log(" packet_len=");
+        storvsc_vmbus_log_hex((uint64_t)packet_len);
+        storvsc_vmbus_log(" cap=");
+        storvsc_vmbus_log_hex((uint64_t)cap);
       }
+      storvsc_vmbus_log("\n");
       return rc;
     }
     if (packet_len < (uint32_t)sizeof(desc)) {
@@ -197,6 +210,11 @@ static int storvsc_vmbus_recv_control(struct vmbus_channel_runtime *channel,
         *out_len = 0u;
         return rc;
       }
+      continue;
+    }
+    if (desc.type != 0xBu && desc.trans_id != STORVSC_CONTROL_TRANS_ID &&
+        payload_len >= 12u &&
+        storvsc_vmbus_read_u32(payload) == STORVSP_OPERATION_ENUMERATE_BUS) {
       continue;
     }
     if ((size_t)payload_len > cap) {

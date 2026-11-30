@@ -46,20 +46,20 @@ static void network_test_reset(void) {
 
 static void test_capypkg_network_requires_address_and_dns(void) {
     network_test_reset();
-    EXPECT(capypkg_network_status_usable(&g_network_status) == 0,
+    EXPECT(capypkg_network_status_usable(&g_network_status, 0) == 0,
            "link-ready with zero IPv4/DNS must not start remote packages");
     g_network_status.ipv4.addr = 0x0A000002u;
-    EXPECT(capypkg_network_status_usable(&g_network_status) == 0,
+    EXPECT(capypkg_network_status_usable(&g_network_status, 0) == 0,
            "an address without DNS must remain not-ready");
     g_network_status.ipv4.dns = 0x08080808u;
-    EXPECT(capypkg_network_status_usable(&g_network_status) == 1,
+    EXPECT(capypkg_network_status_usable(&g_network_status, 0) == 1,
            "usable unicast IPv4 and DNS must permit package traffic");
     g_network_status.dhcp_attempts = 3u;
     g_network_status.dhcp_lease_acquired = 0;
-    EXPECT(capypkg_network_status_usable(&g_network_status) == 1,
+    EXPECT(capypkg_network_status_usable(&g_network_status, 0) == 1,
            "valid static/fallback addresses remain usable after DHCP timeout");
     g_network_status.ipv4.dns = 0x7F000001u;
-    EXPECT(capypkg_network_status_usable(&g_network_status) == 0,
+    EXPECT(capypkg_network_status_usable(&g_network_status, 0) == 0,
            "loopback cannot be accepted as the remote DNS endpoint");
 }
 
@@ -69,8 +69,14 @@ static void test_capypkg_network_prepare_advances_dhcp(void) {
     };
     struct capypkg_network_prepare_result result;
     network_test_reset();
+    g_network_status.ipv4.addr = 0x0A00020Fu;
+    g_network_status.ipv4.dns = 0x01010101u;
+    EXPECT(capypkg_network_prepare(&ops, 4u, 0u, 1, &result) == 0,
+           "exhausting DHCP retries must not authorize a placeholder route");
+    EXPECT(g_network_dhcp_calls == 0, "zero budget must not attempt DHCP");
+    g_network_poll_calls = 0;
     g_network_dhcp_succeeds = 1;
-    EXPECT(capypkg_network_prepare(&ops, 4u, 500u, &result) == 1,
+    EXPECT(capypkg_network_prepare(&ops, 4u, 500u, 1, &result) == 1,
            "bounded DHCP success must make package network ready immediately");
     EXPECT(g_network_dhcp_calls == 1 && result.dhcp_attempted == 1u,
            "prepare must issue exactly one DHCP attempt per call");
@@ -84,7 +90,7 @@ static void test_capypkg_network_prepare_is_bounded(void) {
     };
     struct capypkg_network_prepare_result result;
     network_test_reset();
-    EXPECT(capypkg_network_prepare(&ops, 3u, 250u, &result) == 0,
+    EXPECT(capypkg_network_prepare(&ops, 3u, 250u, 1, &result) == 0,
            "missing IPv4/DNS must remain not-ready after bounded work");
     EXPECT(g_network_dhcp_calls == 1,
            "failed prepare must not loop indefinitely in DHCP");

@@ -53,6 +53,7 @@ static void (*g_net_yield_hook)(void) = (void *)0;
 /* The architecture timer is linked by production kernels. Keep it weak so
  * host-side protocol tests can link the network core without an x86 timer. */
 extern uint64_t pit_ticks(void) __attribute__((weak));
+extern void x64_timebase_wait_us(uint64_t microseconds) __attribute__((weak));
 
 void net_stack_set_yield_hook(void (*hook)(void)) {
   g_net_yield_hook = hook;
@@ -67,6 +68,10 @@ uint64_t net_stack_clock_ticks_100hz(void) {
 
 void net_stack_delay_approx_1ms(void) {
   if (g_net_yield_hook) g_net_yield_hook();
+  if (x64_timebase_wait_us) {
+    x64_timebase_wait_us(1000ULL);
+    return;
+  }
   for (volatile uint32_t i = 0; i < 6000u; ++i) {
     __asm__ volatile("pause");
   }

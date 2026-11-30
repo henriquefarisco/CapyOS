@@ -1,8 +1,22 @@
 # CapyOS 0.11.4+20261117
 
-Candidate `0.11.4+20261117` publishes the first ACPI power-management slice.
-Publication, signatures and runtime acceptance of the final release bytes are
-pending. The currently published Latest remains 0.11.3 until signed promotion.
+Version `0.11.4+20261117` was published on 2026-11-17 as the immutable Latest release with 12 assets.
+[Release and downloads](https://github.com/henriquefarisco/CapyOS/releases/tag/v0.11.4%2B20261117).
+
+| Final artifact | Bytes | SHA-256 |
+|---|---:|---|
+| Installer ISO | 24,768,512 | `86d814faeb30327c03af07b0789ffe791270294fafbceee33aabc430cb488f43` |
+| Kernel | 7,404,808 | `5455600ab391291d1ba61a178a7bbf16c32180117df8e3cc76801cd4ce53dc8e` |
+
+Full installation and persistence passed in QEMU and VMware (VMware run
+`316422914de4`). Both installer gates without UART also passed. All public
+assets and the two Latest download routes matched the signed bytes.
+[Signed promotion](https://github.com/henriquefarisco/CapyOS/actions/runs/44194558946).
+
+VMware run `29de8c6e924d` upgraded the public 0.11.3 installation using the
+production signature and HTTPS feed. Four boots exercised rollback, reapplication
+from reverified cache, health confirmation and rejection of the same version.
+Evidence file: `build/ci/release-0.11.4-update-ab.manifest`.
 
 ## Changes
 
@@ -43,12 +57,10 @@ Logs/results: `build/etapa11-power/release-0.11.4-*.{json,log}`;
 VMware installation: `build/ci/release-0.11.4-local-full.manifest`.
 The retained local ISO is 24,788,992 bytes, SHA-256
 `7e9367bf4d4f4fef8c28af7265d23718e0ca1a631491beae820cc1a83260b3b9`.
-The CI will rebuild from the merged tag; public bytes need separate checks.
+The public ISO from the tagged CI build is identified in the table above.
 
-Release acceptance requires the final release-check, QEMU and VMware gates,
-protected PR checks, authenticated draft, offline signatures, immutable signed
-promotion, public-artifact verification, fresh VMware installation and the
-production A/B cycle from the public 0.11.3 predecessor.
+The protected PR, signed promotion, public download verification, fresh installation
+and production A/B checks completed for the published release.
 
 ## Compatibility limits
 
@@ -69,8 +81,7 @@ Image-producing CI/release jobs now pin Ubuntu 24.04, whose baseline GNU-EFI
 does not impose the host's optional v3 ISA on the guest. Kernel, userland and
 loader compilation explicitly select `-march=x86-64 -mtune=generic`.
 Changing compiler flags alone cannot repair a precompiled v3 static library.
-The QEMU CPU and acceptance conditions remain unchanged. Final verification
-must use the rebuilt CI artifact, not the earlier local ISO above.
+The default QEMU CPU exercised the rebuilt CI artifact in the final release gates.
 The complete local `release-check` passed again after the explicit ISA flags
 (472 seconds; `release-0.11.4-baseline-check.json`).
 

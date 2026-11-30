@@ -13,6 +13,30 @@
  */
 
 #include "internal/system_control_internal.h"
+#include "services/capypkg_runtime.h"
+
+void shell_pkg_prepare_runtime_network(void) {
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+    struct net_stack_status nst;
+    struct system_settings cur_settings;
+    int dhcp_mode = 1;
+
+    kernel_capypkg_bind_runtime_adapters();
+    for (uint32_t step = 0u; step < 32u && !net_stack_ready(); ++step) {
+        if (net_stack_refresh_runtime() <= 0) {
+            break;
+        }
+    }
+    if (system_load_settings(&cur_settings) == 0) {
+        dhcp_mode = (cur_settings.network_mode[0] == 'd') ? 1 : 0;
+    }
+    if (dhcp_mode && net_stack_status(&nst) == 0 && nst.ready &&
+        !nst.dhcp_lease_acquired) {
+        (void)net_stack_dhcp_acquire(3500u);
+    }
+    net_stack_poll();
+#endif
+}
 
 static const char *trilang(const char *language, const char *pt,
                            const char *en, const char *es) {
@@ -200,6 +224,7 @@ int cmd_pkg_fetch(struct shell_context *ctx, int argc, char **argv) {
             "Uso: pkg-fetch\nDescarga el indice de paquetes de todos los repositorios configurados.\n"));
         return 0;
     }
+    shell_pkg_prepare_runtime_network();
     int rc = capypkg_fetch_index();
     report_result(language, rc, "pkg-fetch");
     return rc == CAPYPKG_OK ? 0 : -1;
@@ -216,6 +241,7 @@ int cmd_pkg_install(struct shell_context *ctx, int argc, char **argv) {
             "Uso: pkg-install <nombre>\nInstala un paquete verificando SHA-256 y firma.\n"));
         return argc < 2 ? -1 : 0;
     }
+    shell_pkg_prepare_runtime_network();
     int rc = capypkg_install(argv[1]);
     report_result(language, rc, argv[1]);
     return rc == CAPYPKG_OK ? 0 : -1;
@@ -248,6 +274,7 @@ int cmd_pkg_update(struct shell_context *ctx, int argc, char **argv) {
             "Uso: pkg-update [<nombre>]\nActualiza un paquete o todos los paquetes instalados.\n"));
         return 0;
     }
+    shell_pkg_prepare_runtime_network();
     int rc;
     if (argc >= 2) {
         rc = capypkg_update(argv[1]);

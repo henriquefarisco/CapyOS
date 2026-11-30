@@ -9,13 +9,15 @@
 
 #define NETVSC_RNDIS_OID_GEN_MAXIMUM_FRAME_SIZE 0x00010106u
 #define NETVSC_RNDIS_OID_GEN_CURRENT_PACKET_FILTER 0x0001010Eu
+#define NETVSC_RNDIS_OID_802_3_PERMANENT_ADDRESS 0x01010101u
 #define NETVSC_RNDIS_OID_802_3_CURRENT_ADDRESS 0x01010102u
 
 #define NETVSC_PACKET_FILTER_DIRECTED 0x00000001u
 #define NETVSC_PACKET_FILTER_MULTICAST 0x00000002u
+#define NETVSC_PACKET_FILTER_ALL_MULTICAST 0x00000004u
 #define NETVSC_PACKET_FILTER_BROADCAST 0x00000008u
 #define NETVSC_PACKET_FILTER_DEFAULT                                             \
-  (NETVSC_PACKET_FILTER_DIRECTED | NETVSC_PACKET_FILTER_MULTICAST |            \
+  (NETVSC_PACKET_FILTER_DIRECTED | NETVSC_PACKET_FILTER_ALL_MULTICAST |        \
    NETVSC_PACKET_FILTER_BROADCAST)
 
 struct netvsc_runtime_status {
@@ -39,7 +41,7 @@ struct netvsc_control_state {
   uint8_t initialized;
   uint8_t mac_valid;
   uint8_t filter_set;
-  uint8_t reserved;
+  uint8_t mac_fallback_tried;
   uint32_t next_request_id;
   uint32_t last_request_id;
   uint32_t mtu;

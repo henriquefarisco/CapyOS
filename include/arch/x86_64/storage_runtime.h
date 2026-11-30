@@ -20,6 +20,7 @@ enum x64_storage_backend {
    * hypervisors that expose legacy IDE/ATA emulation (e.g. Hyper-V Gen1).
    * It never replaces NVMe/AHCI on the VMware + UEFI + E1000 track. */
   X64_STORAGE_BACKEND_ATA_PIO,
+  X64_STORAGE_BACKEND_STORVSC,
 };
 
 struct x64_storage_runtime_io {
@@ -100,4 +101,6 @@ int x64_storage_runtime_try_enable_hyperv_native(
     int boot_services_active, int allow_hybrid_prepare,
     void (*print)(const char *));
 
+int x64_storage_runtime_ensure_hyperv_ready(int boot_services_active,
+                                            void (*print)(const char *));
 #endif /* ARCH_X86_64_STORAGE_RUNTIME_H */

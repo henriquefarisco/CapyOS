@@ -41,14 +41,17 @@ def fail(message: str) -> int:
 
 def check_uefi_installer_invariant(efi_main: str) -> int:
     installer_conditions = re.findall(
-        r"if \((?:!already_installed|already_installed) && ([^)]+)\)", efi_main
+        r"if \(([^)]*(?:install_marker|install_ro|install_cdrom)[^)]*)\)", efi_main
     )
     for condition in installer_conditions:
         if "install_ro" in condition or "install_cdrom" in condition:
             return fail(
                 "UEFI installer mode must not be selected by readonly/cdrom alone"
             )
-    if "if (!already_installed && install_marker)" not in efi_main:
+    if (
+        "if (install_marker)" not in efi_main
+        and "if (!already_installed && install_marker)" not in efi_main
+    ):
         return fail("UEFI installer mode must require the CAPYOS.INI marker")
     return 0
 

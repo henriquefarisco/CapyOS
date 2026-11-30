@@ -200,14 +200,14 @@ def run_open_write(
     session.send_line(f"open {filename}")
     session.wait_for("open> ", timeout=timeout, start_at=mk)
     for line in lines:
+        mk = session.marker()
         session.send_line(line)
         session.wait_for("open> ", timeout=timeout, start_at=mk)
+    mk = session.marker()
     session.send_line(".wq")
-    try:
-        session.wait_for("file saved", timeout=timeout, start_at=mk)
-    except TimeoutError:
-        session.wait_for("arquivo salvo", timeout=timeout, start_at=mk)
-    session.wait_for("> ", timeout=timeout, start_at=mk)
+    session.wait_for_any(["file saved", "arquivo salvo"], timeout=timeout, start_at=mk)
+    _wait_for_primary_any(session, [SHELL_PROMPT_TOKEN], timeout=timeout,
+                          start_at=mk, command_echo=".wq")
 
 
 def wait_for_vm_exit(session: SmokeSession, timeout: float) -> None:

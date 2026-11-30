@@ -96,7 +96,9 @@ void acpi_set_boot_context(const struct boot_handoff *handoff) {
 }
 
 static void efi_reset_system(uint32_t reset_type) {
-  if (!g_efi_system_table) {
+  if (!g_efi_system_table || !g_acpi_handoff ||
+      (g_acpi_handoff->runtime_flags &
+       BOOT_HANDOFF_RUNTIME_BOOT_SERVICES_ACTIVE) == 0) {
     return;
   }
 
@@ -249,16 +251,28 @@ void acpi_reboot(void) {
       ;
   }
 
-  /* Method 1: 8042 keyboard controller reset */
-  uint8_t good = 0x02;
-  while (good & 0x02) {
-    good = inb(0x64);
+  /* Method 1: 8042 keyboard controller reset (skip when absent, e.g. Hyper-V Gen2) */
+  if (inb(0x64) != 0xFFu) {
+    for (int spin = 0; spin < 100000 && (inb(0x64) & 0x02u); ++spin) {
+      __asm__ volatile("pause");
+    }
+    outb(0x64, 0xFE);
+    for (volatile int i = 0; i < 10000; i++)
+      ;
   }
-  outb(0x64, 0xFE);
 
-  /* Small delay */
-  for (volatile int i = 0; i < 10000; i++)
-    ;
+  /* Method 2: PCI Reset Control Register (0xCF9) */
+  {
+    uint8_t cf9 = inb(0xCF9);
+    if (cf9 != 0xFFu) {
+      cf9 &= (uint8_t)~0x06u;
+      outb(0xCF9, (uint8_t)(cf9 | 0x02u));
+      io_wait();
+      outb(0xCF9, (uint8_t)(cf9 | 0x06u));
+      for (volatile int i = 0; i < 10000; i++)
+        ;
+    }
+  }
 
   /* Method 2: Triple fault */
   struct {

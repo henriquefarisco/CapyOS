@@ -1,6 +1,9 @@
 #include "internal/network_internal.h"
 
 #include "core/runtime_version.h"
+#if defined(__x86_64__)
+#include "drivers/net/netvsc.h"
+#endif
 
 static void shell_print_signed_number(int32_t value) {
   uint32_t magnitude = 0u;
@@ -28,6 +31,28 @@ static void shell_print_mac_address(const uint8_t mac[6]) {
   text[pos] = '\0';
   shell_print(text);
 }
+
+#if defined(__x86_64__)
+/* While EFI SNP owns the NIC, its stack status describes SNP. Read the
+ * independent synthetic driver snapshot without opening a channel. */
+static void print_hyperv_firmware_network(const struct net_stack_status *st) {
+  if (st->nic.kind == NET_NIC_KIND_HYPERV_NETVSC || !hyperv_detect())
+    return;
+  struct netvsc_runtime_status synthetic;
+  struct system_runtime_platform platform;
+  if (netvsc_runtime_status(&synthetic) != 0)
+    return;
+  system_runtime_platform_get(&platform);
+  shell_print("netvsc vmbus=");
+  shell_print(hyperv_vmbus_stage_label(platform.hyperv_vmbus_stage));
+  shell_print(" stage=");
+  shell_print(synthetic.channel_ready ? "channel" :
+              synthetic.offer_ready ? "offers" : "off");
+  shell_print(" active-driver=");
+  shell_print(net_driver_name(st->nic.kind));
+  shell_newline();
+}
+#endif
 
 static void print_hyperv_runtime_dump(const struct net_stack_status *st) {
   struct system_runtime_platform platform;
@@ -298,6 +323,7 @@ int net_cmd_status(struct shell_context *ctx, int argc, char **argv) {
     }
   }
 
+  print_hyperv_firmware_network(&st);
   shell_print("ipv4=");
   shell_print(ip);
   shell_print(" mask=");
@@ -338,6 +364,7 @@ int net_cmd_dump_runtime(struct shell_context *ctx, int argc, char **argv) {
     return -1;
   }
 
+  print_hyperv_firmware_network(&st);
   shell_print("runtime.initialized=");
   shell_print(st.initialized ? "yes" : "no");
   shell_print(" ready=");

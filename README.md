@@ -7,13 +7,17 @@ CapyOS e um sistema operacional experimental, open source, focado na trilha
 grafico, login, shell, filesystem CAPYFS, rede, criptografia e um pipeline de
 release validado por testes automatizados.
 
-Versao de referencia: `0.11.4` (build `0.11.4+20261117`; canal `stable`; candidata em validacao para publicacao; ver `VERSION.yaml`)
+Versao de referencia: `0.11.4` (build `0.11.4+20261117`; canal `stable`; Latest assinada e imutavel; ver `VERSION.yaml`)
 
-A candidata acrescenta descoberta ACPI validada e o diagnostico `power-status`.
-Hyper-V e hardware fisico ainda exigem gates dedicados. Clientes 0.10.0 precisam
-da recuperacao offline assinada pela ponte 0.11.2 antes de receber kernels maiores;
-ver [procedimento e limites](docs/operations/signed-offline-recovery.md).
-[Notas da candidata](docs/releases/capyos-0.11.4+20261117.md).
+A versao acrescenta descoberta ACPI validada e o diagnostico `power-status`;
+o desenvolvimento subsequente em `main`/`develop` integra mapeamento BAR64
+NVMe e compatibilidade ampla para `Hyper-V Geracao 2` (boot UEFI, VMBus,
+`StorVSC`, `NetVSC`/RNDIS com DHCP/DNS/HTTPS, teclado/mouse `SynthHID` e
+desktop CapyUI via ISO). Clientes 0.10.0 precisam da recuperacao offline
+assinada pela ponte 0.11.2 antes de receber kernels maiores; ver
+[procedimento e limites](docs/operations/signed-offline-recovery.md),
+[notas da release](docs/releases/capyos-0.11.4+20261117.md) e
+[evidencia Hyper-V Gen2](docs/operations/hyperv-gen2-desktop-rede-20261129.md).
 
 ## Destaques
 
@@ -25,9 +29,9 @@ ver [procedimento e limites](docs/operations/signed-offline-recovery.md).
 - CapyAI 0.2.2 governado com TaskPlan, grants, audit, split sem leakage e gate
   massivo de risco; adapters tipados de
   arquivo/aplicativo/energia; capacidades restantes falham fechadas.
-- Persistencia em disco com CAPYFS e volume `DATA` cifrado.
+- Persistencia em disco com CAPYFS e volume `DATA` cifrado (AHCI, NVMe 64-bit e Hyper-V `StorVSC`).
 - CapyCLI com comandos de arquivos, sessao, rede, diagnostico e pacotes.
-- Pilha de rede x64 com `E1000`, IPv4, ICMP, TCP, DNS e HTTP/HTTPS.
+- Pilha de rede x64 com `E1000` e Hyper-V `NetVSC`/RNDIS (`WinNAT` checksum offload, DHCP, DNS, TCP/TLS/HTTPS).
 - Navegador grafico estatico com toolbar, historico, links, CSS e imagens
   (sem execucao de JavaScript).
 - Adaptador `capypkg` valida SHA-256 e possui verifier Ed25519 registrado; pacotes
@@ -51,7 +55,7 @@ Mais imagens oficiais:
 | VM principal | VMware UEFI com NIC `E1000` |
 | VM de laboratorio | QEMU/OVMF com `E1000` |
 | BIOS/MBR 32-bit | legado, fora da trilha de release |
-| Hyper-V | investigacao, sem suporte oficial |
+| Hyper-V | Geracao 2 UEFI validada (VMBus, `StorVSC`, `NetVSC`, `SynthHID`, desktop Full via ISO); VMware segue como gate oficial de release |
 
 ## Dependencias e Build Rapido
 

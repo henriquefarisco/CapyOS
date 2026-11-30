@@ -15,9 +15,20 @@ extern void kfree_aligned(void *ptr);
 #define KBD_VSC_SEND_RING_BUFFER_SIZE (36u * 1024u)
 #define KBD_VSC_RECV_RING_BUFFER_SIZE (36u * 1024u)
 #define KBD_VSC_OPEN_ID 0x48564B44u
-#define KBD_VSC_GPADL_HANDLE 0x000E1E10u
+#define KBD_VSC_GPADL_HANDLE 0x000E1000u
+#define KBD_VSC_GPADL_LIMIT 0x000E1800u
 
 static struct vmbus_keyboard g_kbd = {0};
+static uint32_t g_kbd_next_gpadl = KBD_VSC_GPADL_HANDLE;
+
+static uint32_t vmbus_keyboard_alloc_gpadl_handle(void) {
+  uint32_t value = g_kbd_next_gpadl++;
+  if (g_kbd_next_gpadl >= KBD_VSC_GPADL_LIMIT ||
+      g_kbd_next_gpadl < KBD_VSC_GPADL_HANDLE) {
+    g_kbd_next_gpadl = KBD_VSC_GPADL_HANDLE;
+  }
+  return value;
+}
 
 static inline void cpu_relax(void) { __asm__ volatile("pause" ::: "memory"); }
 
@@ -126,7 +137,7 @@ static void vmbus_keyboard_channel_from_device(
   channel->monitor_allocated = kbd->monitor_allocated;
   channel->is_dedicated_interrupt = kbd->is_dedicated_interrupt;
   channel->open_id = KBD_VSC_OPEN_ID;
-  channel->gpadl_handle = KBD_VSC_GPADL_HANDLE;
+  channel->gpadl_handle = vmbus_keyboard_alloc_gpadl_handle();
   channel->send_ring_size = KBD_VSC_SEND_RING_BUFFER_SIZE;
   channel->recv_ring_size = KBD_VSC_RECV_RING_BUFFER_SIZE;
 }

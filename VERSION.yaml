@@ -1,5 +1,5 @@
 meta:
-  generated: 2026-11-17
+  generated: 2026-11-30
   maintainer: Henrique
   product: CapyOS
   execution_track: UEFI/GPT/x86_64
@@ -1029,7 +1029,7 @@ channels:
     current: 0.11.4
     extended: 0.11.4+20261117
     stability: production
-    current_summary: "0.11.4 candidata: descoberta ACPI validada, PM timer real e power-status; selecao/copia segura de RSDP. Preserva ABIs, pins e ancoras. Publicacao e aceite dos bytes finais pendentes."
+    current_summary: "0.11.4+20261117 publicada como Latest imutavel com descoberta ACPI e power-status; consolidacao pos-release em main/develop integra mapeamento BAR64 NVMe e suporte completo a Hyper-V Gen2 (VMBus, StorVSC, NetVSC/RNDIS, SynthHID e desktop Full via ISO) preservando ABI, pins e ancoras."
     history:
       - version: 0.11.3+20261004
         date: 2026-10-04

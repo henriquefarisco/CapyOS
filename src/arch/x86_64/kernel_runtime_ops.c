@@ -7,6 +7,8 @@
 #include <stdint.h>
 
 #include "arch/x86_64/kernel_main_internal.h"
+#include "arch/x86_64/apic.h"
+#include "arch/x86_64/cpu_local.h"
 #include "arch/x86_64/hyperv_runtime_coordinator.h"
 #include "arch/x86_64/input_runtime.h"
 #include "arch/x86_64/interrupts.h"
@@ -17,19 +19,27 @@
 #include "arch/x86_64/kernel_volume_runtime.h"
 #include "arch/x86_64/native_runtime_gate.h"
 #include "arch/x86_64/platform_timer.h"
+#include "arch/x86_64/preemptive_boot.h"
 #include "arch/x86_64/storage_runtime.h"
+#include "arch/x86_64/tss.h"
 #include "auth/session.h"
 #include "auth/user.h"
 #include "audio/builtin_music.h"
 #include "boot/boot_metrics.h"
 #include "boot/handoff.h"
 #include "core/system_init.h"
+#include "drivers/acpi/acpi.h"
 #include "drivers/hyperv/hyperv.h"
+#include "drivers/net/efi_snp.h"
+#include "drivers/storage/efi_block.h"
 #include "drivers/timer/pit.h"
 #include "fs/block.h"
 #include "fs/capyfs.h"
 #include "kernel/log/klog.h"
 #include "kernel/log/klog_persist.h"
+#include "kernel/scheduler.h"
+#include "kernel/syscall.h"
+#include "kernel/syscall_net.h"
 #include "shell/core.h"
 
 /* ── klog print adapter ──────────────────────────────────────────────── */
@@ -38,7 +48,13 @@ static char g_klog_adapter_buf[256];
 static uint32_t g_klog_adapter_len = 0;
 
 static inline void dbg_runtime_putc(char ch) {
-  __asm__ volatile("outb %0, %1" : : "a"((uint8_t)ch), "Nd"((uint16_t)0xE9));
+  static int8_t cached = -1;
+  if (cached < 0) {
+    cached = (inb_inline(0xE9u) == 0xE9u) ? 1 : 0;
+  }
+  if (cached) {
+    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)ch), "Nd"((uint16_t)0xE9));
+  }
 }
 
 static void dbg_runtime_puts(const char *text) {
@@ -221,6 +237,31 @@ static EFI_STATUS_K kernel_exit_boot_services(void) {
   return EFI_INVALID_PARAMETER_K;
 }
 
+static int g_post_ebs_native_cpu_ready = 0;
+
+static void kernel_complete_post_ebs_runtime(void) {
+  uint64_t stack_top =
+      (uint64_t)((uintptr_t)g_syscall_kernel_stack +
+                 sizeof(g_syscall_kernel_stack));
+
+  efi_snp_retire();
+  efi_block_retire();
+  acpi_set_uefi_system_table(0);
+  x64_input_retire_firmware_backend(&g_input_runtime);
+  x64_platform_tables_init(1);
+  if (!g_post_ebs_native_cpu_ready) {
+    cpu_local_init(stack_top);
+    tss_init(stack_top);
+    syscall_init();
+    syscall_net_install_default_ops();
+    capyos_preemptive_install_policy();
+    x64_platform_timer_init(1);
+    g_post_ebs_native_cpu_ready = 1;
+    klog(KLOG_INFO,
+         "[boot] Post-EBS native CPU/TSS/syscall/timer runtime initialized.");
+  }
+}
+
 void maybe_exit_boot_services_after_native_runtime(void) {
   struct x64_native_runtime_gate_status gate;
 
@@ -249,19 +290,50 @@ void maybe_exit_boot_services_after_native_runtime(void) {
   }
 
   g_exit_boot_services_done = 1;
-  x64_input_retire_firmware_backend(&g_input_runtime);
-  x64_platform_tables_init(1);
+  kernel_complete_post_ebs_runtime();
   if (g_input_runtime.hyperv_deferred) {
-    klog(KLOG_INFO,
-         "[hyperv] Teclado VMBus adiado; promocao sera tentada no input loop.");
     x64_input_enable_auto_promotion();
+    (void)x64_input_force_enable_hyperv_native(&g_input_runtime, 0,
+                                               klog_print_adapter);
   }
-  (void)x64_storage_runtime_try_enable_hyperv_native(
-      handoff_boot_services_active(), kernel_allow_hybrid_storage_prepare(),
-      klog_print_adapter);
+  (void)x64_storage_runtime_ensure_hyperv_ready(0, klog_print_adapter);
   klog_print_adapter_flush();
   update_system_runtime_platform_status();
   klog(KLOG_INFO, "[boot] ExitBootServices concluido no kernel.");
+}
+
+static void kernel_hyperv_promote_native_from_hybrid(void) {
+  if (g_exit_boot_services_done || !handoff_boot_services_active() ||
+      !x64_storage_runtime_hyperv_present() ||
+      !handoff_has_exit_boot_services_contract()) {
+    return;
+  }
+
+  g_exit_boot_services_attempted = 1;
+  klog(KLOG_INFO,
+       "[hyperv] Executando transicao controlada Hybrid->Nativo (ExitBootServices + VMBus + StorVSC).");
+  __asm__ volatile("cli" ::: "memory");
+  g_exit_boot_services_status = kernel_exit_boot_services();
+  if (g_exit_boot_services_status != EFI_SUCCESS_K) {
+    klog_hex(KLOG_WARN,
+             "[hyperv] ExitBootServices falhou; mantendo modo hibrido UEFI. status=",
+             g_exit_boot_services_status);
+    update_system_runtime_platform_status();
+    return;
+  }
+
+  g_exit_boot_services_done = 1;
+  kernel_complete_post_ebs_runtime();
+  (void)vmbus_runtime_connect();
+  if (g_input_runtime.hyperv_deferred) {
+    x64_input_enable_auto_promotion();
+    (void)x64_input_force_enable_hyperv_native(&g_input_runtime, 0,
+                                               klog_print_adapter);
+  }
+  (void)x64_storage_runtime_ensure_hyperv_ready(0, klog_print_adapter);
+  klog_print_adapter_flush();
+  update_system_runtime_platform_status();
+  klog(KLOG_INFO, "[hyperv] Transicao nativa concluida (VMBus/StorVSC/Input).");
 }
 
 int kernel_allow_hybrid_storage_prepare(void) {
@@ -278,6 +350,7 @@ void kernel_note_shell_session_ready(void) {
 
 void kernel_shell_after_native_runtime_ready(void) {
   struct x64_hyperv_runtime_coordinator_ops ops;
+  kernel_hyperv_promote_native_from_hybrid();
   kernel_hyperv_runtime_coordinator_ops_init(&ops);
   x64_hyperv_runtime_after_native_ready(&ops);
 }

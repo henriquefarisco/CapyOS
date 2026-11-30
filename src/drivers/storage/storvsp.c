@@ -1,5 +1,7 @@
 #include "drivers/storage/storvsp.h"
 
+#define STORVSP_WIRE_MIN_HEADER_SIZE 12u
+
 struct storvsp_packet {
   uint32_t operation;
   uint32_t flags;
@@ -91,7 +93,7 @@ int storvsp_parse_header(const uint8_t *buf, size_t len,
                          struct storvsp_packet_header_info *out) {
   const struct storvsp_packet *packet = (const struct storvsp_packet *)buf;
 
-  if (!buf || !out || len < sizeof(*packet)) {
+  if (!buf || !out || len < STORVSP_WIRE_MIN_HEADER_SIZE) {
     return -1;
   }
 
@@ -105,7 +107,9 @@ int storvsp_parse_protocol_response(const uint8_t *buf, size_t len,
                                     struct storvsp_protocol_response *out) {
   const struct storvsp_packet *packet = (const struct storvsp_packet *)buf;
 
-  if (!buf || !out || len < sizeof(*packet)) {
+  if (!buf || !out ||
+      len < (STORVSP_WIRE_MIN_HEADER_SIZE +
+             sizeof(struct storvsp_protocol_version))) {
     return -1;
   }
   if (!storvsp_is_control_completion(packet->operation,
@@ -123,7 +127,9 @@ int storvsp_parse_properties_response(
     uint32_t *out_status) {
   const struct storvsp_packet *packet = (const struct storvsp_packet *)buf;
 
-  if (!buf || !out || !out_status || len < sizeof(*packet)) {
+  if (!buf || !out || !out_status ||
+      len < (STORVSP_WIRE_MIN_HEADER_SIZE +
+             sizeof(struct storvsp_channel_properties))) {
     return -1;
   }
   if (!storvsp_is_control_completion(packet->operation,

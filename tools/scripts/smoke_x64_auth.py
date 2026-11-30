@@ -121,6 +121,7 @@ def complete_iso_install(
     expected_eligible_targets: int = 1,
     target_selection: int = 1,
     target_size_mib: int | None = None,
+    splash_enabled: bool = False,
 ) -> None:
     mk = session.marker()
     entry_prompt = session.wait_for_any(
@@ -223,7 +224,7 @@ def complete_iso_install(
         timeout=timeout, start_at=mk,
     )
     mk = session.marker()
-    session.send_line("n")
+    session.send_line("" if splash_enabled else "n")
 
     # Admin user
     session.wait_for_any(
@@ -300,6 +301,7 @@ def maybe_run_first_boot_setup(
     module_profile: str = "basic",
     modules_index_url: str = "",
     require_interactive: bool = False,
+    splash_enabled: bool = False,
 ) -> str:
     """Complete first boot, optionally requiring the interactive wizard."""
     mk = session.marker()
@@ -404,9 +406,9 @@ def maybe_run_first_boot_setup(
     else:
         splash_prompt = prompt
     if splash_prompt in ("Animated splash", "Splash animado"):
-        session.send_text("2", newline=False)
+        session.send_text("1" if splash_enabled else "2", newline=False)
     else:
-        session.send_line("n")
+        session.send_line("" if splash_enabled else "n")
     mk = session.marker()
     admin_prompt = session.wait_for_any(
         [

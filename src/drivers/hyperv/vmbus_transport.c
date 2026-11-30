@@ -5,6 +5,9 @@
 #include <stdint.h>
 
 #include "arch/x86_64/interrupts.h"
+#ifndef UNIT_TEST
+#include "arch/x86_64/timebase.h"
+#endif
 #include "kernel/log/klog.h"
 #include "drivers/hyperv/hyperv.h"
 
@@ -12,6 +15,8 @@ extern void *kmalloc_aligned(uint64_t size, uint64_t alignment);
 extern void kfree_aligned(void *ptr);
 
 #define HV_HYPERCALL_ENABLE 0x00000001UL
+#define HV_HYPERCALL_LOCKED 0x00000002UL
+#define HV_HYPERCALL_RSVD_MASK 0x00000FFEULL
 #define HV_SCONTROL_ENABLE 0x00000001UL
 #define HV_SIEFP_ENABLE 0x00000001UL
 #define HV_SIMP_ENABLE 0x00000001UL
@@ -117,19 +122,9 @@ static int g_vmbus_synic_irq_registered = 0;
 static int g_vmbus_non_vmbus_msg_logged = 0;
 static volatile uint32_t g_vmbus_isr_count = 0;
 static volatile int g_vmbus_eoi_pending = 0;
-/* Windows 10 20H1+/Server 2019+ set HV_DEPRECATING_AEOI_RECOMMENDED in
- * CPUID 0x40000004.EAX[9]. On those hosts HV_SINT_AUTO_EOI is ignored by the
- * hypervisor and the guest MUST manually write an EOI to the local APIC at
- * the end of the SINT ISR (mirroring Linux's sysvec_hyperv_callback path).
- *
- * NOTE: The end-of-message MSR (HV_X64_MSR_EOM) is NOT a substitute for LAPIC
- * EOI. EOM only advances the per-SINT SIMP message queue and must only be
- * issued when a SIMP slot has just been cleared. Issuing EOM from the top of
- * the ISR (before any SIMP drain) is undefined behavior on modern Hyper-V and
- * will produce an immediate fault cascade culminating in a triple fault. We
- * therefore drive LAPIC EOI via x2APIC from the ISR and leave the existing
- * SIMP drain paths untouched — they keep calling vmbus_signal_eom() only when
- * the relevant SIMP slot was actually in-service. */
+/* When HV_DEPRECATING_AEOI_RECOMMENDED (CPUID 0x40000004.EAX[9]) is set,
+ * the ISR must acknowledge LAPIC manually via x2APIC MSR 0x80B; HV_X64_MSR_EOM
+ * only advances the per-SINT SIMP queue after clearing a SIMP slot. */
 static int g_vmbus_aeoi_deprecated = 0;
 static int g_vmbus_manual_eoi = 0;
 
@@ -188,22 +183,18 @@ static inline void vmbus_lapic_eoi_manual(void) {
   wrmsr(X2APIC_MSR_EOI, 0);
 }
 
-/* Called by the main thread after consuming a SIMP message (or on timeout)
- * to clear the LAPIC ISR bit and allow the next SINT to be delivered.
- *
- * IMPORTANT: We must only issue the wrmsr when the ISR has actually fired
- * and left ISR[0x22] set (indicated by g_vmbus_eoi_pending).  Writing EOI
- * with no in-service bit triggers #GP on Hyper-V's virtual LAPIC, which
- * cascades into a triple-fault reboot.
- *
- * The flag is cleared BEFORE the wrmsr so that if a new SINT fires
- * immediately after the EOI (ISR bit now clear → deliverable), the ISR
- * re-sets the flag and the next vmbus_transport_eoi() call will handle it. */
+/* Issue manual x2APIC EOI only when ISR[0x22] is pending; writing EOI with no
+ * in-service bit triggers #GP on Hyper-V's virtual LAPIC. */
 static void vmbus_transport_eoi(void) {
+  uint64_t flags = 0;
+  __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
   if (g_vmbus_eoi_pending) {
     g_vmbus_eoi_pending = 0;
     __asm__ volatile("" ::: "memory");
     vmbus_lapic_eoi_manual();
+  }
+  if (flags & (1ULL << 9)) {
+    __asm__ volatile("sti" ::: "memory");
   }
 }
 
@@ -354,11 +345,7 @@ static int vmbus_consume_simp_slot(uint32_t sint, void *buf, uint32_t maxlen) {
 static void vmbus_transport_synic_irq(void) {
   volatile uint32_t *flags32 = NULL;
 
-  /* NOTE: We must NOT call fbcon_print (or any non-reentrant function) from
-   * this ISR. The main thread may already be inside fbcon_print when the
-   * SINT fires; reentering it corrupts internal cursor/state and can cascade
-   * into a triple-fault reboot. All diagnostics are deferred to the main
-   * thread which reads g_vmbus_isr_count. */
+  /* Keep ISR free of non-reentrant calls (such as fbcon_print). */
 
   /* Drain the per-SINT event-flag block. This has to run regardless of the
    * EOI path because the host expects the guest to clear the flag bits it
@@ -374,22 +361,27 @@ static void vmbus_transport_synic_irq(void) {
     }
   }
 
+  if (g_int_page) {
+    volatile uint32_t *recv_int = (volatile uint32_t *)(void *)g_int_page;
+    for (uint32_t i = 0; i < (VMBUS_PAGE_SIZE / (2u * sizeof(uint32_t))); ++i) {
+      if (recv_int[i] != 0u) {
+        (void)vmbus_atomic_xchg_u32(&recv_int[i], 0u);
+      }
+    }
+  }
+
   ++g_vmbus_isr_count;
 
-  /* LAPIC EOI strategy (HV_DEPRECATING_AEOI_RECOMMENDED path):
-   *
-   * We deliberately do NOT issue LAPIC EOI here.  On Hyper-V the SynIC
-   * re-asserts the SINT as long as the SIMP slot is non-empty.  If we EOI
-   * in the ISR before the main thread drains the SIMP slot, the interrupt
-   * fires again immediately after iretq, creating an infinite storm that
-   * starves the main thread and prevents it from ever consuming the message.
-   *
-   * Instead we leave the LAPIC ISR[0x22] bit SET and signal the main thread
-   * via g_vmbus_eoi_pending.  The main thread calls vmbus_transport_eoi()
-   * which only performs the actual wrmsr when the flag is set, avoiding a
-   * #GP from writing EOI with no in-service bit. */
+  /* Defer LAPIC EOI to vmbus_transport_eoi() only when a SIMP message waits. */
   if (g_vmbus_manual_eoi) {
-    g_vmbus_eoi_pending = 1;
+    volatile struct hv_message *msg =
+        g_simp_page ? vmbus_simp_slot(VMBUS_MESSAGE_SINT) : NULL;
+    if (msg && msg->type != 0u) {
+      g_vmbus_eoi_pending = 1;
+    } else {
+      g_vmbus_eoi_pending = 0;
+      vmbus_lapic_eoi_manual();
+    }
   }
 }
 
@@ -431,11 +423,27 @@ static int hyperv_init_hypercall(void) {
   uint32_t eax, ebx, ecx, edx;
   uint64_t guest_os_id;
   uint64_t hc_msr;
+  uint64_t old_hc;
+  uint64_t old_os;
+  uint64_t rb;
+  uint64_t target_gpa;
 
   cpuid(0x40000003, &eax, &ebx, &ecx, &edx);
   if (!(eax & (1u << 5))) {
     vmbus_transport_log("[vmbus] Hypercall nao suportado.\n");
     return -1;
+  }
+
+  guest_os_id = (1ULL << 63) | (0x18aeULL << 48) | 0x1;
+  old_hc = rdmsr(HV_X64_MSR_HYPERCALL);
+  old_os = rdmsr(HV_X64_MSR_GUEST_OS_ID);
+  if ((old_hc & HV_HYPERCALL_LOCKED) && (old_hc & HV_HYPERCALL_ENABLE) &&
+      (old_hc & ~0xFFFULL) != 0ULL) {
+    if (old_os == 0ULL) {
+      wrmsr(HV_X64_MSR_GUEST_OS_ID, guest_os_id);
+    }
+    g_hypercall_page = (uint8_t *)(uintptr_t)(old_hc & ~0xFFFULL);
+    return 0;
   }
 
   g_hypercall_page = (uint8_t *)kmalloc_aligned(4096, 4096);
@@ -446,15 +454,23 @@ static int hyperv_init_hypercall(void) {
     g_hypercall_page[i] = 0;
   }
 
-  guest_os_id = (1ULL << 63) | (0x18aeULL << 48) | 0x1;
-  wrmsr(HV_X64_MSR_GUEST_OS_ID, guest_os_id);
+  if (old_hc & HV_HYPERCALL_ENABLE) {
+    wrmsr(HV_X64_MSR_HYPERCALL, old_hc & HV_HYPERCALL_RSVD_MASK);
+  }
+  if (old_os == 0ULL || !(old_hc & HV_HYPERCALL_LOCKED)) {
+    wrmsr(HV_X64_MSR_GUEST_OS_ID, guest_os_id);
+  }
 
-  hc_msr = ((uint64_t)(uintptr_t)g_hypercall_page & ~0xFFFULL) |
-           HV_HYPERCALL_ENABLE;
+  target_gpa = (uint64_t)(uintptr_t)g_hypercall_page & ~0xFFFULL;
+  hc_msr = target_gpa | (old_hc & HV_HYPERCALL_RSVD_MASK) | HV_HYPERCALL_ENABLE;
   wrmsr(HV_X64_MSR_HYPERCALL, hc_msr);
-  if (!(rdmsr(HV_X64_MSR_HYPERCALL) & HV_HYPERCALL_ENABLE)) {
+  rb = rdmsr(HV_X64_MSR_HYPERCALL);
+  if (!(rb & HV_HYPERCALL_ENABLE)) {
     vmbus_transport_log("[vmbus] Falha ao habilitar hypercall.\n");
     return -3;
+  }
+  if ((rb & ~0xFFFULL) != 0ULL && (rb & ~0xFFFULL) != target_gpa) {
+    g_hypercall_page = (uint8_t *)(uintptr_t)(rb & ~0xFFFULL);
   }
 
   return 0;
@@ -528,23 +544,14 @@ static int vmbus_init_synic(void) {
   vmbus_transport_log_hex(siefp & ~0xFFFULL);
   vmbus_transport_log("\n");
 
-  /* Detect HV_DEPRECATING_AEOI_RECOMMENDED (CPUID 0x40000004.EAX[9]). Modern
-   * Hyper-V (Win 10 20H1+, Server 2019+, Win 11) silently ignores the
-   * HV_SINT_AUTO_EOI bit; programming it leaves the LAPIC ISR[0x22] bit set
-   * forever and blocks every subsequent SINT, which is exactly the freeze
-   * observed right after HvCallSignalEvent. On those hosts we have to
-   * acknowledge the LAPIC ourselves. */
+  /* Modern Hyper-V (CPUID 0x40000004.EAX[9]) deprecates HV_SINT_AUTO_EOI. */
   {
     uint32_t rec_eax = 0, rec_ebx = 0, rec_ecx = 0, rec_edx = 0;
     cpuid(0x40000004u, &rec_eax, &rec_ebx, &rec_ecx, &rec_edx);
     g_vmbus_aeoi_deprecated = (rec_eax & (1u << 9)) ? 1 : 0;
   }
 
-  /* If AUTO_EOI is deprecated, try to enable x2APIC so the ISR can issue
-   * LAPIC EOI via a plain wrmsr on MSR 0x80B. If that fails for any reason
-   * (no x2APIC support, LAPIC disabled, host rejects the transition) we
-   * fall back to the legacy AUTO_EOI path — it may still work on hosts that
-   * only set the recommendation bit without actively ignoring AUTO_EOI. */
+  /* Enable x2APIC when AEOI is deprecated so the ISR can EOI MSR 0x80B. */
   g_vmbus_manual_eoi = 0;
   if (g_vmbus_aeoi_deprecated) {
     if (vmbus_enable_x2apic_for_manual_eoi() == 0) {
@@ -817,9 +824,13 @@ int vmbus_transport_wait_message(void *buf, uint32_t maxlen, int timeout_loops) 
       vmbus_transport_log("\n");
     }
 
+#ifndef UNIT_TEST
+    x64_timebase_wait_us(2ULL);
+#else
     for (volatile int d = 0; d < 500; ++d) {
       cpu_relax();
     }
+#endif
   }
 
   /* Timeout — release LAPIC ISR bit so future SINTs can still deliver. */
@@ -831,37 +842,19 @@ int vmbus_transport_wait_message(void *buf, uint32_t maxlen, int timeout_loops) 
 }
 
 uint64_t vmbus_transport_interrupt_page(void) {
-  return g_int_page ? ((uint64_t)(uintptr_t)g_int_page >> 12) : 0;
+  return g_int_page ? ((uint64_t)(uintptr_t)g_int_page & ~0xFFFULL) : 0;
 }
 
 uint64_t vmbus_transport_monitor_page1(void) {
-  return g_monitor1 ? ((uint64_t)(uintptr_t)g_monitor1 >> 12) : 0;
+  return g_monitor1 ? ((uint64_t)(uintptr_t)g_monitor1 & ~0xFFFULL) : 0;
 }
 
 uint64_t vmbus_transport_monitor_page2(void) {
-  return g_monitor2 ? ((uint64_t)(uintptr_t)g_monitor2 >> 12) : 0;
+  return g_monitor2 ? ((uint64_t)(uintptr_t)g_monitor2 & ~0xFFFULL) : 0;
 }
 
 void vmbus_transport_drain_simp(void) {
-  /* P1-C fix (2026-05-25): the previous `while (consume() != 0)`
-   * loop continued forever on any non-zero return, including the
-   * negative error returns from `vmbus_consume_simp_slot` (-1 on
-   * `g_simp_page == NULL`, -2 on a non-VMBus message slot). The
-   * non-VMBus path clears the slot before returning -2 so two
-   * iterations would normally terminate, but a sudden detach of
-   * `g_simp_page` mid-drain would pin the calling thread on -1
-   * forever. The fix is:
-   *
-   *   - Only continue while the consume returns POSITIVE (matches
-   *     the function's documented "bytes consumed" semantic; 0 means
-   *     no slot ready, negative means an error path that already
-   *     handled the slot).
-   *   - Cap total iterations at `VMBUS_DRAIN_MAX_ITERATIONS` so even
-   *     an adversarial state (consume returns a positive that never
-   *     advances the slot) cannot wedge the drain. 256 is well
-   *     above any realistic burst on the SIMP page (16 slots × a
-   *     handful of retries) but small enough to be a noticeable
-   *     stall if reached. */
+  /* Consume positive VMBus slots up to a bounded cap so drain terminates. */
   enum { VMBUS_DRAIN_MAX_ITERATIONS = 256 };
   int iterations = 0;
   if (!g_simp_page) {

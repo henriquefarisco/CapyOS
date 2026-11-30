@@ -1,9 +1,14 @@
 # Cross-repo compatibility matrix
 
-**Candidata 2026-11-17:** `0.11.4+20261117` prepara a publicacao da fatia 11A.
-A Latest publicada permanece `0.11.3+20261004` ate a promocao assinada.
-ABIs, pins e ancoras permanecem iguais; Hyper-V e hardware real nao estao certificados.
-[Notas e gates da candidata](../../releases/capyos-0.11.4+20261117.md).
+**Release publicada em 2026-11-17.** A versão estável `0.11.4+20261117` entrega a fatia 11A.
+Os 12 arquivos da Latest imutável foram verificados. A atualização de 0.11.3 passou
+em quatro boots VMware com rollback e confirmação. [Evidência da release](../../releases/capyos-0.11.4+20261117.md).
+Em 21 de novembro, o perfil Intel simulado passou com NVMe nativo nos dois boots.
+No Hyper-V Gen2, o segundo boot releu o arquivo gravado via EFI BlockIO no primeiro.
+Em 29–30 de novembro, o perfil Full iniciou o desktop em dois boots com StorVSC, NetVSC,
+DHCP, DNS, HTTPS (`WinNAT` checksum PPI, relógio UEFI/RTC, fila RX 256, `capy wizard`) e teclado/mouse sintéticos no Default Switch, com suíte unitária Hyper-V/UEFI/RTC/SNP vinculada ao `make test` e preservação integral de ABIs e pins. [Evidência Gen2](../../operations/hyperv-gen2-desktop-rede-20261129.md).
+VMware continua sendo a plataforma oficial de release.
+[Validação Intel e Hyper-V da branch](../../operations/intel-hyperv-baseline-20261119.md).
 
 **Checkpoint local 2026-11-17 — Etapa 11A:** somente CapyOS alterado:
 descoberta ACPI validada, PM timer e `power-status`, aceitos em QEMU e VMware.
