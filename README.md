@@ -7,16 +7,16 @@ CapyOS e um sistema operacional experimental, open source, focado na trilha
 grafico, login, shell, filesystem CAPYFS, rede, criptografia e um pipeline de
 release validado por testes automatizados.
 
-Versao de referencia: `0.11.4` (build `0.11.4+20261117`; canal `stable`; Latest assinada e imutavel; ver `VERSION.yaml`)
+Versao de referencia: `0.11.5` (build `0.11.5+20261130`; canal `stable`; ver `VERSION.yaml`)
 
-A versao acrescenta descoberta ACPI validada e o diagnostico `power-status`;
-o desenvolvimento subsequente em `main`/`develop` integra mapeamento BAR64
-NVMe e compatibilidade ampla para `Hyper-V Geracao 2` (boot UEFI, VMBus,
-`StorVSC`, `NetVSC`/RNDIS com DHCP/DNS/HTTPS, teclado/mouse `SynthHID` e
-desktop CapyUI via ISO). Clientes 0.10.0 precisam da recuperacao offline
+A versao consolida o suporte completo a `Hyper-V Geracao 2` (boot UEFI
+pos-`ExitBootServices`, `VMBus`, `StorVSC`, `NetVSC`/RNDIS com
+DHCP/DNS/HTTPS, teclado/mouse `SynthHID`, relogio UEFI e desktop CapyUI via ISO)
+e mapeamento BAR64 NVMe para hardware Intel, mantendo descoberta ACPI e
+`power-status` da 0.11.4. Clientes 0.10.0 continuam exigindo a recuperacao offline
 assinada pela ponte 0.11.2 antes de receber kernels maiores; ver
 [procedimento e limites](docs/operations/signed-offline-recovery.md),
-[notas da release](docs/releases/capyos-0.11.4+20261117.md) e
+[notas da release](docs/releases/capyos-0.11.5+20261130.md) e
 [evidencia Hyper-V Gen2](docs/operations/hyperv-gen2-desktop-rede-20261129.md).
 
 ## Destaques
