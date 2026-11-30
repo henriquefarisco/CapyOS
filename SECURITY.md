@@ -5,13 +5,12 @@ production use and ships with no warranty (see `LICENSE` and `LAWFUL_USE.md`).
 
 ## Supported versions
 
-Only the latest `0.8.0-alpha.*` build on the `main` branch receives security
-attention. Older alphas are not maintained.
+The latest published stable release receives security fixes.
 
 | Version | Supported |
-|---|---|
-| latest `0.8.0-alpha.*` (main) | ✅ |
-| any older alpha | ❌ |
+|---------|-----------|
+| [`0.11.5+20261130`](https://github.com/henriquefarisco/CapyOS/releases/tag/v0.11.5%2B20261130) | Yes |
+| Earlier releases | No |
 
 ## Reporting a vulnerability
 
