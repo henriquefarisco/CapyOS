@@ -104,7 +104,7 @@ static size_t rndis_build_info_request(uint8_t *out, size_t cap, uint32_t type,
   msg->info_offset = 20u;
   msg->reserved = 0u;
   if (payload_len) {
-    rndis_memcpy(out + sizeof(*msg), payload, payload_len);
+    rndis_memcpy(msg + 1, payload, payload_len);
   }
   return total_len;
 }
@@ -302,7 +302,7 @@ size_t rndis_build_data_packet(uint8_t *out, size_t cap, const uint8_t *frame,
   msg->len = (uint32_t)total_len;
   msg->data_offset = (uint32_t)(sizeof(*msg) - 8u);
   msg->data_len = (uint32_t)frame_len;
-  rndis_memcpy(out + sizeof(*msg), frame, frame_len);
+  rndis_memcpy(msg + 1, frame, frame_len);
   return total_len;
 }
 

@@ -241,8 +241,8 @@ static int g_post_ebs_native_cpu_ready = 0;
 
 static void kernel_complete_post_ebs_runtime(void) {
   uint64_t stack_top =
-      (uint64_t)(uintptr_t)(g_syscall_kernel_stack +
-                            sizeof(g_syscall_kernel_stack));
+      (uint64_t)((uintptr_t)g_syscall_kernel_stack +
+                 sizeof(g_syscall_kernel_stack));
 
   efi_snp_retire();
   efi_block_retire();
