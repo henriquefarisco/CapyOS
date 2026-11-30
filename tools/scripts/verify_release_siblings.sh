@@ -136,5 +136,9 @@ if [[ "$mode" == "linked" || "$mode" == "all" ]]; then
       fail "compiled CapyOS does not contain the canonical CapyAI model"
   fi
 
-  echo "[release-siblings] compiled browser/codecs and CapyAI core/model verified"
+  if [[ -n "$CAPYAI_REF" ]]; then
+    echo "[release-siblings] compiled browser/codecs and CapyAI core/model verified"
+  else
+    echo "[release-siblings] compiled browser/codecs verified (CapyAI disabled)"
+  fi
 fi

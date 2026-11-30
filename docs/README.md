@@ -173,16 +173,15 @@ Escopo atual:
 - `main`
   - branch estavel
   - referencia para release e canal `stable`
-- `develop`
+- `development`
   - branch de integracao
-  - referencia para o canal `develop`
 - branches de feature
   - servem para implementacao e consolidacao tematica antes do merge
 
 Fluxo esperado:
 
 1. feature branch
-2. merge em `develop`
+2. merge em `development`
 3. validacao
 4. promocao para `main`
 
