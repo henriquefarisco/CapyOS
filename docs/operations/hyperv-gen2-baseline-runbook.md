@@ -49,6 +49,18 @@ provisions the administrator, and collects the diagnostics below. On the second
 cold boot it authenticates again and reads the marker from the first boot.
 Logs and the per-boot verdict are in `build/ci/hyperv/<run-id>/`. The optional
 `-ExercisePromotion` also requests a native runtime step and network refresh.
+Use `-FullProfile` with the production kernel and a fresh English lab disk to
+exercise the default remote modules index. This gate requires completed package
+installation, desktop login after activation, the installed music files, a DHCP
+lease and a live DNS lookup on both installed sessions. Each session also
+refreshes the remote catalog and compares its package names and versions with
+the installed inventory. The second session sends a command over the Hyper-V
+keyboard device and checks its output on COM1.
+
+For the complete DVD-to-desktop path pass `-InstallerIso <path-to-iso>`
+instead of `-BaseVhd`. The collector creates an empty 2 GiB disk, installs
+from the ISO, removes the DVD, checks the installed partition layout and runs
+the Full profile and both installed sessions.
 
 ## Boot evidence to capture
 

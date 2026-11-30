@@ -272,10 +272,25 @@ static void modules_sleep_ticks(uint32_t ticks) {
     }
 }
 
-/* Wait for the kernel network stack to flag ready. If DHCP was
- * attempted (`dhcp_attempts > 0`) we also require a lease, because
- * otherwise http_get is guaranteed to fail at DNS resolution. This
- * heuristic avoids leaking `g_shell_settings` into config/ code.
+static int modules_dhcp_mode_active(void) {
+    struct system_settings cur_settings;
+    if (system_load_settings(&cur_settings) != 0) {
+        return 1;
+    }
+    return cur_settings.network_mode[0] == 'd';
+}
+
+static void modules_pump_runtime_refresh(void) {
+    for (uint32_t step = 0u; step < 32u && !net_stack_ready(); ++step) {
+        if (net_stack_refresh_runtime() <= 0) {
+            break;
+        }
+    }
+}
+
+/* Wait for the kernel network stack to flag ready. If DHCP is active,
+ * require a real lease so Hyper-V NetVSC promoted after boot never gets
+ * stuck trying to route through QEMU's 10.0.2.15/10.0.2.2 fallback.
  * Returns 1 on success, 0 on timeout. */
 static int modules_wait_for_network(uint32_t timeout_ticks,
                                     const char *setup_language) {
@@ -286,19 +301,19 @@ static int modules_wait_for_network(uint32_t timeout_ticks,
     };
     (void)setup_language;
     uint64_t deadline = pit_ticks() + (uint64_t)timeout_ticks;
-    uint32_t dhcp_budget = 2u;
+    uint32_t dhcp_budget = 4u;
+    int dhcp_mode = modules_dhcp_mode_active();
     int announced = 0;
     while (pit_ticks() < deadline) {
         struct capypkg_network_prepare_result prepared;
-        uint32_t dhcp_timeout_ms = dhcp_budget > 0u ? 500u : 0u;
-        int ready = capypkg_network_prepare(&network_ops, 4u,
-                                            dhcp_timeout_ms, &prepared);
+        modules_pump_runtime_refresh();
+        uint32_t dhcp_timeout_ms = dhcp_mode && dhcp_budget > 0u ? 3500u : 0u;
+        int ready = capypkg_network_prepare(&network_ops, 8u,
+                                            dhcp_timeout_ms, dhcp_mode, &prepared);
         if (prepared.dhcp_attempted && dhcp_budget > 0u) {
             dhcp_budget--;
         }
-        if (ready) {
-            return 1;
-        }
+        if (ready) return 1;
         if (!announced) {
             config_print_line("[modules] aguardando rede ficar pronta...");
             announced = 1;
@@ -319,11 +334,20 @@ static int modules_run_bootstrap_with_retry(struct modules_ui_state *ui,
                                             int *out_failed) {
     static const uint32_t backoff_seconds[MODULES_RETRY_MAX] = {2u, 4u, 8u};
     int rc = INSTALL_PROFILE_ERR_STORAGE;
+    int dhcp_mode = modules_dhcp_mode_active();
     if (out_installed) *out_installed = 0;
     if (out_failed) *out_failed = 0;
     for (uint32_t attempt = 0u; attempt < MODULES_RETRY_MAX; ++attempt) {
         int installed = 0;
         int failed = 0;
+        {
+            struct net_stack_status nst;
+            modules_pump_runtime_refresh();
+            if (net_stack_status(&nst) == 0 && dhcp_mode &&
+                nst.ready && !nst.dhcp_lease_acquired) {
+                (void)net_stack_dhcp_acquire(3500u);
+            }
+        }
         /* PACKAGE_OK/FAIL counters describe one sweep. Keeping them across
          * outer retries made the progress display exceed pkg_total and appear
          * frozen at 100% while another network attempt was still running. */
@@ -372,6 +396,22 @@ static int modules_run_bootstrap_with_retry(struct modules_ui_state *ui,
 static char modules_ask_retry_choice(const char *setup_language) {
     uint64_t deadline = pit_ticks() + (30u * MODULES_TICKS_PER_SECOND);
     int announced_timeout = 0;
+    struct net_stack_status nst;
+
+    if (net_stack_status(&nst) == 0) {
+        char diag[128];
+        char ip_str[16];
+        diag[0] = '\0';
+        system_ipv4_to_string(nst.ipv4.addr, ip_str);
+        config_buffer_append(diag, sizeof(diag), "[modules] rede: ready=");
+        config_buffer_append(diag, sizeof(diag), nst.ready ? "1" : "0");
+        config_buffer_append(diag, sizeof(diag), " dhcp=");
+        config_buffer_append(diag, sizeof(diag),
+                             nst.dhcp_lease_acquired ? "1" : "0");
+        config_buffer_append(diag, sizeof(diag), " ip=");
+        config_buffer_append(diag, sizeof(diag), ip_str);
+        config_print_line(diag);
+    }
 
     config_print_line(L(setup_language,
                         "[modules] falha persistente. Escolha:",

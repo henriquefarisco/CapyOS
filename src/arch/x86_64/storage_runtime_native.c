@@ -6,6 +6,7 @@
 #include "drivers/nvme.h"
 #include "drivers/storage/ahci.h"
 #include "drivers/storage/ata_pio.h"
+#include "drivers/storage/storvsc_block.h"
 #include "fs/capyfs.h"
 #include "memory/kmem.h"
 #include "internal/storage_runtime_gpt.h"
@@ -394,7 +395,8 @@ void x64_storage_runtime_native_probe(
   if (ata_devices_count() <= 0)
     ata_init();
   for (int i = 0; i < ata_devices_count(); ++i) {
-    struct block_device *raw = ata_device_by_index(i);
+    struct block_device *raw =
+        (i == 0) ? ata_primary_device() : ata_device_by_index(i);
     struct capyos_gpt_identity identity;
     if (native_raw_matches_handoff(raw, handoff, io, probe_buf, probe_buf_size,
                                    &identity)) {
@@ -403,6 +405,28 @@ void x64_storage_runtime_native_probe(
       selected_backend = X64_STORAGE_BACKEND_ATA_PIO;
       selected_label = "ATA-PIO";
       matches++;
+    }
+  }
+
+  /* Hyper-V Generation 2 exposes disks exclusively over VMBus StorVSC (no
+   * NVMe, AHCI, or legacy IDE). Probe StorVSC only after Boot Services have
+   * exited and only when earlier PCI/IDE probes found no matching disk, so
+   * VMware and Intel native tracks remain untouched. */
+  if (matches == 0 &&
+      (handoff->runtime_flags & BOOT_HANDOFF_RUNTIME_BOOT_SERVICES_ACTIVE) == 0 &&
+      x64_storage_runtime_hyperv_present()) {
+    (void)x64_storage_runtime_ensure_hyperv_ready(0, io ? io->print : NULL);
+    for (int i = 0; i < storvsc_block_device_count(); ++i) {
+      struct block_device *raw = storvsc_block_get_device(i);
+      struct capyos_gpt_identity identity;
+      if (native_raw_matches_handoff(raw, handoff, io, probe_buf,
+                                     probe_buf_size, &identity)) {
+        selected_raw = raw;
+        selected_identity = identity;
+        selected_backend = X64_STORAGE_BACKEND_STORVSC;
+        selected_label = "StorVSC";
+        matches++;
+      }
     }
   }
 

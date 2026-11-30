@@ -48,6 +48,23 @@ static int expect(int condition, const char *message) {
   return 1;
 }
 
+static uint16_t verify_udp_checksum(uint32_t src_ip, uint32_t dst_ip,
+                                    const uint8_t *udp_pkt, size_t udp_len) {
+  uint32_t sum = ((src_ip >> 16) & 0xFFFFu) + (src_ip & 0xFFFFu) +
+                 ((dst_ip >> 16) & 0xFFFFu) + (dst_ip & 0xFFFFu) +
+                 17u + (uint32_t)(udp_len & 0xFFFFu);
+  for (size_t i = 0; i + 1u < udp_len; i += 2u) {
+    sum += ((uint32_t)udp_pkt[i] << 8) | udp_pkt[i + 1u];
+  }
+  if ((udp_len & 1u) != 0u) {
+    sum += (uint32_t)udp_pkt[udp_len - 1u] << 8;
+  }
+  while ((sum >> 16) != 0u) {
+    sum = (sum & 0xFFFFu) + (sum >> 16);
+  }
+  return (uint16_t)(~sum);
+}
+
 int run_net_dhcp_wire_tests(void) {
   struct net_dhcp_state state;
   struct net_dns_state dns;
@@ -81,6 +98,10 @@ int run_net_dhcp_wire_tests(void) {
                      "DHCPDISCOVER must carry the 300-byte BOOTP minimum");
   failures += expect(g_payload[4] == 0x01u && g_payload[5] == 0x34u,
                      "DHCPDISCOVER UDP length must include BOOTP padding");
+  failures += expect((g_payload[6] != 0u || g_payload[7] != 0u) &&
+                         verify_udp_checksum(g_src_ip, g_dst_ip, g_payload,
+                                             g_payload_len) == 0u,
+                     "DHCPDISCOVER UDP checksum must be valid");
   failures += expect(g_payload[DHCP_OPTIONS_OFFSET + 8u] == 0xFFu,
                      "DHCPDISCOVER END option must precede BOOTP padding");
   failures += expect(g_payload[g_payload_len - 1u] == 0u,
@@ -133,6 +154,10 @@ int run_net_dhcp_wire_tests(void) {
                      "ordinary DNS traffic must retain the configured source");
   failures += expect(g_dst_ip == ipv4.dns,
                      "ordinary DNS traffic must retain the configured target");
+  failures += expect((g_payload[6] != 0u || g_payload[7] != 0u) &&
+                         verify_udp_checksum(g_src_ip, g_dst_ip, g_payload,
+                                             g_payload_len) == 0u,
+                     "DNS UDP checksum must be valid");
 
   if (failures == 0) {
     printf("[tests] net_dhcp_wire OK\n");

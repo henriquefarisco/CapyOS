@@ -23,9 +23,9 @@ struct capypkg_network_prepare_result {
 
 /* Strict readiness predicate for remote package traffic. A generic
  * `net_stack_status.ready` is not enough: HTTP/DNS also need usable IPv4 and
- * DNS endpoints. A valid static/fallback configuration remains usable even
- * when an earlier DHCP attempt timed out. */
-int capypkg_network_status_usable(const struct net_stack_status *status);
+ * DNS endpoints. In DHCP mode also require a lease. In static mode the
+ * configured endpoints suffice, independently of earlier DHCP attempts. */
+int capypkg_network_status_usable(const struct net_stack_status *status, int require_lease);
 
 /* Advance network state with a bounded amount of work. At most one DHCP
  * acquire and `poll_budget` polls are issued per call. Returns 1 when the
@@ -34,6 +34,7 @@ int capypkg_network_prepare(
     const struct capypkg_network_ops *ops,
     uint32_t poll_budget,
     uint32_t dhcp_timeout_ms,
+    int require_lease,
     struct capypkg_network_prepare_result *out);
 
 #endif /* SERVICES_CAPYPKG_NETWORK_H */

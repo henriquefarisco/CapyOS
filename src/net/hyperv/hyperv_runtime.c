@@ -18,7 +18,7 @@ static void hyperv_runtime_zero(void *ptr, uint32_t len) {
   }
 }
 
-static int hyperv_runtime_verbose_io(void) {
+static __attribute__((unused)) int hyperv_runtime_verbose_io(void) {
 #ifdef CAPYOS_HYPERV_VERBOSE_IO
   return 1;
 #else

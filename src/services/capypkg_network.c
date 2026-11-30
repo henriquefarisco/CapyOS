@@ -20,8 +20,8 @@ static int network_link_ready(const struct net_stack_status *status) {
            status->nic.found && status->ready;
 }
 
-int capypkg_network_status_usable(const struct net_stack_status *status) {
-    if (!network_link_ready(status)) return 0;
+int capypkg_network_status_usable(const struct net_stack_status *status, int require_lease) {
+    if (!network_link_ready(status) || (require_lease && !status->dhcp_lease_acquired)) return 0;
     if (!ipv4_unicast_usable(status->ipv4.addr) ||
         !ipv4_unicast_usable(status->ipv4.dns)) {
         return 0;
@@ -33,6 +33,7 @@ int capypkg_network_prepare(
     const struct capypkg_network_ops *ops,
     uint32_t poll_budget,
     uint32_t dhcp_timeout_ms,
+    int require_lease,
     struct capypkg_network_prepare_result *out) {
     struct capypkg_network_prepare_result result;
     int have_status = 0;
@@ -44,23 +45,21 @@ int capypkg_network_prepare(
     }
 
     have_status = ops->status(&result.status) == 0;
-    if (have_status && capypkg_network_status_usable(&result.status)) {
+    if (have_status && capypkg_network_status_usable(&result.status, require_lease)) {
         if (out) *out = result;
         return 1;
     }
 
-    /* DHCP is useful only after the link/runtime exists and an address or DNS
-     * endpoint is genuinely missing. Run it once per bounded prepare call;
+    /* DHCP is useful only after the link/runtime exists and the configured
+     * address policy is not yet satisfied. Run it once per bounded prepare call;
      * the caller controls the total retry budget. */
     if (dhcp_timeout_ms > 0u && have_status &&
         network_link_ready(&result.status) &&
-        (!ipv4_unicast_usable(result.status.ipv4.addr) ||
-         !ipv4_unicast_usable(result.status.ipv4.dns)) &&
         ops->dhcp_acquire) {
         result.dhcp_attempted = 1u;
         (void)ops->dhcp_acquire(dhcp_timeout_ms);
         have_status = ops->status(&result.status) == 0;
-        if (have_status && capypkg_network_status_usable(&result.status)) {
+        if (have_status && capypkg_network_status_usable(&result.status, require_lease)) {
             if (out) *out = result;
             return 1;
         }
@@ -70,7 +69,7 @@ int capypkg_network_prepare(
         (void)ops->poll();
         result.polls++;
         if (ops->status(&result.status) == 0 &&
-            capypkg_network_status_usable(&result.status)) {
+            capypkg_network_status_usable(&result.status, require_lease)) {
             if (out) *out = result;
             return 1;
         }

@@ -34,8 +34,12 @@
 #include "core/runtime_version.h"
 #include "core/work_queue.h"
 #include "drivers/hyperv/hyperv.h"
+#include "drivers/acpi/acpi.h"
+#include "drivers/acpi/acpi_tables.h"
 #include "drivers/input/keyboard.h"
 #include "drivers/input/keyboard_layout.h"
+#include "drivers/rtc/rtc.h"
+#include "drivers/serial/serial_com1.h"
 #include "kernel/log/klog.h"
 #include "kernel/log/klog_persist.h"
 #include "net/network_bootstrap.h"
@@ -148,6 +152,10 @@ void kernel_boot_register_linux_abi_shims(void) {
  * and end). Wipes the admin-password stack buffer with a volatile loop;
  * that wipe is preserved exactly. */
 void kernel_boot_stage_keyboard_setup(void) {
+  if (g_h && g_h->efi_system_table && handoff_boot_services_active()) {
+    rtc_sync_efi_time(g_h->efi_system_table);
+  }
+  fbcon_init_backbuffer();
   keyboard_set_layout_by_name("us");
   {
     char handoff_layout_name[16];
@@ -304,6 +312,7 @@ void kernel_boot_stage_network_and_policy(struct boot_warnings *warnings) {
   } else {
     validated_storage_ready = 1;
   }
+  update_system_runtime_platform_status();
   struct network_bootstrap_io net_io;
   net_io.print = klog_print_adapter;
   net_io.print_dec_u32 = fbcon_print_dec_u32;
@@ -414,6 +423,30 @@ void kernel_boot_stage_network_and_policy(struct boot_warnings *warnings) {
   kernel_persist_recovery_artifacts("boot-policy");
   kernel_update_recovery_snapshot_work(0);
   kernel_schedule_background_boot_work(shell_runtime_rc == 0);
+}
+
+void kernel_boot_probe_acpi_power(void) {
+  struct acpi_power_info power_info;
+  if (acpi_power_snapshot(&power_info) == 0) {
+    klog(KLOG_INFO, power_info.uses_xsdt ? "[acpi] power tables: XSDT validated" :
+                                         "[acpi] power tables: RSDT validated");
+    com1_puts(power_info.uses_xsdt ? "[acpi] power tables: XSDT validated\r\n" :
+                                   "[acpi] power tables: RSDT validated\r\n");
+    uint32_t before, after;
+    if (acpi_power_timer_read(&before) == 0) {
+      for (unsigned i = 0; i < 10000; ++i) {
+        if (acpi_power_timer_read(&after) != 0) break;
+        if (acpi_pm_timer_delta(before, after, power_info.timer_bits)) {
+          klog(KLOG_INFO, "[smoke] acpi-power ready");
+          com1_puts("[smoke] acpi-power ready\r\n");
+          break;
+        }
+      }
+    }
+  } else {
+    klog(KLOG_INFO, "[acpi] power tables unavailable or invalid");
+    com1_puts("[acpi] power tables unavailable or invalid\r\n");
+  }
 }
 
 /* ── Post-splash: build the login_runtime_ops dispatch table ──────────────

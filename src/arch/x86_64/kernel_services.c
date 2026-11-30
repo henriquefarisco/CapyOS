@@ -63,7 +63,7 @@ static void kernel_networkd_maybe_dhcp(const struct net_stack_status *status) {
     return;
   }
 
-  if (net_stack_dhcp_acquire(500u) == 0) {
+  if (net_stack_dhcp_acquire(2500u) == 0) {
     g_networkd_dhcp_failures = 0;
     g_networkd_dhcp_next_tick = 0;
     g_networkd_dhcp_last_error = 0;

@@ -30,7 +30,7 @@ static int status(struct audio_service_status *value) {
     return rc;
 }
 
-void kernel_boot_play_startup_sound(void) {
+int kernel_boot_play_startup_sound(void) {
     const struct boot_audio_io io = {
         play, audio_service_poll, status,
         audio_service_stop, x64_timebase_ticks_100hz, progress, relax
@@ -40,4 +40,5 @@ void kernel_boot_play_startup_sound(void) {
     int rc = boot_audio_play(capyos_boot_wav_start,
         (size_t)((uintptr_t)capyos_boot_wav_end - (uintptr_t)capyos_boot_wav_start), &io);
     com1_puts(rc == 0 ? "[boot-audio] completed\n" : "[boot-audio] unavailable; continuing boot\n");
+    return rc;
 }

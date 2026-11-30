@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#define VMBUS_OFFER_CACHE_CAPACITY 32u
+#define VMBUS_OFFER_CACHE_CAPACITY 64u
 
 struct vmbus_offer_cache_entry {
   uint8_t valid;
@@ -64,7 +64,8 @@ void vmbus_offer_cache_store(const struct vmbus_offer_guid_key *guid,
 
   for (uint32_t i = 0; i < VMBUS_OFFER_CACHE_CAPACITY; ++i) {
     if (g_offer_cache[i].valid &&
-        vmbus_guid_matches(guid, &g_offer_cache[i].guid)) {
+        vmbus_guid_matches(guid, &g_offer_cache[i].guid) &&
+        g_offer_cache[i].offer.child_relid == offer->child_relid) {
       slot = i;
       break;
     }
@@ -82,8 +83,11 @@ void vmbus_offer_cache_store(const struct vmbus_offer_guid_key *guid,
   g_offer_cache[slot].offer = *offer;
 }
 
-int vmbus_offer_cache_lookup(const struct vmbus_offer_guid_key *guid,
-                             struct vmbus_offer_data *out) {
+int vmbus_offer_cache_lookup_index(const struct vmbus_offer_guid_key *guid,
+                                   uint32_t match_index,
+                                   struct vmbus_offer_data *out) {
+  uint32_t seen = 0u;
+
   if (!guid || !out) {
     return -1;
   }
@@ -91,11 +95,19 @@ int vmbus_offer_cache_lookup(const struct vmbus_offer_guid_key *guid,
   for (uint32_t i = 0; i < VMBUS_OFFER_CACHE_CAPACITY; ++i) {
     if (g_offer_cache[i].valid &&
         vmbus_guid_matches(&g_offer_cache[i].guid, guid)) {
-      *out = g_offer_cache[i].offer;
-      return 0;
+      if (seen == match_index) {
+        *out = g_offer_cache[i].offer;
+        return 0;
+      }
+      seen += 1u;
     }
   }
   return -1;
+}
+
+int vmbus_offer_cache_lookup(const struct vmbus_offer_guid_key *guid,
+                             struct vmbus_offer_data *out) {
+  return vmbus_offer_cache_lookup_index(guid, 0u, out);
 }
 
 int vmbus_offer_cache_lookup_by_data1(uint32_t data1,

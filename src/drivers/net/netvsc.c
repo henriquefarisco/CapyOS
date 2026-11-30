@@ -134,7 +134,7 @@ size_t netvsc_control_build_next_request(struct netvsc_control_state *state,
 
   if (!state->initialized) {
     state->phase = NETVSC_CONTROL_WAIT_INITIALIZE;
-    return rndis_build_initialize_request(out, cap, request_id, 1u, 0u, 4096u);
+    return rndis_build_initialize_request(out, cap, request_id, 1u, 0u, 16384u);
   }
   if (state->mtu == 0u) {
     return netvsc_control_build_query_mtu(state, out, cap);
@@ -197,9 +197,11 @@ static size_t netvsc_control_build_query_mtu(struct netvsc_control_state *state,
 
 static size_t netvsc_control_build_query_mac(struct netvsc_control_state *state,
                                              uint8_t *out, size_t cap) {
+  uint32_t oid = state->mac_fallback_tried
+                     ? NETVSC_RNDIS_OID_802_3_PERMANENT_ADDRESS
+                     : NETVSC_RNDIS_OID_802_3_CURRENT_ADDRESS;
   state->phase = NETVSC_CONTROL_WAIT_QUERY_MAC;
-  return rndis_build_query_request(out, cap, state->last_request_id,
-                                   NETVSC_RNDIS_OID_802_3_CURRENT_ADDRESS,
+  return rndis_build_query_request(out, cap, state->last_request_id, oid,
                                    NULL, 0u);
 }
 
@@ -216,6 +218,8 @@ static int netvsc_control_handle_query_mac(struct netvsc_control_state *state,
                                            const uint8_t *buf, size_t len) {
   const uint8_t *payload = NULL;
   size_t payload_len = 0u;
+  int all_zero = 1;
+  int all_ff = 1;
 
   if (rndis_parse_query_complete(buf, len, state->last_request_id, &payload,
                                  &payload_len) != 0) {
@@ -223,6 +227,13 @@ static int netvsc_control_handle_query_mac(struct netvsc_control_state *state,
   }
   if (!payload || payload_len < 6u) {
     return -2;
+  }
+  for (size_t i = 0; i < 6u; ++i) {
+    if (payload[i] != 0x00u) all_zero = 0;
+    if (payload[i] != 0xFFu) all_ff = 0;
+  }
+  if (all_zero || all_ff) {
+    return -3;
   }
 
   netvsc_memcpy(state->mac, payload, 6u);
@@ -241,6 +252,10 @@ int netvsc_control_handle_response(struct netvsc_control_state *state,
   if (!state || !buf || len < sizeof(uint32_t) * 2u) {
     return -1;
   }
+  if (netvsc_read_u32_le(buf) == RNDIS_MSG_INDICATE) {
+    /* Unsolicited link/media status indication during control bring-up. */
+    return 0;
+  }
 
   if (state->phase == NETVSC_CONTROL_WAIT_INITIALIZE) {
     if (rndis_parse_initialize_complete(buf, len, &init_complete) != 0 ||
@@ -258,6 +273,15 @@ int netvsc_control_handle_response(struct netvsc_control_state *state,
   if (state->phase == NETVSC_CONTROL_WAIT_QUERY_MTU) {
     if (rndis_parse_query_complete_u32(buf, len, state->last_request_id, &mtu) !=
         0) {
+      if (len >= 24u &&
+          netvsc_read_u32_le(buf + 0u) == RNDIS_MSG_QUERY_COMPLETE &&
+          netvsc_read_u32_le(buf + 4u) <= len &&
+          netvsc_read_u32_le(buf + 8u) == state->last_request_id) {
+        state->mtu = 1500u;
+        state->last_status = RNDIS_STATUS_SUCCESS;
+        state->phase = NETVSC_CONTROL_IDLE;
+        return 1;
+      }
       state->phase = NETVSC_CONTROL_FAILED;
       return -3;
     }
@@ -270,6 +294,14 @@ int netvsc_control_handle_response(struct netvsc_control_state *state,
   if (state->phase == NETVSC_CONTROL_WAIT_QUERY_MAC) {
     rc = netvsc_control_handle_query_mac(state, buf, len);
     if (rc <= 0) {
+      if (!state->mac_fallback_tried && len >= 24u &&
+          netvsc_read_u32_le(buf + 0u) == RNDIS_MSG_QUERY_COMPLETE &&
+          netvsc_read_u32_le(buf + 4u) <= len &&
+          netvsc_read_u32_le(buf + 8u) == state->last_request_id) {
+        state->mac_fallback_tried = 1u;
+        state->phase = NETVSC_CONTROL_IDLE;
+        return 1;
+      }
       state->phase = NETVSC_CONTROL_FAILED;
       return -4;
     }

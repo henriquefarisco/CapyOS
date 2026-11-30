@@ -82,9 +82,15 @@ static EFI_STATUS_K efi_write_try(struct efi_block_ctx *bctx, uint32_t media_id,
                                  (uint64_t)bctx->block_size, buffer);
 }
 
+static int g_efi_block_retired = 0;
+
+void efi_block_retire(void) { g_efi_block_retired = 1; }
+
+int efi_block_is_retired(void) { return g_efi_block_retired; }
+
 static int efi_do_io(struct efi_block_ctx *bctx, uint32_t block_no, void *buffer,
                      int is_write) {
-  if (!bctx || !bctx->bio || !buffer) {
+  if (g_efi_block_retired || !bctx || !bctx->bio || !buffer) {
     return -1;
   }
 
@@ -198,7 +204,8 @@ static int efi_do_io(struct efi_block_ctx *bctx, uint32_t block_no, void *buffer
 
 static int efi_block_read(void *ctx, uint32_t block_no, void *buffer) {
   struct efi_block_ctx *bctx = (struct efi_block_ctx *)ctx;
-  if (!bctx || !bctx->bio || !bctx->bio->read_blocks || !buffer) {
+  if (g_efi_block_retired || !bctx || !bctx->bio || !bctx->bio->read_blocks ||
+      !buffer) {
     return -1;
   }
   return efi_do_io(bctx, block_no, buffer, 0);
@@ -208,7 +215,8 @@ static int efi_block_write(void *ctx, uint32_t block_no, const void *buffer) {
   struct efi_block_ctx *bctx = (struct efi_block_ctx *)ctx;
   uint32_t verify_media_id = 0;
   EFI_STATUS_K verify_status = 0;
-  if (!bctx || !bctx->bio || !bctx->bio->write_blocks || !buffer) {
+  if (g_efi_block_retired || !bctx || !bctx->bio || !bctx->bio->write_blocks ||
+      !buffer) {
     return -1;
   }
   for (int attempt = 0; attempt < 2; ++attempt) {
@@ -331,7 +339,8 @@ int efi_block_device_init(struct efi_block_device *out, uint64_t bio_ptr,
 }
 
 int efi_block_device_flush(struct efi_block_device *dev) {
-  if (!dev || !dev->ctx.bio || !dev->ctx.bio->flush_blocks) {
+  if (g_efi_block_retired || !dev || !dev->ctx.bio ||
+      !dev->ctx.bio->flush_blocks) {
     return -1;
   }
   EFI_STATUS_K st = dev->ctx.bio->flush_blocks(dev->ctx.bio);

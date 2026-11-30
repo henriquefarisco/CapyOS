@@ -69,10 +69,7 @@ jobs:
     - name: Checkout CapyUI sibling
       shell: bash
       run: |
-        CAPYUI_REF=main
-        if [ "${GITHUB_REF_NAME}" = "develop" ]; then
-          CAPYUI_REF=develop
-        fi
+        source tools/scripts/release_siblings.env
         git clone --depth 1 --branch "$CAPYUI_REF" \
           https://github.com/henriquefarisco/CapyUI.git ../CapyUI
 

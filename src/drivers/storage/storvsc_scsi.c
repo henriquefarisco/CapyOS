@@ -67,6 +67,15 @@ size_t storvsc_scsi_build_inquiry(uint8_t *out, size_t cap, uint8_t evpd,
   return len;
 }
 
+size_t storvsc_scsi_build_read_capacity_10(uint8_t *out, size_t cap) {
+  size_t len = storvsc_scsi_begin(out, cap, 10u);
+  if (len == 0u) {
+    return 0u;
+  }
+  out[0] = STORVSC_SCSI_OP_READ_CAPACITY_10;
+  return len;
+}
+
 size_t storvsc_scsi_build_read_capacity_16(uint8_t *out, size_t cap,
                                            uint32_t alloc_len) {
   size_t len = storvsc_scsi_begin(out, cap, 16u);
@@ -76,6 +85,15 @@ size_t storvsc_scsi_build_read_capacity_16(uint8_t *out, size_t cap,
   out[0] = STORVSC_SCSI_OP_READ_CAPACITY_16;
   out[1] = STORVSC_SCSI_SERVICE_ACTION_READ_CAPACITY_16;
   storvsc_scsi_put_be32(out + 10, alloc_len);
+  return len;
+}
+
+size_t storvsc_scsi_build_sync_cache_10(uint8_t *out, size_t cap) {
+  size_t len = storvsc_scsi_begin(out, cap, 10u);
+  if (len == 0u) {
+    return 0u;
+  }
+  out[0] = STORVSC_SCSI_OP_SYNCHRONIZE_CACHE_10;
   return len;
 }
 
@@ -103,6 +121,26 @@ size_t storvsc_scsi_build_rw16(uint8_t *out, size_t cap, int write,
   return len;
 }
 
+int storvsc_scsi_parse_read_capacity_10(const uint8_t *buf, size_t len,
+                                        uint32_t *out_last_lba,
+                                        uint32_t *out_block_size) {
+  if (!buf || !out_last_lba || !out_block_size) {
+    return -1;
+  }
+  *out_last_lba = 0u;
+  *out_block_size = 0u;
+  if (len < 8u) {
+    return -1;
+  }
+  *out_last_lba = storvsc_scsi_get_be32(buf);
+  *out_block_size = storvsc_scsi_get_be32(buf + 4);
+  if (*out_block_size == 0u) {
+    *out_last_lba = 0u;
+    return -2;
+  }
+  return 0;
+}
+
 int storvsc_scsi_parse_read_capacity_16(const uint8_t *buf, size_t len,
                                         uint64_t *out_last_lba,
                                         uint32_t *out_block_size) {
@@ -121,4 +159,19 @@ int storvsc_scsi_parse_read_capacity_16(const uint8_t *buf, size_t len,
     return -2;
   }
   return 0;
+}
+
+uint8_t storvsc_scsi_extract_sense_key(const uint8_t *sense, size_t len) {
+  uint8_t resp_code = 0u;
+  if (!sense || len < 3u) {
+    return 0u;
+  }
+  resp_code = sense[0] & 0x7Fu;
+  if (resp_code == 0x70u || resp_code == 0x71u) {
+    return sense[2] & 0x0Fu;
+  }
+  if (resp_code == 0x72u || resp_code == 0x73u) {
+    return sense[1] & 0x0Fu;
+  }
+  return 0u;
 }

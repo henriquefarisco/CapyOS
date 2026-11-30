@@ -19,6 +19,7 @@
 #include "apps/software_center.h"
 #endif
 #include "auth/session.h"
+#include "core/system_init.h"
 #include "fs/vfs.h"
 #include "kernel/log/klog.h"
 #include "net/http.h"
@@ -488,7 +489,9 @@ static int kernel_capypkg_network_is_usable(void) {
    * Advance a small, bounded amount of network work instead of either
    * declaring a false-ready state (addr/dns still zero) or waiting for the
    * next 60-second service interval. */
-  return capypkg_network_prepare(&network_ops, 4u, 500u, &prepared);
+  int dhcp = g_shell_settings.network_mode[0] == 'd';
+  return capypkg_network_prepare(&network_ops, 4u, dhcp ? 3500u : 0u,
+                                 dhcp, &prepared);
 }
 
 static void kernel_capypkg_maybe_bootstrap(void) {
@@ -499,6 +502,10 @@ static void kernel_capypkg_maybe_bootstrap(void) {
     return;
   }
   if (!kernel_capypkg_network_is_usable()) {
+    /* A failed DHCP attempt can outlast the service polling interval.
+     * Start the retry delay after the attempt returns. */
+    g_capypkg_bootstrap_retry_after_tick =
+        pit_ticks() + kernel_capypkg_bootstrap_backoff_ticks();
     if (!g_capypkg_bootstrap_logged_waiting_net) {
       klog(KLOG_INFO,
            "[audit] [capypkg] bootstrap deferred: network not ready");

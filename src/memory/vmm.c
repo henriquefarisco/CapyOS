@@ -10,7 +10,15 @@
 
 static void vmm_dbgcon_putc(uint8_t c) {
 #if defined(__x86_64__) && !defined(UNIT_TEST)
-  __asm__ volatile("outb %0, $0xE9" : : "a"(c));
+  static int8_t cached = -1;
+  if (cached < 0) {
+    uint8_t probe = 0;
+    __asm__ volatile("inb $0xE9, %0" : "=a"(probe));
+    cached = (probe == 0xE9u) ? 1 : 0;
+  }
+  if (cached) {
+    __asm__ volatile("outb %0, $0xE9" : : "a"(c));
+  }
 #else
   (void)c;
 #endif

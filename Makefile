@@ -501,6 +501,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/drivers/storage/storvsc_io.o \
 	$(BUILD)/x86_64/drivers/storage/storvsp.o \
 	$(BUILD)/x86_64/drivers/storage/storvsc_session.o \
+	$(BUILD)/x86_64/drivers/storage/storvsc_block.o \
 	$(BUILD)/x86_64/drivers/storage/storvsc_vmbus.o \
 	$(BUILD)/x86_64/net/services/dns.o \
 	$(BUILD)/x86_64/net/hyperv/hyperv_runtime.o \
@@ -2564,6 +2565,7 @@ TEST_SRCS   := \
                tests/drivers/test_netvsc_session.c src/drivers/net/netvsc_session.c \
                tests/drivers/test_netvsp.c src/drivers/net/netvsp.c \
                tests/drivers/test_netvsc_control.c \
+               tests/drivers/test_netvsc_datapath.c src/drivers/net/netvsc_vmbus.c \
                tests/drivers/test_rndis.c src/drivers/net/rndis.c \
                tests/drivers/test_storvsp.c src/drivers/storage/storvsp.c \
                tests/drivers/test_storvsc_session.c src/drivers/storage/storvsc_session.c \
@@ -2571,6 +2573,8 @@ TEST_SRCS   := \
                tests/drivers/test_storvsc_runtime.c src/drivers/storage/storvsc_runtime.c \
                tests/drivers/test_storvsc_scsi.c src/drivers/storage/storvsc_scsi.c \
                tests/drivers/test_storvsc_io.c src/drivers/storage/storvsc_io.c \
+               tests/drivers/test_storvsc_block.c src/drivers/storage/storvsc_block.c \
+               tests/drivers/test_timebase.c src/arch/x86_64/timebase.c \
                tests/drivers/test_storage_runtime_hyperv_plan.c src/arch/x86_64/storage_runtime_hyperv_plan.c \
                tests/drivers/test_usb_hid_init.c src/drivers/usb/usb_hid.c src/drivers/input/mouse.c \
                    src/drivers/usb/usb_hid_smoke.c tests/stubs/stub_usb_hid_smoke_io.c \
@@ -2773,6 +2777,21 @@ ifneq ($(strip $(CAPYBROWSER_CORE_AVAILABLE)),)
 endif
 
 .PHONY: test-modules-index-assets
+test: test-efi-snp test-rtc hyperv-baseline-evidence-selftest uefi-kernel-load-contract-selftest
+.PHONY: test-efi-snp
+test-efi-snp:
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -ffunction-sections -fdata-sections \
+		-Wl,--gc-sections tests/drivers/test_efi_snp.c -o $(BUILD)/tests/efi_snp
+	$(BUILD)/tests/efi_snp
+
+.PHONY: test-rtc
+test-rtc:
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -ffunction-sections -fdata-sections \
+		-Wl,--gc-sections tests/drivers/test_rtc.c -o $(BUILD)/tests/rtc
+	$(BUILD)/tests/rtc
+
 .PHONY: test-boot-user-scheduler
 test-boot-user-scheduler:
 	@mkdir -p $(BUILD)/tests

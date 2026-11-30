@@ -1,11 +1,10 @@
-# Guia Hyper-V para CapyOS (laboratorio)
+# Guia Hyper-V para CapyOS (Gen2 UEFI)
 
 Status atual:
 
-- `Hyper-V` voltou a ter uma trilha de compatibilidade de laboratorio
-- o caminho oficial atual para VM e `VMware` em `UEFI` com `E1000`
-- o baseline operacional fica em `docs/operations/hyperv-gen2-baseline-runbook.md`
-- qualquer comportamento em `Hyper-V` ainda deve ser tratado como experimental
+- `Hyper-V Geracao 2` (`UEFI/GPT/x86_64`) possui compatibilidade validada ponta a ponta para VMBus, `StorVSC` (`DATA` persistente), `NetVSC`/RNDIS (DHCP, DNS e HTTPS no Default Switch), `SynthHID` (teclado e mouse) e desktop CapyUI completo a partir da ISO oficial
+- o caminho oficial de release/automação CI externa continua sendo `VMware` em `UEFI` com `E1000` (enquanto o host Hyper-V Windows local não possui gate automatizado não-elevado na esteira)
+- o baseline operacional fica em `docs/operations/hyperv-gen2-baseline-runbook.md` e a evidência validada em `docs/operations/hyperv-gen2-desktop-rede-20261129.md`
 
 O fluxo `BIOS/MBR` (Geracao 1) esta descontinuado para build, boot e release.
 
@@ -17,6 +16,16 @@ O fluxo `BIOS/MBR` (Geracao 1) esta descontinuado para build, boot e release.
 - Secure Boot: desabilitado (`BOOTX64.EFI` ainda nao e assinado)
 
 ### Rede
+
+No Windows deste laboratório, conecte o adaptador sintético ao **Default Switch**.
+O perfil **Completo** usa DHCP e baixa os módulos do repositório oficial. O
+desktop abre após a reinicialização. Para conferir uma instalação existente,
+`net-dump-runtime` mostra o driver e a concessão DHCP, `net-resolve github.com`
+testa o DNS e `pkg-list --installed` lista os pacotes persistidos.
+No switch `WSL (Hyper-V firewall)`, o convidado chegou a abrir o canal
+NetVSC, mas ficou sem receber oferta DHCP nos dois boots.
+[Validação no Hyper-V](../operations/hyperv-gen2-desktop-rede-20261129.md).
+
 - `Geracao 2` usa somente `Network Adapter` sintetico (`NetVSC/VMBus`) na
   trilha suportada.
 - `Legacy Network Adapter` nao entra no fluxo `Gen2`; se voce estiver usando
@@ -94,7 +103,7 @@ da VM é removida ao final. Logs ficam em `build/ci/hyperv/<id>/`.
 
 ## 3) Boot esperado
 
-- Configure a VM para iniciar pelo `Hard Drive`.
+- Após instalar pela ISO, coloque o disco SCSI instalado em primeiro lugar na ordem de boot do firmware. O DVD pode ficar em segundo lugar.
 - Comportamento esperado:
   - loader UEFI transfere para o kernel x64
   - o runtime detecta e monta o volume `DATA`
@@ -178,6 +187,10 @@ make smoke-x64-iso
 | `stage=control` | canal e controle ativos, mas o runtime ainda nao ficou pronto | revisar negociacao final do `NetVSC`, modo `ready`, DHCP e promocao do backend |
 | `stage=ready` | backend sintetico pronto | validar `net-mode dhcp`, `net-resolve example.com`, `hey gateway` |
 | `stage=failed` | runtime degradou para passivo seguro | usar `last_action`, `last_result`, `relid`, `connection_id`, log serial e eventos do host para localizar a falha exata |
+
+### Áudio na sessão básica
+
+O Hyper-V Gen2 em sessão básica não apresenta ao CapyOS um controlador Intel HDA, AC’97 ou USB Audio. O desktop inicia mesmo quando o log registra `[boot-audio] unavailable; continuing boot`. O redirecionamento dos alto-falantes pelo VMConnect depende da sessão avançada via RDP, que o CapyOS ainda não implementa. Para exercitar o driver Intel HDA e verificar o PCM produzido pelo convidado, o projeto mantém o alvo `make smoke-x64-qemu-audio-playback-roundtrip`. Execute-o em uma cópia de build descartável, pois o alvo começa por `make clean`. [Documentação do VMConnect](https://learn.microsoft.com/pt-br/windows-server/virtualization/hyper-v/enhanced-session-mode)
 
 ## 6) Escopo descontinuado
 

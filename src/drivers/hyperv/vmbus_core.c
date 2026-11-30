@@ -86,6 +86,7 @@ _Static_assert(offsetof(struct vmbus_offer_channel, connection_id) == 192u,
 
 static int g_vmbus_initialized = 0;
 static int g_vmbus_connected = 0;
+static int g_vmbus_offers_delivered = 0;
 static uint32_t g_msg_conn_id = VMBUS_MESSAGE_CONNECTION_ID;
 static uint8_t g_vmbus_stage = HYPERV_VMBUS_STAGE_OFF;
 
@@ -239,6 +240,7 @@ static int offer_cache_lookup_data1_public(uint32_t data1,
 
 static void vmbus_reset_connection_state(void) {
   g_vmbus_connected = 0;
+  g_vmbus_offers_delivered = 0;
   g_msg_conn_id = VMBUS_MESSAGE_CONNECTION_ID;
   vmbus_offer_cache_reset();
   if (vmbus_transport_synic_ready()) {
@@ -371,6 +373,38 @@ int vmbus_runtime_prepare_synic(void) {
 
 int vmbus_runtime_synic_ready(void) { return vmbus_transport_synic_ready(); }
 
+static void vmbus_send_unload_and_drain(void) {
+  struct vmbus_channel_message_header unload_msg;
+  uint8_t msgbuf[256];
+  int consecutive_timeouts = 0;
+
+  unload_msg.msgtype = CHANNELMSG_UNLOAD;
+  unload_msg.padding = 0u;
+  if (vmbus_transport_post_msg(&unload_msg, (uint32_t)sizeof(unload_msg),
+                               VMBUS_MESSAGE_CONNECTION_ID_4) != 0) {
+    (void)vmbus_transport_post_msg(&unload_msg, (uint32_t)sizeof(unload_msg),
+                                   VMBUS_MESSAGE_CONNECTION_ID);
+  }
+  for (int i = 0; i < 25; ++i) {
+    int ret = vmbus_wait_message(msgbuf, (uint32_t)sizeof(msgbuf), 50000);
+    if (ret <= 0) {
+      ++consecutive_timeouts;
+      if (consecutive_timeouts >= 4) {
+        break;
+      }
+      continue;
+    }
+    consecutive_timeouts = 0;
+    if (((const struct vmbus_channel_message_header *)msgbuf)->msgtype ==
+        CHANNELMSG_UNLOAD_RESPONSE) {
+      break;
+    }
+  }
+  vmbus_transport_drain_simp();
+}
+
+static int vmbus_ensure_offers_cached(void);
+
 static int vmbus_negotiate_version(void) {
   struct vmbus_initiate_contact contact;
   struct vmbus_version_response response;
@@ -385,102 +419,72 @@ static int vmbus_negotiate_version(void) {
   }
 
   vmbus_reset_connection_state();
-  for (int v = 0; v < num_versions; ++v) {
-    uint32_t version = versions[v];
-    uint32_t conn_id;
-    uint32_t target_vcpu;
-    int ret;
+  vmbus_transport_drain_simp();
 
-    vmbus_core_log("[vmbus] Inicio iter v=");
-    vmbus_core_log_hex((uint64_t)v);
-    vmbus_core_log(" ver=");
-    vmbus_core_log_hex((uint64_t)version);
-    vmbus_core_log("\n");
+  for (int pass = 0; pass < 2; ++pass) {
+    vmbus_core_log("[vmbus] Enviando UNLOAD para limpar sessao anterior.\n");
+    vmbus_send_unload_and_drain();
+    for (int v = 0; v < num_versions; ++v) {
+      uint32_t version = versions[v];
+      uint32_t conn_id;
+      uint32_t target_vcpu;
+      int ret;
 
-    for (int i = 0; i < (int)sizeof(contact); ++i) {
-      ((uint8_t *)&contact)[i] = 0;
-    }
+      for (int i = 0; i < (int)sizeof(contact); ++i) {
+        ((uint8_t *)&contact)[i] = 0;
+      }
 
-    target_vcpu = hyperv_current_vp_index();
-    contact.header.msgtype = CHANNELMSG_INITIATE_CONTACT;
-    contact.vmbus_version_requested = version;
-    contact.target_vcpu = target_vcpu;
-    if (version >= VMBUS_VERSION_WIN10) {
-      contact.msg_sint = VMBUS_MESSAGE_SINT;
-      contact.msg_vtl = 0;
-      conn_id = VMBUS_MESSAGE_CONNECTION_ID_4;
-    } else {
-      contact.interrupt_page = vmbus_transport_interrupt_page();
-      conn_id = VMBUS_MESSAGE_CONNECTION_ID;
-    }
-    contact.monitor_page1 = vmbus_transport_monitor_page1();
-    contact.monitor_page2 = vmbus_transport_monitor_page2();
+      target_vcpu = hyperv_current_vp_index();
+      contact.header.msgtype = CHANNELMSG_INITIATE_CONTACT;
+      contact.vmbus_version_requested = version;
+      contact.target_vcpu = target_vcpu;
+      if (version >= VMBUS_VERSION_WIN10) {
+        contact.msg_sint = VMBUS_MESSAGE_SINT;
+        contact.msg_vtl = 0;
+        conn_id = VMBUS_MESSAGE_CONNECTION_ID_4;
+      } else {
+        contact.interrupt_page = vmbus_transport_interrupt_page();
+        conn_id = VMBUS_MESSAGE_CONNECTION_ID;
+      }
+      contact.monitor_page1 = vmbus_transport_monitor_page1();
+      contact.monitor_page2 = vmbus_transport_monitor_page2();
 
-    vmbus_core_log("[vmbus] INITIATE_CONTACT v");
-    vmbus_core_log_hex(version);
-    vmbus_core_log(" conn_id=");
-    vmbus_core_log_hex(conn_id);
-    vmbus_core_log(" vp=");
-    vmbus_core_log_hex(target_vcpu);
-    vmbus_core_log("...\n");
+      ret = vmbus_transport_post_msg(&contact, (uint32_t)sizeof(contact),
+                                     conn_id);
+      if (ret != 0 && conn_id == VMBUS_MESSAGE_CONNECTION_ID_4) {
+        conn_id = VMBUS_MESSAGE_CONNECTION_ID;
+        ret = vmbus_transport_post_msg(&contact, (uint32_t)sizeof(contact),
+                                       conn_id);
+      }
+      if (ret != 0) {
+        continue;
+      }
 
-    ret = vmbus_transport_post_msg(&contact, (uint32_t)sizeof(contact), conn_id);
-    if (ret != 0) {
-      vmbus_core_log("[vmbus] Post falhou: ");
-      vmbus_core_log_hex((uint64_t)(-ret));
-      vmbus_core_log("\n");
-      continue;
-    }
-    vmbus_core_log("[vmbus] Post OK, aguardando resposta...\n");
-    vmbus_core_log("[vmbus] >>> pre-wait canary <<<\n");
-
-    for (int i = 0; i < (int)sizeof(response); ++i) {
-      ((uint8_t *)&response)[i] = 0;
-    }
-    ret = vmbus_wait_message(&response, (uint32_t)sizeof(response), 300000);
-    vmbus_core_log("[vmbus] wait_message retornou: ");
-    vmbus_core_log_hex((uint64_t)ret);
-    vmbus_core_log("\n");
-    if (ret > 0) {
-      vmbus_core_log("[vmbus] Resp: tipo=");
-      vmbus_core_log_hex(response.header.msgtype);
-      vmbus_core_log(" sup=");
-      vmbus_core_log_hex((uint64_t)response.version_supported);
-      vmbus_core_log(" st=");
-      vmbus_core_log_hex((uint64_t)response.connection_state);
-      vmbus_core_log(" mcid=");
-      vmbus_core_log_hex((uint64_t)response.msg_conn_id);
-      vmbus_core_log("\n");
-      if (response.header.msgtype == CHANNELMSG_VERSION_RESPONSE) {
+      for (int wait_idx = 0; wait_idx < 8; ++wait_idx) {
+        for (int i = 0; i < (int)sizeof(response); ++i) {
+          ((uint8_t *)&response)[i] = 0;
+        }
+        ret = vmbus_wait_message(&response, (uint32_t)sizeof(response), 300000);
+        if (ret <= 0) {
+          break;
+        }
+        if (response.header.msgtype != CHANNELMSG_VERSION_RESPONSE) {
+          continue;
+        }
         if (response.version_supported) {
           uint32_t negotiated_conn_id =
               vmbus_sanitize_msg_conn_id(version, response.msg_conn_id, conn_id);
-
-          vmbus_core_log("[vmbus] Versao aceita! conn_id=");
-          vmbus_core_log_hex(response.msg_conn_id);
-          vmbus_core_log(" state=");
-          vmbus_core_log_hex((uint64_t)response.connection_state);
-          vmbus_core_log("\n");
           g_vmbus_connected = 1;
           g_msg_conn_id = negotiated_conn_id;
           g_vmbus_stage = HYPERV_VMBUS_STAGE_CONTACT;
+          klog_hex(KLOG_INFO, "[vmbus] INITIATE_CONTACT v", version);
           return 0;
         }
-        vmbus_core_log("[vmbus] Versao rejeitada.\n");
-      } else {
-        vmbus_core_log("[vmbus] Msg ignorada (tipo!=VERSION_RESPONSE), proximo.\n");
+        break;
       }
-    } else {
-      vmbus_core_log("[vmbus] Timeout esperando resposta.\n");
     }
-    vmbus_core_log("[vmbus] Fim iteracao v=");
-    vmbus_core_log_hex((uint64_t)v);
-    vmbus_core_log("/");
-    vmbus_core_log_hex((uint64_t)num_versions);
-    vmbus_core_log("\n");
   }
 
-  vmbus_core_log("[vmbus] Negociacao falhou, retornando -1.\n");
   klog(KLOG_ERROR, "[vmbus] Version negotiation FAILED across all versions.");
   return -1;
 }
@@ -495,6 +499,7 @@ int vmbus_runtime_connect(void) {
   if (!g_vmbus_connected && vmbus_negotiate_version() != 0) {
     return -3;
   }
+  (void)vmbus_ensure_offers_cached();
   return 0;
 }
 
@@ -502,42 +507,34 @@ int vmbus_runtime_connected(void) { return g_vmbus_connected ? 1 : 0; }
 
 uint8_t vmbus_runtime_stage(void) { return g_vmbus_stage; }
 
-static int vmbus_request_matching_offer(const struct hv_guid *guid,
-                                        struct vmbus_offer_info *out) {
+static int vmbus_ensure_offers_cached(void) {
   struct vmbus_request_offers req;
   uint8_t msgbuf[256];
-  struct vmbus_offer_info matched_offer;
-  int found_match = 0;
+  int idle_timeouts = 0;
 
-  if (!guid || !out) {
+  if (!g_vmbus_connected) {
     return -1;
   }
-
-  offer_info_zero(out);
-  offer_info_zero(&matched_offer);
-  req.header.msgtype = CHANNELMSG_REQUESTOFFERS;
-
-  vmbus_core_log("[vmbus] REQUESTOFFERS...\n");
-
-  {
-    int post_rc = vmbus_post_msg(&req, (uint32_t)sizeof(req));
-    if (post_rc != 0) {
-      vmbus_core_log("[vmbus] REQUESTOFFERS post rc=");
-      vmbus_core_log_hex((uint64_t)(uint32_t)(-post_rc));
-      vmbus_core_log("\n");
-      vmbus_core_log("[vmbus] REQUESTOFFERS post falhou.\n");
-      return -2;
-    }
+  if (g_vmbus_offers_delivered) {
+    return 0;
   }
 
-  for (int i = 0; i < 20; ++i) {
-    int ret = vmbus_wait_message(msgbuf, (uint32_t)sizeof(msgbuf), 100000);
+  req.header.msgtype = CHANNELMSG_REQUESTOFFERS;
+  req.header.padding = 0u;
+  if (vmbus_post_msg(&req, (uint32_t)sizeof(req)) != 0) {
+    return -2;
+  }
+
+  for (int i = 0; i < 128; ++i) {
+    int ret = vmbus_wait_message(msgbuf, (uint32_t)sizeof(msgbuf), 150000);
     if (ret <= 0) {
-      if (i > 0) {
+      ++idle_timeouts;
+      if (idle_timeouts >= 4) {
         break;
       }
       continue;
     }
+    idle_timeouts = 0;
 
     if (((const struct vmbus_channel_message_header *)msgbuf)->msgtype ==
         CHANNELMSG_OFFERCHANNEL) {
@@ -549,14 +546,8 @@ static int vmbus_request_matching_offer(const struct hv_guid *guid,
       vmbus_core_log_hex((uint64_t)offer->child_relid);
       vmbus_core_log(" conn=");
       vmbus_core_log_hex((uint64_t)offer->connection_id);
-      vmbus_core_log(" mon=");
-      vmbus_core_log_hex((uint64_t)offer->monitor_id);
-      vmbus_core_log(" alloc=");
-      vmbus_core_log_hex((uint64_t)offer->monitor_allocated);
       vmbus_core_log(" kind=");
       vmbus_core_log(kind);
-      vmbus_core_log(" if=");
-      vmbus_core_log_hex((uint64_t)offer->if_type.data1);
       vmbus_core_log("\n");
 
       cached_offer.child_relid = offer->child_relid;
@@ -568,28 +559,37 @@ static int vmbus_request_matching_offer(const struct hv_guid *guid,
       if (g_vmbus_stage < HYPERV_VMBUS_STAGE_OFFERS) {
         g_vmbus_stage = HYPERV_VMBUS_STAGE_OFFERS;
       }
-
-      if (guid_matches_public(&offer->if_type, guid)) {
-        matched_offer = cached_offer;
-        found_match = 1;
-      }
     } else if (((const struct vmbus_channel_message_header *)msgbuf)->msgtype ==
                CHANNELMSG_ALLOFFERS_DELIVERED) {
-      vmbus_core_log("[vmbus] ALLOFFERS_DELIVERED.\n");
+      g_vmbus_offers_delivered = 1;
       if (g_vmbus_stage < HYPERV_VMBUS_STAGE_OFFERS) {
         g_vmbus_stage = HYPERV_VMBUS_STAGE_OFFERS;
       }
-      break;
+      return 0;
     }
   }
 
-  if (!found_match) {
-    vmbus_core_log("[vmbus] Offer alvo nao encontrada.\n");
-    return -3;
+  if (g_vmbus_stage >= HYPERV_VMBUS_STAGE_OFFERS) {
+    g_vmbus_offers_delivered = 1;
+    return 0;
   }
+  return -3;
+}
 
-  *out = matched_offer;
-  return 0;
+static int vmbus_request_matching_offer(const struct hv_guid *guid,
+                                        struct vmbus_offer_info *out) {
+  if (!guid || !out) {
+    return -1;
+  }
+  offer_info_zero(out);
+  if (offer_cache_lookup_public(guid, out) == 0) {
+    return 0;
+  }
+  (void)vmbus_ensure_offers_cached();
+  if (offer_cache_lookup_public(guid, out) == 0) {
+    return 0;
+  }
+  return -3;
 }
 
 int vmbus_query_offer(const struct hv_guid *guid, struct vmbus_offer_info *out) {
@@ -612,9 +612,6 @@ int vmbus_query_offer(const struct hv_guid *guid, struct vmbus_offer_info *out) 
 }
 
 int vmbus_query_offer_by_data1(uint32_t data1, struct vmbus_offer_info *out) {
-  struct vmbus_request_offers req;
-  uint8_t msgbuf[256];
-
   if (!data1 || !out) {
     return -1;
   }
@@ -631,34 +628,9 @@ int vmbus_query_offer_by_data1(uint32_t data1, struct vmbus_offer_info *out) {
   if (!g_vmbus_connected && vmbus_negotiate_version() != 0) {
     return -4;
   }
-  req.header.msgtype = CHANNELMSG_REQUESTOFFERS;
-  if (vmbus_post_msg(&req, (uint32_t)sizeof(req)) != 0) {
-    return -5;
-  }
-  for (int i = 0; i < 20; ++i) {
-    int ret = vmbus_wait_message(msgbuf, (uint32_t)sizeof(msgbuf), 100000);
-    if (ret <= 0) {
-      if (i > 0) break;
-      continue;
-    }
-    if (((const struct vmbus_channel_message_header *)msgbuf)->msgtype ==
-        CHANNELMSG_OFFERCHANNEL) {
-      struct vmbus_offer_channel *offer = (struct vmbus_offer_channel *)msgbuf;
-      struct vmbus_offer_info cached_offer;
-      cached_offer.child_relid = offer->child_relid;
-      cached_offer.connection_id = offer->connection_id;
-      cached_offer.monitor_id = offer->monitor_id;
-      cached_offer.monitor_allocated = offer->monitor_allocated;
-      cached_offer.is_dedicated_interrupt = offer->is_dedicated_interrupt;
-      offer_cache_store_public(&offer->if_type, &cached_offer);
-      if (offer->if_type.data1 == data1) {
-        *out = cached_offer;
-        return 0;
-      }
-    } else if (((const struct vmbus_channel_message_header *)msgbuf)->msgtype ==
-               CHANNELMSG_ALLOFFERS_DELIVERED) {
-      break;
-    }
+  (void)vmbus_ensure_offers_cached();
+  if (offer_cache_lookup_data1_public(data1, out) == 0) {
+    return 0;
   }
   return -6;
 }
@@ -680,6 +652,13 @@ int vmbus_refresh_connected_offer(const struct hv_guid *guid,
 int vmbus_query_cached_offer(const struct hv_guid *guid,
                              struct vmbus_offer_info *out) {
   return offer_cache_lookup_public(guid, out);
+}
+
+int vmbus_query_cached_offer_index(const struct hv_guid *guid,
+                                   uint32_t match_index,
+                                   struct vmbus_offer_info *out) {
+  return vmbus_offer_cache_lookup_index(offer_guid_view(guid), match_index,
+                                        offer_data_mut(out));
 }
 
 void vmbus_channel_runtime_reset(struct vmbus_channel_runtime *channel) {
@@ -709,6 +688,26 @@ int vmbus_channel_runtime_open(struct vmbus_channel_runtime *channel) {
   vmbus_core_log("\n");
   vmbus_channel_runtime_fill_ops(&ops);
   return vmbus_channel_runtime_open_common(channel, &ops);
+}
+
+int vmbus_channel_runtime_establish_gpadl_buffer(
+    struct vmbus_channel_runtime *channel, const void *buffer,
+    uint32_t buffer_size, uint32_t gpadl_handle) {
+  struct vmbus_channel_runtime_ops ops;
+
+  vmbus_channel_runtime_fill_ops(&ops);
+  return vmbus_channel_runtime_establish_gpadl_buffer_common(
+      channel, buffer, buffer_size, gpadl_handle, &ops);
+}
+
+int vmbus_channel_runtime_send_inband_flags(
+    struct vmbus_channel_runtime *channel, const void *payload,
+    uint32_t payload_len, uint16_t flags, uint64_t trans_id) {
+  struct vmbus_channel_runtime_ops ops;
+
+  vmbus_channel_runtime_fill_ops(&ops);
+  return vmbus_channel_runtime_send_inband_flags_common(
+      channel, payload, payload_len, flags, trans_id, &ops);
 }
 
 int vmbus_channel_runtime_send_inband(struct vmbus_channel_runtime *channel,

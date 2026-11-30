@@ -70,6 +70,9 @@ void x64_input_probe_backends(struct x64_input_probe_result *result,
         } else {
           runtime_print(print, "[hyperv] Teclado VMBus ativo.\n");
         }
+        if (hyperv_mouse_init() == 0) {
+          runtime_print(print, "[hyperv] Mouse SynthHID VMBus ativo.\n");
+        }
       } else {
         if (!result->has_efi && !result->has_ps2) {
           runtime_print(print,

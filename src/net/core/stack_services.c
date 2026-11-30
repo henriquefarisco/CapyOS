@@ -92,6 +92,33 @@ static uint16_t read_be16(const uint8_t *ptr) {
   return (uint16_t)(((uint16_t)ptr[0] << 8) | ptr[1]);
 }
 
+static uint16_t compute_udp_ipv4_checksum(uint32_t src_ip_host,
+                                          uint32_t dst_ip_host,
+                                          const uint8_t *udp_pkt,
+                                          size_t udp_len) {
+  uint32_t sum = 0u;
+  sum += (src_ip_host >> 16) & 0xFFFFu;
+  sum += src_ip_host & 0xFFFFu;
+  sum += (dst_ip_host >> 16) & 0xFFFFu;
+  sum += dst_ip_host & 0xFFFFu;
+  sum += 17u; /* IPPROTO_UDP */
+  sum += (uint32_t)(udp_len & 0xFFFFu);
+
+  for (size_t i = 0; i + 1u < udp_len; i += 2u) {
+    sum += (uint32_t)(((uint16_t)udp_pkt[i] << 8) | udp_pkt[i + 1u]);
+  }
+  if ((udp_len & 1u) != 0u) {
+    sum += (uint32_t)((uint16_t)udp_pkt[udp_len - 1u] << 8);
+  }
+  while ((sum >> 16) != 0u) {
+    sum = (sum & 0xFFFFu) + (sum >> 16);
+  }
+  {
+    uint16_t csum = (uint16_t)(~sum);
+    return (csum == 0u) ? 0xFFFFu : csum;
+  }
+}
+
 void net_dhcp_reset(struct net_dhcp_state *state) {
   services_mem_zero(state, sizeof(*state));
 }
@@ -224,6 +251,9 @@ int net_dhcp_send_message(struct net_dhcp_state *state,
   udp->len = services_htons16(
       (uint16_t)(sizeof(struct net_udp_hdr) + NET_DHCP_MIN_MESSAGE_SIZE));
   udp->checksum = 0;
+  udp->checksum = services_htons16(compute_udp_ipv4_checksum(
+      0u, NET_IPV4_ADDR(255, 255, 255, 255), udp_payload,
+      sizeof(struct net_udp_hdr) + NET_DHCP_MIN_MESSAGE_SIZE));
 
   return send_ipv4(NET_L4_PROTO_UDP, 0u,
                    NET_IPV4_ADDR(255, 255, 255, 255), udp_payload,
@@ -268,6 +298,9 @@ int net_dns_send_query(struct net_dns_state *state,
   udp->dst_port = services_htons16(NET_DNS_SERVER_PORT);
   udp->len = services_htons16((uint16_t)(sizeof(struct net_udp_hdr) + dns_len));
   udp->checksum = 0;
+  udp->checksum = services_htons16(compute_udp_ipv4_checksum(
+      ipv4->addr, ipv4->dns, udp_payload,
+      sizeof(struct net_udp_hdr) + dns_len));
   return send_ipv4(NET_L4_PROTO_UDP, ipv4->addr, ipv4->dns, udp_payload,
                    sizeof(struct net_udp_hdr) + dns_len);
 }

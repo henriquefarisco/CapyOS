@@ -1,5 +1,5 @@
 #include "drivers/input/mouse.h"
-#ifdef CAPYOS_EXPERIMENTAL_HYPERV_MOUSE
+#if !defined(UNIT_TEST)
 #include "drivers/hyperv/hyperv.h"
 #endif
 #include "drivers/usb/usb_hid.h"
@@ -258,7 +258,7 @@ static void mouse_usb_hid_poll(void) {
   mouse_apply_event(&ev);
 }
 
-#if !defined(UNIT_TEST) && defined(CAPYOS_EXPERIMENTAL_HYPERV_MOUSE)
+#if !defined(UNIT_TEST)
 static int mouse_scale_hyperv_abs(uint16_t value, int32_t limit,
                                   uint32_t denominator) {
   if (limit <= 1) return 0;
@@ -270,7 +270,7 @@ static int mouse_scale_hyperv_abs(uint16_t value, int32_t limit,
 #endif
 
 static void mouse_hyperv_poll(void) {
-#if !defined(UNIT_TEST) && defined(CAPYOS_EXPERIMENTAL_HYPERV_MOUSE)
+#if !defined(UNIT_TEST)
   struct hyperv_mouse_report report;
   struct mouse_event ev;
 
@@ -346,7 +346,7 @@ void mouse_set_position(int32_t x, int32_t y) {
 
 int mouse_available(void) {
   if (mouse_inited || usb_hid_mouse_available()) return 1;
-#if !defined(UNIT_TEST) && defined(CAPYOS_EXPERIMENTAL_HYPERV_MOUSE)
+#if !defined(UNIT_TEST)
   return hyperv_mouse_available();
 #else
   return 0;

@@ -6,6 +6,8 @@ static uint32_t g_signal_event_calls;
 static uint32_t g_signal_event_connection;
 static uint32_t g_signal_relid_calls;
 static uint32_t g_signal_relid_value;
+static uint32_t g_signal_monitor_calls;
+static uint8_t g_signal_monitor_value;
 
 static void write_u16_le(uint8_t *dst, uint16_t value) {
   dst[0] = (uint8_t)(value & 0xFFu);
@@ -40,6 +42,11 @@ static void zero_bytes(void *dst, uint32_t len) {
 static void signal_relid(uint32_t relid) {
   g_signal_relid_calls++;
   g_signal_relid_value = relid;
+}
+
+static void signal_monitor(uint8_t monitor_id) {
+  g_signal_monitor_calls++;
+  g_signal_monitor_value = monitor_id;
 }
 
 static int signal_event(uint32_t connection_id) {
@@ -131,6 +138,51 @@ int run_vmbus_ring_tests(void) {
           7u, 9u, 0u, 0u, 0u, ring, sizeof(ring_storage), packet, 48u,
           signal_relid, NULL, signal_event) != -6) {
     printf("[vmbus_ring] invalid prebuilt payload offset was accepted\n");
+    fails++;
+  }
+
+  /* With monitor_allocated=1, signal both monitor page and event hypercall. */
+  zero_bytes(ring_storage, sizeof(ring_storage));
+  vmbus_ring_init(ring);
+  build_packet(packet, VMBUS_PKT_DATA_USING_GPA_DIRECT, 6u,
+               0xCAFEBABE00000001ULL);
+  g_signal_event_calls = 0u;
+  g_signal_event_connection = 0u;
+  g_signal_relid_calls = 0u;
+  g_signal_monitor_calls = 0u;
+  g_signal_monitor_value = 0u;
+  rc = vmbus_write_prebuilt_packet_runtime(
+      7u, 19u, 3u, 1u, 0u, ring, sizeof(ring_storage), packet, 48u,
+      signal_relid, signal_monitor, signal_event);
+  if (rc != 0 || g_signal_monitor_calls != 1u || g_signal_monitor_value != 3u ||
+      g_signal_event_calls != 1u || g_signal_event_connection != 19u) {
+    printf("[vmbus_ring] monitor_allocated wakeup failed\n");
+    fails++;
+  }
+
+  /* Back-to-back writes with unread prior packet must still signal host. */
+  zero_bytes(ring_storage, sizeof(ring_storage));
+  vmbus_ring_init(ring);
+  build_packet(packet, VMBUS_PKT_DATA_USING_GPA_DIRECT, 6u, 0x101ULL);
+  g_signal_event_calls = 0u;
+  rc = vmbus_write_prebuilt_packet_runtime(
+      7u, 9u, 0u, 0u, 0u, ring, sizeof(ring_storage), packet, 48u,
+      signal_relid, NULL, signal_event);
+  build_packet(packet, VMBUS_PKT_DATA_USING_GPA_DIRECT, 6u, 0x102ULL);
+  rc |= vmbus_write_prebuilt_packet_runtime(
+      7u, 9u, 0u, 0u, 0u, ring, sizeof(ring_storage), packet, 48u,
+      signal_relid, NULL, signal_event);
+  if (rc != 0 || g_signal_event_calls != 2u || ring->write_index != 112u) {
+    printf("[vmbus_ring] back-to-back write signaling failed\n");
+    fails++;
+  }
+
+  /* Partial ring visibility must return 0 without advancing read_index. */
+  ring->write_index = 24u;
+  rc = vmbus_read_raw_packet_runtime(ring, sizeof(ring_storage), out,
+                                     sizeof(out), &out_len);
+  if (rc != 0 || ring->read_index != 0u) {
+    printf("[vmbus_ring] partial ring read corrupted read_index\n");
     fails++;
   }
 

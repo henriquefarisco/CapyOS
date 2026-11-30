@@ -244,6 +244,18 @@ static void test_scsi_srb_status_flags_masked(void) {
     }
 }
 
+static void test_scsi_srb_data_overrun_ok(void) {
+    if (block_io_classify_scsi(0x00u, 0x12u, 0, 1) != BLOCK_IO_OK) {
+        fail("SRB_STATUS_DATA_OVERRUN with SCSI GOOD must classify as OK");
+    }
+    if (block_io_classify_scsi(0x00u, 0x92u, 0, 1) != BLOCK_IO_OK) {
+        fail("Masked SRB_STATUS_DATA_OVERRUN with GOOD must classify as OK");
+    }
+    if (block_io_classify_scsi(0x02u, 0x12u, 0, 1) != BLOCK_IO_ERR_PERMANENT) {
+        fail("SRB_STATUS_DATA_OVERRUN with CHECK CONDITION must be PERMANENT");
+    }
+}
+
 int run_block_error_tests(void) {
     g_failures = 0;
     test_ahci_ok_clean();
@@ -270,6 +282,7 @@ int run_block_error_tests(void) {
     test_scsi_srb_no_device_gone();
     test_scsi_srb_bus_reset_transient();
     test_scsi_srb_status_flags_masked();
+    test_scsi_srb_data_overrun_ok();
     test_class_name_and_retry_policy();
     if (g_failures == 0) printf("[tests] block_error OK\n");
     return g_failures;

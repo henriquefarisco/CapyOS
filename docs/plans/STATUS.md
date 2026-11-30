@@ -5,11 +5,12 @@ Os 12 arquivos da Latest imutável foram verificados. A atualização de 0.11.3 
 em quatro boots VMware com rollback e confirmação. [Evidência da release](../releases/capyos-0.11.4+20261117.md).
 Em 21 de novembro, o perfil Intel simulado passou com NVMe nativo nos dois boots.
 No Hyper-V Gen2, o segundo boot releu o arquivo gravado via EFI BlockIO no primeiro.
-O próximo critério da branch é estabelecer contato VMBus preservando o acesso a DATA.
+Em 29–30 de novembro, o perfil Full iniciou o desktop em dois boots com StorVSC, NetVSC,
+DHCP, DNS, HTTPS (`WinNAT` checksum PPI, relógio UEFI/RTC, fila RX 256, `capy wizard`) e teclado/mouse sintéticos no Default Switch, com todos os testes unitários Hyper-V/UEFI/RTC/SNP integrados ao `make test`. [Evidência Gen2](../operations/hyperv-gen2-desktop-rede-20261129.md).
 VMware continua sendo a plataforma oficial de release.
 [Validação Intel e Hyper-V da branch](../operations/intel-hyperv-baseline-20261119.md).
 
-**Data:** 2026-11-21 | **Versao publicada:** `0.11.4+20261117` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop comum
+**Data:** 2026-11-30 | **Versao publicada:** `0.11.4+20261117` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop comum
 
 > **Fonte de verdade:** [`active/capyos-master-plan.md`](active/capyos-master-plan.md).
 > **Implementação finalizada (alpha.93):**

@@ -2,15 +2,13 @@
 
 Indice das release notes mantidas no repositorio.
 
-## Candidata atual
-
-- [CapyOS 0.11.4+20261117](capyos-0.11.4+20261117.md): ACPI validada e `power-status`; publicacao pendente.
-
 ## Ultima release publicada
 
-- [CapyOS 0.11.3+20261004](capyos-0.11.3+20261004.md).
+- [CapyOS 0.11.4+20261117](capyos-0.11.4+20261117.md): ACPI validada e `power-status`, publicada como Latest imutavel em 2026-11-17.
 
 ## Releases anteriores
+
+- [CapyOS 0.11.3+20261004](capyos-0.11.3+20261004.md).
 
 - `capyos-0.9.2+20260826.md`
   - Corrige o aceite A/B pos-promocao com assets publicos e ordem

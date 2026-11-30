@@ -3,6 +3,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "arch/x86_64/timebase.h"
+#include "drivers/storage/storvsc_block.h"
+#include "drivers/storage/storvsc_vmbus.h"
 #include "fs/capyfs.h"
 #include "internal/storage_runtime_gpt.h"
 #include "internal/storage_runtime_hyperv.h"
@@ -416,6 +419,8 @@ const char *x64_storage_runtime_backend_name(void) {
     return "nvme";
   case X64_STORAGE_BACKEND_ATA_PIO:
     return "ata-pio";
+  case X64_STORAGE_BACKEND_STORVSC:
+    return "storvsc";
   default:
     return "none";
   }
@@ -431,6 +436,8 @@ const char *x64_storage_runtime_native_candidate_name(void) {
     return "nvme";
   case X64_STORAGE_BACKEND_ATA_PIO:
     return "ata-pio";
+  case X64_STORAGE_BACKEND_STORVSC:
+    return "storvsc";
   default:
     return "none";
   }
@@ -746,7 +753,78 @@ int x64_storage_runtime_manual_hyperv_step(int boot_services_active,
 int x64_storage_runtime_try_enable_hyperv_native(
     int boot_services_active, int allow_hybrid_prepare,
     void (*print)(const char *)) {
-  return x64_storage_hyperv_runtime_try_enable_native(
+  int rc = x64_storage_hyperv_runtime_try_enable_native(
       &g_storage_hyperv_runtime, boot_services_active,
       x64_storage_runtime_uses_firmware(), allow_hybrid_prepare, print);
+  if (!boot_services_active &&
+      storvsc_backend_is_ready(&g_storage_hyperv_runtime.runtime.backend)) {
+    (void)storvsc_block_attach_runtime(&g_storage_hyperv_runtime.runtime);
+  }
+  return rc;
+}
+
+int x64_storage_runtime_ensure_hyperv_ready(int boot_services_active,
+                                            void (*print)(const char *)) {
+  if (boot_services_active) {
+    return -1;
+  }
+  if (!g_storage_candidates_initialized) {
+    x64_storage_hyperv_runtime_reset(&g_storage_hyperv_runtime);
+    g_storage_candidates_initialized = 1;
+  }
+  if (!x64_storage_hyperv_runtime_present(&g_storage_hyperv_runtime)) {
+    return -1;
+  }
+
+  for (uint32_t offer_idx = 0u; offer_idx < 4u; ++offer_idx) {
+    storvsc_vmbus_set_offer_index(offer_idx);
+    if (offer_idx > 0u) {
+      struct vmbus_offer_info next_offer;
+      if (storvsc_vmbus_offer_cached(&next_offer) != 0) {
+        break;
+      }
+      x64_storage_hyperv_runtime_reset(&g_storage_hyperv_runtime);
+    }
+
+    int restarted = 0;
+    for (uint32_t step = 0u; step < 256u; ++step) {
+      if (storvsc_backend_is_ready(&g_storage_hyperv_runtime.runtime.backend)) {
+        break;
+      }
+      g_storage_hyperv_runtime.cooldown_remaining = 0u;
+      int rc = x64_storage_hyperv_runtime_try_enable_native(
+          &g_storage_hyperv_runtime, 0, 0, 1, print);
+      if (storvsc_backend_is_ready(&g_storage_hyperv_runtime.runtime.backend)) {
+        break;
+      }
+      if (rc < 0) {
+        if (!restarted) {
+          restarted = 1;
+          x64_storage_hyperv_runtime_reset(&g_storage_hyperv_runtime);
+          x64_timebase_wait_us(5000ULL);
+          continue;
+        }
+        break;
+      }
+      x64_timebase_wait_us(500ULL);
+    }
+
+    if (!storvsc_backend_is_ready(&g_storage_hyperv_runtime.runtime.backend)) {
+      continue;
+    }
+    if (storvsc_block_attach_runtime(&g_storage_hyperv_runtime.runtime) != 0) {
+      continue;
+    }
+    if (storvsc_block_probe() > 0 && storvsc_block_device_count() > 0) {
+      return 0;
+    }
+  }
+
+  storvsc_vmbus_set_offer_index(0u);
+  if (!storvsc_backend_is_ready(&g_storage_hyperv_runtime.runtime.backend)) {
+    return -2;
+  }
+  return storvsc_block_attach_runtime(&g_storage_hyperv_runtime.runtime) == 0
+             ? 0
+             : -3;
 }

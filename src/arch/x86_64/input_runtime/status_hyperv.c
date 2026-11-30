@@ -192,6 +192,9 @@ static int x64_input_enable_hyperv_native_internal(
   }
   refresh_primary_backend(runtime);
   runtime_print(print, "[hyperv] Teclado VMBus promovido em runtime nativo.\n");
+  if (hyperv_mouse_init() == 0) {
+    runtime_print(print, "[hyperv] Mouse SynthHID VMBus promovido em runtime nativo.\n");
+  }
   return 1;
 }
 

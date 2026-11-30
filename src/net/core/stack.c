@@ -1,6 +1,8 @@
 #include "net/stack.h"
 
 #include "kernel/log/klog.h"
+#include "drivers/hyperv/hyperv.h"
+#include "drivers/net/netvsc_vmbus.h"
 #include "net/dns.h"
 #include "net/hyperv_runtime.h"
 #include "net/hyperv_runtime_gate.h"
@@ -20,7 +22,7 @@
 
 #define NET_ETHERTYPE_IPV4 0x0800u
 #define NET_FRAME_MAX 1600u
-#define NET_POLL_BUDGET 16u
+#define NET_POLL_BUDGET 64u
 
 struct net_eth_hdr {
   uint8_t dst[6];
@@ -163,6 +165,7 @@ int net_stack_ready(void) { return g_net.initialized && g_net.ready; }
 
 int net_stack_refresh_runtime(void) {
   struct system_runtime_platform platform;
+  struct net_hyperv_runtime_snapshot live_snap;
   int rc = 0;
 
   if (!g_net.initialized || !g_net.nic.found) {
@@ -175,17 +178,19 @@ int net_stack_refresh_runtime(void) {
     return -2;
   }
   system_runtime_platform_get(&platform);
-  switch (net_hyperv_runtime_gate_state_for(
-      g_net.nic.found, g_net.nic.kind, g_net.hyperv_runtime.runtime_configured,
-      g_net.hyperv_runtime.bus_connected, &platform)) {
-  case NET_HYPERV_RUNTIME_GATE_WAIT_PLATFORM:
-  case NET_HYPERV_RUNTIME_GATE_WAIT_STORAGE:
-  case NET_HYPERV_RUNTIME_GATE_WAIT_BUS:
+  if (platform.boot_services_active || platform.firmware_block_io_active ||
+      platform.hybrid_boot) {
     return 0;
-  case NET_HYPERV_RUNTIME_GATE_WAIT_RUNTIME:
+  }
+  if (!vmbus_runtime_connected()) {
+    (void)vmbus_runtime_connect();
+  }
+  net_hyperv_runtime_snapshot(&g_net.nic, &g_net.hyperv_runtime, &live_snap);
+  if (!live_snap.runtime_configured) {
     return -3;
-  default:
-    break;
+  }
+  if (!live_snap.bus_connected) {
+    return 0;
   }
   rc = net_hyperv_runtime_state_refresh(g_net.initialized, g_net.ready,
                                         &g_net.nic, &g_net.hyperv_runtime);
@@ -201,15 +206,24 @@ int net_stack_refresh_runtime(void) {
       net_stack_mem_copy(
           g_net.ipv4.mac,
           g_net.hyperv_runtime.controller.backend.session.control.mac, 6);
+      net_stack_mem_copy(
+          g_net.nic.mac,
+          g_net.hyperv_runtime.controller.backend.session.control.mac, 6);
     }
     if (g_net.hyperv_runtime.controller.backend.session.control.mtu != 0u) {
-      g_net.ipv4.mtu =
-          (uint16_t)g_net.hyperv_runtime.controller.backend.session.control.mtu;
+      uint32_t negotiated_mtu =
+          g_net.hyperv_runtime.controller.backend.session.control.mtu;
+      if (negotiated_mtu > 1500u) {
+        negotiated_mtu = 1500u;
+      }
+      g_net.ipv4.mtu = (uint16_t)negotiated_mtu;
       g_net.nic.mtu = g_net.ipv4.mtu;
     }
+    netvsc_vmbus_set_datapath_active(1);
     if (net_stack_driver_data_path_ready(&g_net.nic)) {
       g_net.ready = 1;
       g_net.unavailable_reason = NULL;
+      klog(KLOG_INFO, "[net] Hyper-V NetVSC packet datapath active.");
     } else {
       g_net.unavailable_reason =
           "Hyper-V NetVSC control ready; packet datapath unavailable";
@@ -511,7 +525,22 @@ int net_stack_dhcp_acquire(uint32_t timeout_ms) {
     return -1;
   }
 
-  (void)net_stack_wait_dhcp_stage(stage_timeout, 1);
+  {
+    uint32_t elapsed_ms = 0u;
+    while (elapsed_ms < stage_timeout && !g_net.dhcp.offer_ready) {
+      uint32_t slice_ms = stage_timeout - elapsed_ms;
+      if (slice_ms > 450u) {
+        slice_ms = 450u;
+      }
+      if (elapsed_ms > 0u) {
+        (void)net_dhcp_send_message(&g_net.dhcp, &g_net.ipv4,
+                                    NET_DHCP_MSG_DISCOVER, 0u, 0u,
+                                    net_stack_send_service_ipv4);
+      }
+      (void)net_stack_wait_dhcp_stage(slice_ms, 1);
+      elapsed_ms += slice_ms;
+    }
+  }
   if (!g_net.dhcp.offer_ready || g_net.dhcp.offered_ip == 0u ||
       g_net.dhcp.server_id == 0u) {
     net_dhcp_reset(&g_net.dhcp);
@@ -532,7 +561,24 @@ int net_stack_dhcp_acquire(uint32_t timeout_ms) {
     return -1;
   }
 
-  (void)net_stack_wait_dhcp_stage(stage_timeout, 0);
+  {
+    uint32_t elapsed_ms = 0u;
+    while (elapsed_ms < stage_timeout && !g_net.dhcp.ack_ready &&
+           !g_net.dhcp.nak_received) {
+      uint32_t slice_ms = stage_timeout - elapsed_ms;
+      if (slice_ms > 450u) {
+        slice_ms = 450u;
+      }
+      if (elapsed_ms > 0u) {
+        (void)net_dhcp_send_message(&g_net.dhcp, &g_net.ipv4,
+                                    NET_DHCP_MSG_REQUEST,
+                                    g_net.dhcp.offered_ip, g_net.dhcp.server_id,
+                                    net_stack_send_service_ipv4);
+      }
+      (void)net_stack_wait_dhcp_stage(slice_ms, 0);
+      elapsed_ms += slice_ms;
+    }
+  }
   if (!g_net.dhcp.ack_ready || g_net.dhcp.nak_received ||
       g_net.dhcp.ack_ip == 0u) {
     net_dhcp_reset(&g_net.dhcp);

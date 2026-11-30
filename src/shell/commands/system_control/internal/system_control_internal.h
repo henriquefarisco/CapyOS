@@ -89,6 +89,7 @@ int cmd_recovery_verify(struct shell_context *ctx, int argc, char **argv);
 /* recovery_storage */
 int cmd_recovery_storage_repair(struct shell_context *ctx, int argc, char **argv);
 /* capypkg_commands */
+void shell_pkg_prepare_runtime_network(void);
 int cmd_pkg_list(struct shell_context *ctx, int argc, char **argv);
 int cmd_pkg_info(struct shell_context *ctx, int argc, char **argv);
 int cmd_pkg_fetch(struct shell_context *ctx, int argc, char **argv);

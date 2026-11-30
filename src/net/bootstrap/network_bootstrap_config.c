@@ -32,7 +32,7 @@ void network_bootstrap_apply_settings(const struct network_bootstrap_io *io,
   io->print(mode);
   io->putc('\n');
   if (mode[0] == 'd' && net_stack_ready()) {
-    if (net_stack_dhcp_acquire(2500u) == 0) {
+    if (net_stack_dhcp_acquire(3500u) == 0) {
       io->print("[net] DHCP: lease acquired.\n");
       klog(KLOG_INFO, "[net] Bootstrap DHCP lease acquired.");
     } else {

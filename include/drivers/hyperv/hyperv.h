@@ -61,17 +61,18 @@
 #define HV_STORAGE_GUID_DATA4_6 0xDC
 #define HV_STORAGE_GUID_DATA4_7 0x7F
 
-#define HV_MOUSE_GUID_DATA1 0x9E5EBAE4
-#define HV_MOUSE_GUID_DATA2 0x3B2F
-#define HV_MOUSE_GUID_DATA3 0x4A6B
-#define HV_MOUSE_GUID_DATA4_0 0x8E
-#define HV_MOUSE_GUID_DATA4_1 0x9E
-#define HV_MOUSE_GUID_DATA4_2 0xE9
-#define HV_MOUSE_GUID_DATA4_3 0xCE
-#define HV_MOUSE_GUID_DATA4_4 0xF7
-#define HV_MOUSE_GUID_DATA4_5 0x4C
-#define HV_MOUSE_GUID_DATA4_6 0x0F
-#define HV_MOUSE_GUID_DATA4_7 0x4D
+/* Hyper-V Synthetic Mouse GUID: {CFA8B69E-5B4A-4CC0-B98B-8BA1A1F3F95A} */
+#define HV_MOUSE_GUID_DATA1 0xCFA8B69Eu
+#define HV_MOUSE_GUID_DATA2 0x5B4Au
+#define HV_MOUSE_GUID_DATA3 0x4CC0u
+#define HV_MOUSE_GUID_DATA4_0 0xB9u
+#define HV_MOUSE_GUID_DATA4_1 0x8Bu
+#define HV_MOUSE_GUID_DATA4_2 0x8Bu
+#define HV_MOUSE_GUID_DATA4_3 0xA1u
+#define HV_MOUSE_GUID_DATA4_4 0xA1u
+#define HV_MOUSE_GUID_DATA4_5 0xF3u
+#define HV_MOUSE_GUID_DATA4_6 0xF9u
+#define HV_MOUSE_GUID_DATA4_7 0x5Au
 
 /* VMBus connection states */
 #define VMBUS_CONNECT_STATE_INIT 0
@@ -100,6 +101,8 @@
 #define CHANNELMSG_RELID_RELEASED 13
 #define CHANNELMSG_INITIATE_CONTACT 14
 #define CHANNELMSG_VERSION_RESPONSE 15
+#define CHANNELMSG_UNLOAD 16
+#define CHANNELMSG_UNLOAD_RESPONSE 17
 
 /* Synthetic keyboard protocol messages */
 #define SYNTH_KBD_PROTOCOL_REQUEST 1
@@ -245,14 +248,23 @@ int vmbus_query_offer(const struct hv_guid *guid, struct vmbus_offer_info *out);
 int vmbus_query_offer_by_data1(uint32_t data1, struct vmbus_offer_info *out);
 int vmbus_query_cached_offer(const struct hv_guid *guid,
                              struct vmbus_offer_info *out);
+int vmbus_query_cached_offer_index(const struct hv_guid *guid,
+                                   uint32_t match_index,
+                                   struct vmbus_offer_info *out);
 int vmbus_refresh_connected_offer(const struct hv_guid *guid,
                                   struct vmbus_offer_info *out);
 void vmbus_channel_runtime_reset(struct vmbus_channel_runtime *channel);
 int vmbus_channel_runtime_open(struct vmbus_channel_runtime *channel);
+int vmbus_channel_runtime_establish_gpadl_buffer(
+    struct vmbus_channel_runtime *channel, const void *buffer,
+    uint32_t buffer_size, uint32_t gpadl_handle);
 int vmbus_channel_runtime_send_inband(struct vmbus_channel_runtime *channel,
                                       const void *payload,
                                       uint32_t payload_len,
                                       uint64_t trans_id);
+int vmbus_channel_runtime_send_inband_flags(
+    struct vmbus_channel_runtime *channel, const void *payload,
+    uint32_t payload_len, uint16_t flags, uint64_t trans_id);
 int vmbus_channel_runtime_send_prebuilt(struct vmbus_channel_runtime *channel,
                                         const void *packet,
                                         uint32_t packet_len);

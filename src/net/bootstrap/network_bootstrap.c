@@ -11,6 +11,7 @@ static void network_bootstrap_try_runtime_budget(
     const struct system_runtime_platform *runtime_platform) {
   uint32_t round = 0u;
   uint32_t idle_rounds = 0u;
+  uint32_t retries = 0u;
   struct net_stack_status net_status;
 
   if (!io || !runtime_platform) {
@@ -25,7 +26,7 @@ static void network_bootstrap_try_runtime_budget(
 
   io->print(
       "[net] Budget NetVSC: aplicando algumas iteracoes controladas de bring-up antes de entregar o login.\n");
-  for (round = 0u; round < 24u; ++round) {
+  for (round = 0u; round < 64u; ++round) {
     int rc = net_stack_refresh_runtime();
 
     if (net_stack_ready()) {
@@ -33,6 +34,11 @@ static void network_bootstrap_try_runtime_budget(
       return;
     }
     if (rc < 0) {
+      if (retries < 3u) {
+        retries += 1u;
+        idle_rounds = 0u;
+        continue;
+      }
       io->print(
           "[net] Budget NetVSC encontrou erro; mantendo fallback de rede atual e preservando diagnostico detalhado.\n");
       return;
@@ -42,7 +48,7 @@ static void network_bootstrap_try_runtime_budget(
       continue;
     }
     idle_rounds += 1u;
-    if (idle_rounds >= 8u) {
+    if (idle_rounds >= 16u) {
       break;
     }
   }

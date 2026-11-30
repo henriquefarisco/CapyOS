@@ -15,6 +15,7 @@
 #include "gui/font8x8.h"
 #include "kernel/log/klog.h"
 #include "arch/x86_64/kernel_platform_runtime.h"
+#include "memory/kmem.h"
 
 /* ── global state (owned here, extern'd via internal header) ─────────── */
 
@@ -23,6 +24,17 @@ int g_serial_mirror = 0;
 int g_com1_ready = 0;
 void login_render_window_layout(void);
 
+static uint32_t *g_fbcon_backbuf = NULL;
+static size_t g_fbcon_backbuf_pixels = 0;
+
+static int fbcon_dbgcon_present(void) {
+  static int8_t cached = -1;
+  if (cached < 0) {
+    cached = (inb_inline(0xE9u) == 0xE9u) ? 1 : 0;
+  }
+  return cached;
+}
+
 static int fbcon_range_ok(uint64_t addr, uint64_t size) {
   if (addr == 0 || size == 0) {
     return 0;
@@ -30,7 +42,28 @@ static int fbcon_range_ok(uint64_t addr, uint64_t size) {
   if (addr + size < addr) {
     return 0;
   }
-  return addr + size <= 0x40000000ULL;
+  return addr + size <= 0x400000000ULL;
+}
+
+void fbcon_init_backbuffer(void) {
+  if (g_fbcon_backbuf || !g_con.fb || g_con.stride == 0u ||
+      g_con.height == 0u) {
+    return;
+  }
+  uint64_t total_pixels = (uint64_t)g_con.stride * (uint64_t)g_con.height;
+  if (total_pixels == 0u || total_pixels > (2048ULL * 1200ULL)) {
+    return;
+  }
+  uint32_t *buf =
+      (uint32_t *)kmalloc((size_t)(total_pixels * sizeof(uint32_t)));
+  if (!buf) {
+    return;
+  }
+  for (uint64_t i = 0; i < total_pixels; ++i) {
+    buf[i] = g_con.bg;
+  }
+  g_fbcon_backbuf = buf;
+  g_fbcon_backbuf_pixels = (size_t)total_pixels;
 }
 
 /* ── visual muting (redirects output to klog while splash is active) ── */
@@ -162,9 +195,17 @@ void fbcon_fill_rect_px(uint32_t x0, uint32_t y0, uint32_t w, uint32_t h,
     }
   }
   for (uint32_t y = 0; y < h; y++) {
-    uint32_t *row = g_con.fb + (y0 + y) * g_con.stride;
+    uint64_t row_off = (uint64_t)(y0 + y) * g_con.stride;
+    uint32_t *row = g_con.fb + row_off;
+    uint32_t *back =
+        (g_fbcon_backbuf && row_off + x0 + w <= g_fbcon_backbuf_pixels)
+            ? (g_fbcon_backbuf + row_off)
+            : NULL;
     for (uint32_t x = 0; x < w; x++) {
       row[x0 + x] = color;
+      if (back) {
+        back[x0 + x] = color;
+      }
     }
   }
 }
@@ -176,7 +217,36 @@ void fbcon_scroll(void) {
   if (end <= start + ch)
     return;
 
-  /* Block-copy scroll region using rep movsq for speed. */
+  if (g_fbcon_backbuf &&
+      (uint64_t)end * g_con.stride <= g_fbcon_backbuf_pixels) {
+    uint32_t *bb_dst = g_fbcon_backbuf + (uint64_t)start * g_con.stride;
+    uint32_t *bb_src = g_fbcon_backbuf + (uint64_t)(start + ch) * g_con.stride;
+    uint64_t move_dwords = (uint64_t)(end - start - ch) * g_con.stride;
+    for (uint64_t i = 0; i < move_dwords; ++i) {
+      bb_dst[i] = bb_src[i];
+    }
+    uint32_t *bb_clear = g_fbcon_backbuf + (uint64_t)(end - ch) * g_con.stride;
+    uint64_t clear_dwords = (uint64_t)ch * g_con.stride;
+    for (uint64_t i = 0; i < clear_dwords; ++i) {
+      bb_clear[i] = g_con.bg;
+    }
+    uint32_t *fb_dst = g_con.fb + (uint64_t)start * g_con.stride;
+    const uint32_t *fb_src = g_fbcon_backbuf + (uint64_t)start * g_con.stride;
+    uint64_t total_dwords = (uint64_t)(end - start) * g_con.stride;
+    uint64_t total_qwords = total_dwords / 2;
+    if (total_qwords > 0) {
+      __asm__ volatile("rep movsq"
+                       : "+D"(fb_dst), "+S"(fb_src), "+c"(total_qwords)
+                       :
+                       : "memory");
+    }
+    if (total_dwords & 1) {
+      fb_dst[0] = fb_src[0];
+    }
+    return;
+  }
+
+  /* Block-copy scroll region using rep movsq when backbuffer unavailable. */
   {
     uint32_t *dst = g_con.fb + start * g_con.stride;
     uint32_t *src = g_con.fb + (start + ch) * g_con.stride;
@@ -189,7 +259,7 @@ void fbcon_scroll(void) {
                        : "memory");
     }
     if (count_dwords & 1) {
-      dst[count_qwords * 2] = src[count_qwords * 2];
+      dst[0] = src[0];
     }
   }
   fbcon_fill_rect_px(0, end - ch, g_con.width, ch, g_con.bg);
@@ -211,7 +281,12 @@ void fbcon_putch_px(uint32_t x, uint32_t y, char c) {
       uint32_t yy = py + dy;
       if (yy >= g_con.height)
         break;
-      uint32_t *dst = g_con.fb + yy * g_con.stride;
+      uint64_t row_off = (uint64_t)yy * g_con.stride;
+      uint32_t *dst = g_con.fb + row_off;
+      uint32_t *back =
+          (g_fbcon_backbuf && row_off + x + CELL_W <= g_fbcon_backbuf_pixels)
+              ? (g_fbcon_backbuf + row_off)
+              : NULL;
       for (uint32_t col = 0; col < FONT_W; col++) {
         uint32_t color = (bits & (1u << (7u - col))) ? g_con.fg : g_con.bg;
         uint32_t px = x + col * FONT_SCALE;
@@ -219,6 +294,9 @@ void fbcon_putch_px(uint32_t x, uint32_t y, char c) {
           if (px + dx >= g_con.width)
             break;
           dst[px + dx] = color;
+          if (back) {
+            back[px + dx] = color;
+          }
         }
       }
     }
@@ -376,11 +454,13 @@ void fbcon_putc(char c) {
       com1_putc(c);
     }
   }
-  if (c == '\n') {
-    dbgcon_putc('\r');
-  }
-  if (c != '\r') {
-    dbgcon_putc((uint8_t)c);
+  if (fbcon_dbgcon_present()) {
+    if (c == '\n') {
+      dbgcon_putc('\r');
+    }
+    if (c != '\r') {
+      dbgcon_putc((uint8_t)c);
+    }
   }
   if (g_fbcon_visual_muted) {
     fbcon_capture_muted_char(c);

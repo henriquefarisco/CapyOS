@@ -85,6 +85,19 @@ size_t storvsc_session_build_next(struct storvsc_session_state *state,
   }
 }
 
+static uint16_t storvsc_session_next_lower_proto(uint16_t current) {
+  if (current > STORVSP_PROTO_WIN8_1) {
+    return STORVSP_PROTO_WIN8_1;
+  }
+  if (current > STORVSP_PROTO_WIN8) {
+    return STORVSP_PROTO_WIN8;
+  }
+  if (current > STORVSP_PROTO_WIN7) {
+    return STORVSP_PROTO_WIN7;
+  }
+  return 0u;
+}
+
 int storvsc_session_handle_response(struct storvsc_session_state *state,
                                     const uint8_t *buf, size_t len) {
   struct storvsp_packet_header_info header;
@@ -105,6 +118,14 @@ int storvsc_session_handle_response(struct storvsc_session_state *state,
   state->request_sent = 0u;
   state->last_status = header.status;
   if (header.status != STORVSP_STATUS_SUCCESS) {
+    if (state->phase == STORVSC_SESSION_WAIT_VERSION) {
+      uint16_t fallback =
+          storvsc_session_next_lower_proto(state->requested_major_minor);
+      if (fallback != 0u) {
+        state->requested_major_minor = fallback;
+        return 1;
+      }
+    }
     state->phase = STORVSC_SESSION_FAILED;
     return -3;
   }
