@@ -1,16 +1,17 @@
 # CapyOS — Status executivo
 
-**Release publicada em 2026-11-17.** A versão estável `0.11.4+20261117` entrega a fatia 11A.
-Os 12 arquivos da Latest imutável foram verificados. A atualização de 0.11.3 passou
-em quatro boots VMware com rollback e confirmação. [Evidência da release](../releases/capyos-0.11.4+20261117.md).
-Em 21 de novembro, o perfil Intel simulado passou com NVMe nativo nos dois boots.
-No Hyper-V Gen2, o segundo boot releu o arquivo gravado via EFI BlockIO no primeiro.
-Em 29–30 de novembro, o perfil Full iniciou o desktop em dois boots com StorVSC, NetVSC,
-DHCP, DNS, HTTPS (`WinNAT` checksum PPI, relógio UEFI/RTC, fila RX 256, `capy wizard`) e teclado/mouse sintéticos no Default Switch, com todos os testes unitários Hyper-V/UEFI/RTC/SNP integrados ao `make test`. [Evidência Gen2](../operations/hyperv-gen2-desktop-rede-20261129.md).
-VMware continua sendo a plataforma oficial de release.
-[Validação Intel e Hyper-V da branch](../operations/intel-hyperv-baseline-20261119.md).
+**Release candidata 0.11.5+20261130 (2026-11-30):** consolida compatibilidade completa em
+Hyper-V Geração 2 (`StorVSC`, `NetVSC`/RNDIS com normalização `WinNAT`, DHCP/DNS/HTTPS,
+teclado/mouse `SynthHID`, relógio UEFI/RTC, `capy wizard`) e mapeamento BAR64 NVMe Intel,
+com suíte unitária Hyper-V/UEFI/RTC/SNP integrada ao `make test` e preservação integral de ABIs
+e pins (`CapyUI v2.27.0`, `CapyCodecs v0.1.1`, `capyos-base-v3-r2`). A Latest imutável publicada
+anterior permanece `0.11.4+20261117` até a promoção assinada.
+[Notas 0.11.5](../releases/capyos-0.11.5+20261130.md) |
+[Evidência Gen2](../operations/hyperv-gen2-desktop-rede-20261129.md) |
+[Validação Intel e Hyper-V](../operations/intel-hyperv-baseline-20261119.md) |
+[Evidência 0.11.4](../releases/capyos-0.11.4+20261117.md).
 
-**Data:** 2026-11-30 | **Versao publicada:** `0.11.4+20261117` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop comum
+**Data:** 2026-11-30 | **Versao alvo:** `0.11.5+20261130` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop comum
 
 > **Fonte de verdade:** [`active/capyos-master-plan.md`](active/capyos-master-plan.md).
 > **Implementação finalizada (alpha.93):**

@@ -2,11 +2,13 @@
 
 Indice das release notes mantidas no repositorio.
 
-## Ultima release publicada
+## Release atual
 
-- [CapyOS 0.11.4+20261117](capyos-0.11.4+20261117.md): ACPI validada e `power-status`, publicada como Latest imutavel em 2026-11-17.
+- [CapyOS 0.11.5+20261130](capyos-0.11.5+20261130.md): compatibilidade completa Hyper-V Gen2 (VMBus, StorVSC, NetVSC/RNDIS, SynthHID, UEFI RTC, DHCP no wizard/CLI) e mapeamento BAR64 NVMe Intel.
 
 ## Releases anteriores
+
+- [CapyOS 0.11.4+20261117](capyos-0.11.4+20261117.md): ACPI validada e `power-status`, publicada como Latest imutavel em 2026-11-17.
 
 - [CapyOS 0.11.3+20261004](capyos-0.11.3+20261004.md).
 

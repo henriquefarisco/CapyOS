@@ -1,13 +1,19 @@
 # Cross-repo compatibility matrix
 
-**Release publicada em 2026-11-17.** A versão estável `0.11.4+20261117` entrega a fatia 11A.
-Os 12 arquivos da Latest imutável foram verificados. A atualização de 0.11.3 passou
-em quatro boots VMware com rollback e confirmação. [Evidência da release](../../releases/capyos-0.11.4+20261117.md).
-Em 21 de novembro, o perfil Intel simulado passou com NVMe nativo nos dois boots.
-No Hyper-V Gen2, o segundo boot releu o arquivo gravado via EFI BlockIO no primeiro.
-Em 29–30 de novembro, o perfil Full iniciou o desktop em dois boots com StorVSC, NetVSC,
-DHCP, DNS, HTTPS (`WinNAT` checksum PPI, relógio UEFI/RTC, fila RX 256, `capy wizard`) e teclado/mouse sintéticos no Default Switch, com suíte unitária Hyper-V/UEFI/RTC/SNP vinculada ao `make test` e preservação integral de ABIs e pins. [Evidência Gen2](../../operations/hyperv-gen2-desktop-rede-20261129.md).
-VMware continua sendo a plataforma oficial de release.
+**Release candidata 0.11.5+20261130 (2026-11-30):** somente `CapyOS` alterado para
+entregar compatibilidade completa em Hyper-V Geração 2 (boot UEFI pós-`ExitBootServices`,
+`VMBus`, `StorVSC`, `NetVSC`/RNDIS com normalização `WinNAT`, `SynthHID`, relógio UEFI/RTC,
+`capy wizard` e preparo automático de DHCP/rede) e mapeamento BAR64 NVMe para hardware Intel,
+com suíte unitária Hyper-V/UEFI/RTC/SNP vinculada ao `make test`.
+Nenhuma ABI, layout de handoff, catálogo de módulos, pino de repositório irmão (`CapyUI v2.27.0`,
+`CapyCodecs v0.1.1`) ou âncora Ed25519 muda.
+[Notas 0.11.5+20261130](../../releases/capyos-0.11.5+20261130.md) |
+[Evidência Gen2](../../operations/hyperv-gen2-desktop-rede-20261129.md).
+
+**Release publicada em 2026-11-17:** `0.11.4+20261117` entregou a fatia 11A (ACPI validada,
+PM timer real e `power-status`), promovida como Latest imutável de 12 assets após ciclo A/B
+em quatro boots VMware. [Evidência 0.11.4](../../releases/capyos-0.11.4+20261117.md).
+VMware continua sendo a plataforma oficial de release; Hyper-V Gen2 compartilha a matriz de validação.
 [Validação Intel e Hyper-V da branch](../../operations/intel-hyperv-baseline-20261119.md).
 
 **Checkpoint local 2026-11-17 — Etapa 11A:** somente CapyOS alterado:
