@@ -116,6 +116,37 @@ jobs:
         shell: bash
         run: bash tools/scripts/verify_release_siblings.sh plan
 
+      - name: Verify pinned FunctionGemma delivery
+        shell: bash
+        run: |
+          set -euo pipefail
+          CATALOG=../CapyAI/src/core/capy_functiongemma_catalog.inc
+          ORIGIN_FILE=.github/release-policy/functiongemma-origin.txt
+          if [ ! -f "$CATALOG" ] && [ ! -e "$ORIGIN_FILE" ]; then
+            exit 0
+          fi
+          if [ ! -f "$CATALOG" ] || [ ! -f "$ORIGIN_FILE" ]; then
+            echo "FunctionGemma release requires both a pinned producer catalog and an HTTPS origin in $ORIGIN_FILE"
+            exit 1
+          fi
+          ORIGIN="$(cat "$ORIGIN_FILE")"
+          if [[ ! "$ORIGIN" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~%/+@-]+)?/$ ]]; then
+            echo "FunctionGemma origin must be an HTTPS base URL ending in a slash"
+            exit 1
+          fi
+          HASH="$(sed -n 's/^#define CAPY_FG_CATALOG_ID "\([0-9a-f]\{64\}\)"$/\1/p' "$CATALOG")"
+          if [[ ! "$HASH" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "FunctionGemma catalog must contain exactly one manifest SHA-256"
+            exit 1
+          fi
+          mkdir -p build
+          curl --fail --silent --show-error --location --proto '=https' \
+            --proto-redir '=https' --connect-timeout 10 --max-time 30 --retry 2 \
+            --max-filesize 1048576 --output build/functiongemma-release-manifest.json \
+            "${ORIGIN}manifest.json"
+          printf '%s  %s\n' "$HASH" build/functiongemma-release-manifest.json | sha256sum -c -
+          printf 'CAPYAI_FG_BUNDLE_BASE=%s\n' "$ORIGIN" >> "$GITHUB_ENV"
+
       - name: Validate build and produce ISO
         run: |
           make test

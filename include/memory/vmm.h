@@ -134,6 +134,10 @@ int vmm_unmap_range(struct vmm_address_space *as, uint64_t virt, size_t count);
  * range, unavailable window or allocation failure. Never maps user memory. */
 void *vmm_map_device(uint64_t physical, size_t bytes);
 uint64_t vmm_virt_to_phys(struct vmm_address_space *as, uint64_t virt);
+/* Checks present permissions without changing PTEs. Call from a
+ * nonpreemptible context because the walk temporarily uses kernel CR3. */
+int vmm_user_range_accessible(const struct vmm_address_space *as, uint64_t start,
+                               size_t bytes, int writable);
 int vmm_handle_page_fault(uint64_t fault_addr, uint64_t error_code);
 void vmm_stats_get(struct vmm_stats *out);
 

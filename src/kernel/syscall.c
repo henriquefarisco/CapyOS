@@ -13,6 +13,7 @@
 #include "security/csprng.h"
 #include "drivers/rtc/rtc.h"
 #include "auth/session.h"
+#include "memory/vmm.h"
 #include <stddef.h>
 #if defined(CAPYOS_FP_CONTEXT_SMOKE) && !defined(UNIT_TEST)
 #include "drivers/serial/serial_com1.h"
@@ -659,19 +660,32 @@ void syscall_register(uint32_t num, syscall_handler_fn handler) {
   if (num < SYSCALL_COUNT) syscall_table[num] = handler;
 }
 
-int64_t syscall_dispatch(struct syscall_frame *frame) {
-  uint32_t num = (uint32_t)frame->rax;
-  if (num >= SYSCALL_COUNT || !syscall_table[num]) return -1;
-  return syscall_table[num](frame);
-}
-
 int64_t syscall_dispatch_with_fp(struct syscall_frame *frame, uint8_t *user_fp) {
   /* Native entry supplies its stack-owned FXSAVE image. No task/global scratch
    * pointer survives blocking, nested IRQs or a context switch. */
   uint32_t num = (uint32_t)frame->rax;
+#ifdef CAPYOS_HAVE_FUNCTIONGEMMA
+  const struct process *proc = process_current();
+  if (proc && proc->pipe_only && num != SYS_EXIT) {
+    if (num != SYS_READ && num != SYS_WRITE)
+      return -1;
+    const int read = num == SYS_READ;
+    const size_t fd = read ? 0 : 1;
+    if (frame->rdi != fd || frame->rdx > PIPE_BUF_SIZE ||
+        proc->fds[fd].type != FD_TYPE_PIPE ||
+        proc->fds[fd].flags != (read ? FD_PIPE_FLAG_READ : FD_PIPE_FLAG_WRITE) ||
+        !vmm_user_range_accessible(proc->address_space, frame->rsi, frame->rdx, read))
+      return -1;
+  }
+#endif
+  if (num >= SYSCALL_COUNT || !syscall_table[num]) return -1;
   if (num == SYS_FORK && syscall_table[num] == sys_fork)
     return sys_fork_fp(frame, user_fp);
   if (num == SYS_EXEC && syscall_table[num] == sys_exec)
     return sys_exec_fp(frame, user_fp);
-  return syscall_dispatch(frame);
+  return syscall_table[num](frame);
+}
+
+int64_t syscall_dispatch(struct syscall_frame *frame) {
+  return syscall_dispatch_with_fp(frame, NULL);
 }

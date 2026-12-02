@@ -9,7 +9,7 @@ The latest published stable release receives security fixes.
 
 | Version | Supported |
 |---------|-----------|
-| [`0.11.5+20261130`](https://github.com/henriquefarisco/CapyOS/releases/tag/v0.11.5%2B20261130) | Yes |
+| [`0.12.0+20261202`](https://github.com/henriquefarisco/CapyOS/releases/tag/v0.12.0%2B20261202) | Yes |
 | Earlier releases | No |
 
 ## Reporting a vulnerability

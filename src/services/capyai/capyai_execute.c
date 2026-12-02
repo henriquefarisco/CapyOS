@@ -5,6 +5,9 @@
  * drift.  The actual side effect stays behind a caller-owned callback.
  */
 #include "services/capyai.h"
+#ifdef CAPYOS_HAVE_FUNCTIONGEMMA
+#include "services/capyai_model_worker.h"
+#endif
 
 static void capyai_zero(void *ptr, size_t size) {
     unsigned char *p = (unsigned char *)ptr;
@@ -342,7 +345,12 @@ static int capyai_execute_intent_internal(
     int rc;
     if (!plan || !result || !intent) return -1;
     capyai_zero(result, sizeof(*result));
-    rc = capyai_plan(model_text, model_len, intent, platform, shell, perms,
+    int grounded = 0;
+#ifdef CAPYOS_HAVE_FUNCTIONGEMMA
+    if (typed_enabled && model_text == capyai_builtin_model(NULL))
+        grounded = capyai_fg_plan(intent, perms, session, plan);
+#endif
+    rc = grounded ? 0 : capyai_plan(model_text, model_len, intent, platform, shell, perms,
                      session, plan);
     if (rc != 0) return rc;
 

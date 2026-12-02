@@ -11,6 +11,10 @@
 #define CAPYFS_VERSION 2
 #define CAPYFS_BLOCK_SIZE 4096
 #define CAPYFS_NAME_MAX 32
+/* In an opted-in regular inode, the last indirect entry addresses a
+ * double-indirect tree instead of one data block. */
+#define CAPYFS_INODE_BULK 0x424cu
+#define CAPYFS_INDIRECT_ENTRIES (CAPYFS_BLOCK_SIZE / sizeof(uint32_t))
 
 struct capy_super {
     uint32_t magic;
@@ -65,6 +69,10 @@ struct capyfs_check_report {
 typedef void (*capyfs_progress_cb)(const char *stage, uint32_t percent);
 
 int mount_capyfs(struct block_device *dev, struct super_block *sb);
+/* Internal assets can opt an empty, root-owned file into large-file
+ * addressing. Normal files retain the legacy v2 layout. */
+int capyfs_enable_bulk_file(struct file *file);
+int capyfs_is_bulk_file(const struct file *file);
 int capyfs_format(struct block_device *dev,
                   uint32_t inode_count,
                   uint32_t block_count,

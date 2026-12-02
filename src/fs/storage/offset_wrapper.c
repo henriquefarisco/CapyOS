@@ -3,6 +3,7 @@
 #include "memory/kmem.h"
 
 struct offset_ctx {
+    struct block_device_ops ops;
     struct block_device *lower;
     uint32_t start;
     uint32_t count;
@@ -24,6 +25,15 @@ static int off_read(void *ctx, uint32_t block_no, void *buffer){
         return -1;
     }
     return 0;
+}
+
+static enum block_io_error_class off_read_run(void *opaque, uint32_t first,
+                                             uint32_t count, void *buffer) {
+    const struct offset_ctx *ctx = opaque;
+    if (first >= ctx->count || count > ctx->count - first)
+        return BLOCK_IO_ERR_PERMANENT;
+    return block_device_read_run(ctx->lower, ctx->start + first, count, buffer) == 0
+               ? BLOCK_IO_OK : BLOCK_IO_ERR_PERMANENT;
 }
 
 static int off_write(void *ctx, uint32_t block_no, const void *buffer){
@@ -69,6 +79,11 @@ struct block_device *block_offset_wrap(struct block_device *lower, uint32_t star
     dev->block_size = lower->block_size;
     dev->block_count = lba_count;
     dev->ctx = ctx;
-    dev->ops = block_device_supports_flush(lower) ? &off_flush_ops : &off_ops;
+    ctx->ops = block_device_supports_flush(lower) ? off_flush_ops : off_ops;
+    if (lower->ops && lower->ops->read_run_ex) {
+        ctx->ops.read_run_ex = off_read_run;
+        ctx->ops.read_run_max = lower->ops->read_run_max;
+    }
+    dev->ops = &ctx->ops;
     return dev;
 }

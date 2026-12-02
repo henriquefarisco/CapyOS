@@ -29,6 +29,70 @@ static int fsck_write_block(struct block_device *dev, uint32_t block,
   return block_device_write(dev, block, buf);
 }
 
+struct fsck_refs {
+  struct block_device *dev;
+  struct fsck_result *result;
+  uint8_t *seen;
+  uint8_t *tables;
+  uint32_t data_start;
+  uint32_t block_count;
+  uint32_t ino;
+};
+
+static int fsck_mark_ref(struct fsck_refs *refs, uint32_t block) {
+  if (!block) return 0;
+  struct fsck_result *r = refs->result;
+  if (block < refs->data_start || block >= refs->block_count) {
+    fsck_add_error(r, FSCK_ERR_BAD_INODE_LINK, refs->ino, block, 0);
+    r->clean = 0;
+    return -1;
+  }
+  const uint8_t bit = (uint8_t)(1u << (block % 8));
+  if (refs->seen[block / 8] & bit) {
+    fsck_add_error(r, FSCK_ERR_CROSS_LINKED, refs->ino, block, 0);
+    r->cross_linked++;
+    r->clean = 0;
+    return -1;
+  }
+  refs->seen[block / 8] |= bit;
+  r->blocks_used++;
+  return 0;
+}
+
+static int fsck_scan_index(struct fsck_refs *refs, uint32_t block, unsigned level,
+                           unsigned slot, int bulk_primary) {
+  if (!block) return 0;
+  if (fsck_mark_ref(refs, block) != 0) return -1;
+  uint32_t *table = (uint32_t *)(refs->tables + slot * CAPYFS_BLOCK_SIZE);
+  if (fsck_read_block(refs->dev, block, table) != 0) {
+    fsck_add_error(refs->result, FSCK_ERR_BAD_INODE_LINK, refs->ino, block, 0);
+    refs->result->clean = 0;
+    return -1;
+  }
+  int rc = 0;
+  for (size_t i = 0; i < CAPYFS_INDIRECT_ENTRIES; ++i) {
+    int child;
+    if (bulk_primary && i == CAPYFS_INDIRECT_ENTRIES - 1)
+      child = fsck_scan_index(refs, table[i], 2, slot + 1, 0);
+    else if (level > 1)
+      child = fsck_scan_index(refs, table[i], level - 1, slot + 1, 0);
+    else
+      child = fsck_mark_ref(refs, table[i]);
+    if (child != 0) rc = -1;
+  }
+  return rc;
+}
+
+static int fsck_scan_inode_refs(struct fsck_refs *refs, const struct capy_inode_disk *inode) {
+  int rc = 0;
+  for (size_t d = 0; d < sizeof(inode->direct) / sizeof(inode->direct[0]); ++d) {
+    if (fsck_mark_ref(refs, inode->direct[d]) != 0)
+      rc = -1;
+  }
+  const int bulk = inode->mode == VFS_MODE_FILE && inode->reserved == CAPYFS_INODE_BULK;
+  return fsck_scan_index(refs, inode->indirect, 1, 0, bulk) == 0 ? rc : -1;
+}
+
 int fsck_check(struct block_device *dev, struct fsck_result *result) {
   if (!dev || !result) return -1;
   fsck_memset(result, 0, sizeof(*result));
@@ -81,14 +145,17 @@ int fsck_check(struct block_device *dev, struct fsck_result *result) {
   uint32_t block_bytes = (block_count + 7) / 8;
   uint8_t *inode_seen = (uint8_t *)kmalloc(inode_bytes);
   uint8_t *block_seen = (uint8_t *)kmalloc(block_bytes);
-  if (!inode_seen || !block_seen) {
+  uint8_t *tables = (uint8_t *)kmalloc(3 * CAPYFS_BLOCK_SIZE);
+  if (!inode_seen || !block_seen || !tables) {
     if (inode_seen) kfree(inode_seen);
     if (block_seen) kfree(block_seen);
+    if (tables) kfree(tables);
     kfree(buf);
     return -1;
   }
   fsck_memset(inode_seen, 0, inode_bytes);
   fsck_memset(block_seen, 0, block_bytes);
+  struct fsck_refs refs = {dev, result, block_seen, tables, data_start, block_count, 0};
 
   /* Read inode bitmap from disk */
   uint32_t imap_blocks = (inode_bytes + dev->block_size - 1) / dev->block_size;
@@ -140,32 +207,8 @@ int fsck_check(struct block_device *dev, struct fsck_result *result) {
         else result->files_found++;
         result->inodes_used++;
 
-        /* Track direct blocks */
-        for (int d = 0; d < 12; d++) {
-          uint32_t blk = inode->direct[d];
-          if (blk == 0) continue;
-          if (blk >= block_count) {
-            fsck_add_error(result, FSCK_ERR_BAD_INODE_LINK, ino, blk, (uint32_t)d);
-            result->clean = 0;
-            continue;
-          }
-          uint32_t bidx = blk;
-          if (block_seen[bidx / 8] & (1 << (bidx % 8))) {
-            fsck_add_error(result, FSCK_ERR_CROSS_LINKED, ino, blk, 0);
-            result->cross_linked++;
-            result->clean = 0;
-          } else {
-            block_seen[bidx / 8] |= (uint8_t)(1 << (bidx % 8));
-            result->blocks_used++;
-          }
-        }
-
-        /* Track indirect block */
-        if (inode->indirect != 0 && inode->indirect < block_count) {
-          uint32_t ib2 = inode->indirect;
-          block_seen[ib2 / 8] |= (uint8_t)(1 << (ib2 % 8));
-          result->blocks_used++;
-        }
+        refs.ino = ino;
+        (void)fsck_scan_inode_refs(&refs, inode);
       } else if (bitmap_alloc) {
         fsck_add_error(result, FSCK_ERR_DOUBLE_ALLOC_INODE, ino, 0, 0);
         result->clean = 0;
@@ -202,6 +245,7 @@ int fsck_check(struct block_device *dev, struct fsck_result *result) {
   if (disk_bmap) kfree(disk_bmap);
   kfree(inode_seen);
   kfree(block_seen);
+  kfree(tables);
   kfree(buf);
   return 0;
 }
@@ -214,12 +258,13 @@ int fsck_repair(struct block_device *dev, struct fsck_result *result) {
   if (!buf) return -1;
 
   if (fsck_read_block(dev, 0, buf) != 0) { kfree(buf); return -1; }
-  struct capy_super *sb = (struct capy_super *)buf;
+  const struct capy_super super = *(const struct capy_super *)buf;
+  const struct capy_super *sb = &super;
 
   /* Fail closed before rebuilding bitmaps: refuse to act on a bad
    * magic or implausible/overflow-prone geometry (same protection as
    * fsck_check; the repair path must not trust the superblock either). */
-  if (sb->magic != CAPYFS_MAGIC ||
+  if (sb->magic != CAPYFS_MAGIC || sb->version != CAPYFS_VERSION ||
       !fsck_super_geometry_valid(sb, dev->block_count, dev->block_size)) {
     kfree(buf);
     return -1;
@@ -232,12 +277,11 @@ int fsck_repair(struct block_device *dev, struct fsck_result *result) {
 
   uint8_t *new_imap = (uint8_t *)kmalloc(inode_bytes);
   uint8_t *new_bmap = (uint8_t *)kmalloc(block_bytes);
-  if (!new_imap || !new_bmap) {
-    if (new_imap) kfree(new_imap);
-    if (new_bmap) kfree(new_bmap);
-    kfree(buf);
-    return -1;
-  }
+  uint8_t *tables = (uint8_t *)kmalloc(3 * CAPYFS_BLOCK_SIZE);
+  int rc = -1;
+  if (!new_imap || !new_bmap || !tables) goto done;
+  struct fsck_result scan = {.clean = 1};
+  struct fsck_refs refs = {dev, &scan, new_bmap, tables, sb->data_start, block_count, 0};
   fsck_memset(new_imap, 0, inode_bytes);
   fsck_memset(new_bmap, 0, block_bytes);
 
@@ -250,7 +294,7 @@ int fsck_repair(struct block_device *dev, struct fsck_result *result) {
   uint32_t inode_block_count = (inode_count + inodes_per_block - 1) / inodes_per_block;
 
   for (uint32_t ib = 0; ib < inode_block_count; ib++) {
-    if (fsck_read_block(dev, sb->inode_start + ib, buf) != 0) continue;
+    if (fsck_read_block(dev, sb->inode_start + ib, buf) != 0) goto done;
     for (uint32_t j = 0; j < inodes_per_block; j++) {
       uint32_t ino = ib * inodes_per_block + j;
       if (ino >= inode_count) break;
@@ -259,47 +303,40 @@ int fsck_repair(struct block_device *dev, struct fsck_result *result) {
       if (inode->mode == 0 && inode->size == 0 && inode->links == 0) continue;
 
       new_imap[ino / 8] |= (uint8_t)(1 << (ino % 8));
-      for (int d = 0; d < 12; d++) {
-        if (inode->direct[d] && inode->direct[d] < block_count)
-          new_bmap[inode->direct[d] / 8] |= (uint8_t)(1 << (inode->direct[d] % 8));
-      }
-      if (inode->indirect && inode->indirect < block_count)
-        new_bmap[inode->indirect / 8] |= (uint8_t)(1 << (inode->indirect % 8));
+      refs.ino = ino;
+      if (fsck_scan_inode_refs(&refs, inode) != 0) goto done;
     }
   }
 
   /* Write corrected bitmaps */
   uint32_t imap_blocks = (inode_bytes + dev->block_size - 1) / dev->block_size;
   for (uint32_t i = 0; i < imap_blocks; i++) {
-    uint8_t *blk = (uint8_t *)kmalloc(dev->block_size);
-    if (!blk) continue;
-    fsck_memset(blk, 0, dev->block_size);
+    fsck_memset(buf, 0, dev->block_size);
     uint32_t off = i * dev->block_size;
     uint32_t len = inode_bytes - off;
     if (len > dev->block_size) len = dev->block_size;
-    for (uint32_t b = 0; b < len; b++) blk[b] = new_imap[off + b];
-    fsck_write_block(dev, sb->imap_start + i, blk);
-    kfree(blk);
+    for (uint32_t b = 0; b < len; b++) buf[b] = new_imap[off + b];
+    if (fsck_write_block(dev, sb->imap_start + i, buf) != 0) goto done;
   }
 
   uint32_t bmap_blocks = (block_bytes + dev->block_size - 1) / dev->block_size;
   for (uint32_t i = 0; i < bmap_blocks; i++) {
-    uint8_t *blk = (uint8_t *)kmalloc(dev->block_size);
-    if (!blk) continue;
-    fsck_memset(blk, 0, dev->block_size);
+    fsck_memset(buf, 0, dev->block_size);
     uint32_t off = i * dev->block_size;
     uint32_t len = block_bytes - off;
     if (len > dev->block_size) len = dev->block_size;
-    for (uint32_t b = 0; b < len; b++) blk[b] = new_bmap[off + b];
-    fsck_write_block(dev, sb->bmap_start + i, blk);
-    kfree(blk);
+    for (uint32_t b = 0; b < len; b++) buf[b] = new_bmap[off + b];
+    if (fsck_write_block(dev, sb->bmap_start + i, buf) != 0) goto done;
   }
 
+  result->repaired = 1;
+  rc = 0;
+done:
   kfree(new_imap);
   kfree(new_bmap);
+  kfree(tables);
   kfree(buf);
-  result->repaired = 1;
-  return 0;
+  return rc;
 }
 
 static void fsck_itoa(uint32_t v, char *buf) {

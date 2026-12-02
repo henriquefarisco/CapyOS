@@ -199,6 +199,18 @@ ifneq ($(strip $(CAPYAI_DIR)),)
         $(BUILD)/x86_64/services/capyai/capyai_native_files.o \
         $(BUILD)/x86_64/services/capyai/capyai_summary.o \
         $(BUILD)/x86_64/services/capyai/capyai_async.o
+    CAPYAI_FG_CATALOG := $(wildcard $(CAPYAI_DIR)/src/core/capy_functiongemma_catalog.inc)
+    ifneq ($(CAPYAI_FG_CATALOG),)
+      CFLAGS64 += -DCAPYOS_HAVE_FUNCTIONGEMMA
+      CAPYAI_OBJS += $(BUILD)/x86_64/services/capyai/capyai_model_store.o \
+          $(BUILD)/x86_64/services/capyai/capyai_model_broker.o \
+          $(BUILD)/x86_64/services/capyai/capyai_model_route.o \
+          $(BUILD)/x86_64/capyai-core/capy_functiongemma_lexical.o
+      ifneq ($(strip $(CAPYAI_FG_BUNDLE_BASE)),)
+        CFLAGS64 += -DCAPYOS_FUNCTIONGEMMA_DELIVERY
+        CAPYAI_OBJS += $(BUILD)/x86_64/services/capyai/capyai_model_delivery.o
+      endif
+    endif
     $(info [build] CapyAI core detected at $(CAPYAI_DIR)/src/core (capyai enabled))
     # When the CapyAI repo has a trained CapyOS model artifact, embed it (objcopy
     # -> .rodata blob) so the kernel uses the real trained model instead of the
@@ -216,6 +228,12 @@ ifneq ($(strip $(CAPYAI_DIR)),)
   endif
 else
   $(info [build] CapyAI sibling not set; capyai stub only)
+endif
+
+ifneq ($(strip $(CAPYAI_FG_BUNDLE_BASE)),)
+  ifeq ($(strip $(CAPYAI_FG_CATALOG)),)
+    $(error CAPYAI_FG_BUNDLE_BASE requires a CapyAI sibling with the pinned FunctionGemma catalogue)
+  endif
 endif
 
 # Toolchain EFI (gnu-efi)
@@ -889,6 +907,8 @@ UEFI_LOADER_DEPS = $(EFI_LOADER_OBJS:.o=.d)
 
 all: all64
 
+$(BUILD)/x86_64/services/capyai/capyai_model_delivery.o: CFLAGS64 += -DCAPYAI_FG_BUNDLE_BASE='"$(CAPYAI_FG_BUNDLE_BASE)"'
+
 # Create build directories if they don't exist.
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -1014,6 +1034,36 @@ CAPYLIBC_STRING_OBJS = $(CAPYLIBC_BUILD_DIR)/lib/capylibc/string.o
 $(CAPYLIBC_BUILD_DIR)/lib/capylibc/string.o: $(USERLAND_DIR)/lib/capylibc/string.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -fno-builtin -fno-tree-loop-distribute-patterns $(DEPFLAGS64) -c $< -o $@
+
+CAPYAI_FG_WORKER_ELF := $(CAPYLIBC_BUILD_DIR)/bin/capyai_model/capyai_model.elf
+CAPYAI_FG_WORKER_OBJS := $(CAPYLIBC_BUILD_DIR)/capyai_model/main.o \
+	$(CAPYLIBC_BUILD_DIR)/capyai_model/capy_functiongemma.o \
+	$(CAPYLIBC_BUILD_DIR)/capyai_model/capy_functiongemma_tokenize.o
+CAPYAI_FG_WORKER_FLAGS = $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -std=c11 \
+	-DCAPY_FG_FREESTANDING_X64 -I$(CAPYAI_DIR)/src/core
+
+$(CAPYLIBC_BUILD_DIR)/capyai_model/main.o: $(USERLAND_DIR)/bin/capyai_model/main.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(CAPYAI_FG_WORKER_FLAGS) $(DEPFLAGS64) -c $< -o $@
+
+$(CAPYLIBC_BUILD_DIR)/capyai_model/%.o: $(CAPYAI_DIR)/src/core/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(CAPYAI_FG_WORKER_FLAGS) $(DEPFLAGS64) -c $< -o $@
+
+$(CAPYAI_FG_WORKER_ELF): $(CAPYAI_FG_WORKER_OBJS) $(CAPYLIBC_OBJS) $(CAPYLIBC_STRING_OBJS)
+	@mkdir -p $(dir $@)
+	$(LD64) -nostdlib -static -e _start -o $@ $^
+
+.PHONY: capyai-model-elf
+capyai-model-elf: $(CAPYAI_FG_WORKER_ELF)
+
+ifneq ($(CAPYAI_FG_CATALOG),)
+CAPYAI_FG_WORKER_BLOB := $(CAPYLIBC_BUILD_DIR)/bin/capyai_model/capyai_model_blob.o
+$(CAPYAI_FG_WORKER_BLOB): $(CAPYAI_FG_WORKER_ELF)
+	cd '$(dir $<)' && $(OBJCOPY64) -I binary -O elf64-x86-64 -B i386:x86-64 \
+		--rename-section .data=.rodata,alloc,load,readonly,data,contents '$(notdir $<)' '$(abspath $@)'
+CAPYOS64_OBJS += $(CAPYAI_FG_WORKER_BLOB)
+endif
 
 # ── Etapa 6 / Slice 6.4: CapyBrowser text core (capy-browser-core) ──────────
 # The ring-3 CapyBrowse Text app (userland/bin/capybrowse, Slice 6.4b) consumes
@@ -1814,6 +1864,7 @@ prepare-x64-toolchain: check-desktop-sources | $(BUILD)
 		printf '%s\n' 'window-root=$(WINDOW_SRC_ROOT)'; \
 		printf '%s\n' 'apps-root=$(APPS_SRC_ROOT)'; \
 		printf '%s\n' 'capyai-dir=$(CAPYAI_DIR)'; \
+		printf '%s\n' 'capyai-fg-bundle-base=$(CAPYAI_FG_BUNDLE_BASE)'; \
 		printf '%s\n' 'capybrowser-dir=$(CAPYBROWSER_DIR)'; \
 		printf '%s\n' 'capycodecs-dir=$(CAPYCODECS_DIR)'; \
 	} > "$(X64_BUILD_VARIANT_FILE).tmp"
@@ -2852,6 +2903,65 @@ TEST_CAPYAI_SYSTEM_ACTIONS_BIN := $(BUILD)/tests/test_capyai_system_actions
 TEST_CAPYAI_NATIVE_FILES_BIN := $(BUILD)/tests/test_capyai_native_files
 TEST_CAPYAI_SESSION_ISOLATION_BIN := $(BUILD)/tests/test_capyai_session_isolation
 TEST_WORKER_POOL_BIN := $(BUILD)/tests/test_worker_pool
+TEST_CAPYAI_MODEL_STORE_BIN := $(BUILD)/tests/test_capyai_model_store
+TEST_CAPYAI_MODEL_WORKER_BIN := $(BUILD)/tests/test_capyai_model_worker
+TEST_CAPYAI_MODEL_USER_IO_BIN := $(BUILD)/tests/test_capyai_model_user_io
+TEST_CAPYAI_MODEL_ROUTE_BIN := $(BUILD)/tests/test_capyai_model_route
+FUNCTIONGEMMA_BUNDLE ?= $(CAPYAI_DIR)/artifacts/functiongemma/capyai-functiongemma-v1
+
+.PHONY: test-capyai-model-store test-capyai-model-worker test-capyai-model-route test-capyai-model-user-io
+test: test-http-url test-capyai-model-user-io
+ifneq ($(strip $(CAPYAI_FG_CATALOG)),)
+test: test-capyai-model-route
+endif
+
+test-capyai-model-store: $(TEST_CAPYAI_MODEL_STORE_BIN)
+	$< "$(FUNCTIONGEMMA_BUNDLE)"
+
+test-capyai-model-worker: $(TEST_CAPYAI_MODEL_WORKER_BIN) test-capyai-model-user-io
+	python3 $(CAPYAI_DIR)/tools/functiongemma_bundle.py verify --bundle "$(FUNCTIONGEMMA_BUNDLE)"
+	timeout 120 python3 tools/scripts/test_capyai_model_worker.py $< "$(FUNCTIONGEMMA_BUNDLE)"
+
+test-capyai-model-route: $(TEST_CAPYAI_MODEL_ROUTE_BIN)
+	$<
+
+test-capyai-model-user-io: $(TEST_CAPYAI_MODEL_USER_IO_BIN)
+	$<
+
+$(TEST_CAPYAI_MODEL_ROUTE_BIN): tests/services/test_capyai_model_route.c \
+		src/services/capyai/capyai_model_route.c src/services/capyai/capyai_plan.c \
+		src/security/blake2b.c $(CAPYAI_DIR)/src/core/capy_functiongemma_lexical.c \
+		$(CAPYAI_DIR)/src/core/capy_functiongemma_lexical.h \
+		$(CAPYAI_DIR)/src/core/capy_functiongemma_lexical_tables.inc \
+		$(CAPYAI_DIR)/src/core/capy_ai_predict.c $(CAPYAI_DIR)/src/core/capy_ai_tokenize.c \
+		$(CAPYAI_DIR)/src/core/capy_ai_slots.c | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -I$(CAPYAI_DIR)/src/core -o $@ $(filter %.c,$^)
+
+$(TEST_CAPYAI_MODEL_WORKER_BIN): userland/bin/capyai_model/main.c tests/services/capyai_model_host_io.c \
+		$(CAPYAI_DIR)/src/core/capy_functiongemma.c $(CAPYAI_DIR)/src/core/capy_functiongemma_tokenize.c \
+		$(CAPYAI_DIR)/src/core/capy_functiongemma.h $(CAPYAI_DIR)/src/core/capy_functiongemma_math.h \
+		include/services/capyai_model_worker.h include/services/capyai_model_store.h | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -std=c11 -O2 -I$(CAPYAI_DIR)/src/core \
+		-msse2 -mfpmath=sse -mno-80387 -mno-mmx -DCAPY_FG_FREESTANDING_X64 -o $@ $(filter %.c,$^)
+
+$(TEST_CAPYAI_MODEL_USER_IO_BIN): tests/kernel/test_vmm_user_io.c src/memory/vmm.c include/memory/vmm.h | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -std=c11 -O2 -ffunction-sections -fdata-sections \
+		-Wl,--gc-sections -o $@ $(filter %.c,$^)
+
+$(TEST_CAPYAI_MODEL_STORE_BIN): tests/services/test_capyai_model_store.c \
+		src/services/capyai/capyai_model_store.c src/fs/vfs/vfs.c \
+		$(wildcard src/fs/capyfs/runtime/*.c) src/fs/capyfs/capyfs_journal_integration.c \
+		src/fs/journal/journal.c src/fs/cache/buffer_cache.c src/fs/storage/block_device.c \
+		src/fs/fsck/fsck.c src/fs/fsck/fsck_geometry.c \
+		src/drivers/storage/block_error.c \
+		src/security/sha256.c src/security/crypt.c $(CAPYAI_FG_CATALOG) \
+		include/services/capyai_model_store.h include/fs/capyfs.h | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -I$(CAPYAI_DIR)/src/core -ffunction-sections -fdata-sections \
+		-Wl,--gc-sections -o $@ $(filter %.c,$^)
 
 .PHONY: test-capyai
 ifneq ($(wildcard $(CAPYAI_DIR)/src/core/capy_ai_core.h),)
@@ -3004,6 +3114,7 @@ TEST_HTTP_URL_BIN := $(BUILD)/tests/http_url_tests
 TEST_HTTP_URL_SRCS := \
 	tests/net/test_http_url.c \
 	tests/stubs/stub_kmem.c \
+	src/net/services/http/redirect_download.c \
 	src/net/services/http/url_request_builder.c \
 	src/net/services/http/prelude_headers_encoding.c
 
@@ -3305,7 +3416,7 @@ migration-bridge:
 	python3 tools/scripts/migration_bridge_policy.py --require-bridge
 	@if [ -n "$(CAPYOS_UPDATE_LAB_TRUST_KEY_HEX)" ] || [ -n "$(CAPYOS_UPDATE_LAB_MANIFEST_URL)" ]; then echo "[err] production migration bridge forbids lab trust overrides"; exit 2; fi
 	$(MAKE) all64 BUILD="$(MIGRATION_BRIDGE_BUILD)" TOOLCHAIN64=$(TOOLCHAIN64) \
-		EXTRA_CFLAGS64='-DCAPYOS_MIGRATION_BRIDGE'
+		EXTRA_CFLAGS64='-DCAPYOS_MIGRATION_BRIDGE' CAPYAI_FG_BUNDLE_BASE=
 	$(OBJCOPY64) --strip-all "$(MIGRATION_BRIDGE_BUILD)/capyos64.bin" \
 		"$(MIGRATION_BRIDGE_BUILD)/capyos-bridge64.bin"
 	python3 tools/scripts/verify_update_payload_budget.py \

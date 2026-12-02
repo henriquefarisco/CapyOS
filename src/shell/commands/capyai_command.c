@@ -24,6 +24,16 @@
 #include "services/capyai.h"
 #include "services/capyai_system_actions.h"
 #include "drivers/console/tty.h"
+#if defined(CAPYOS_HAVE_FUNCTIONGEMMA) && defined(CAPYOS_FUNCTIONGEMMA_SMOKE)
+#include "services/capyai_model_store.h"
+#include "services/capyai_model_worker.h"
+#include "auth/session.h"
+#include "drivers/timer/pit.h"
+#include "memory/kmem.h"
+#include "net/http.h"
+#include "security/blake2b.h"
+#include <string.h>
+#endif
 #ifndef CAPYOS_PROFILE_CORE_ONLY
 #include "apps/capyai_chat.h"
 #include "gui/desktop_runtime.h"
@@ -200,9 +210,90 @@ static void capyai_collect(int argc, char **argv, struct capyai_perms *perms,
     }
 }
 
+#if defined(CAPYOS_HAVE_FUNCTIONGEMMA) && defined(CAPYOS_FUNCTIONGEMMA_SMOKE)
+static int fetch_model_fixture(void *opaque, const char *asset, void *out,
+                               size_t capacity, size_t *bytes) {
+    unsigned *requests = opaque;
+    static const char origin[] = "http://10.0.2.2:18082/";
+    char url[160];
+    const size_t len = strlen(asset);
+    if (sizeof(origin) + len > sizeof(url))
+        return -1;
+    memcpy(url, origin, sizeof(origin) - 1);
+    memcpy(url + sizeof(origin) - 1, asset, len + 1);
+    if (++*requests <= 2 || *requests % 16 == 0) {
+        shell_print("[capyai-model-smoke] fetching ");
+        shell_print(asset);
+        shell_print("\n");
+    }
+    const uint64_t start = pit_ticks();
+    const int rc = http_download(url, out, capacity, bytes);
+    if (*requests <= 2 || *requests % 16 == 0) {
+        shell_print("[capyai-model-smoke] transfer ticks=");
+        shell_print_number((uint32_t)(pit_ticks() - start));
+        shell_print(" bytes=");
+        shell_print_number((uint32_t)*bytes);
+        shell_newline();
+    }
+    return rc;
+}
+
+static int capyai_model_smoke(int stage) {
+    if (stage) {
+        shell_print("[capyai-model-smoke] preparing store\n");
+        const size_t bytes = capyai_fg_store_buffer_bytes();
+        void *buffer = kalloc(bytes);
+        if (!buffer) {
+            shell_print("[capyai-model-smoke] no staging memory\n");
+            return 1;
+        }
+        struct session_context *previous = session_active();
+        session_set_active(NULL);
+        unsigned requests = 0;
+        const int rc = capyai_fg_store_stage(fetch_model_fixture, &requests, buffer, bytes);
+        session_set_active(previous);
+        kfree(buffer);
+        if (rc != CAPYAI_FG_STAGE_OK) {
+            if (rc == CAPYAI_FG_STAGE_FETCH) shell_print("[capyai-model-smoke] fetch failed\n");
+            else if (rc == CAPYAI_FG_STAGE_INTEGRITY) shell_print("[capyai-model-smoke] asset integrity failed\n");
+            else if (rc == CAPYAI_FG_STAGE_CAPACITY) shell_print("[capyai-model-smoke] insufficient volume\n");
+            else shell_print("[capyai-model-smoke] staging failed\n");
+            return 1;
+        }
+        shell_print("[capyai-model-smoke] store sealed\n");
+    }
+    const char greeting[] = "Oi";
+    int16_t bins[CAPYAI_FG_LEXICAL_BINS] = {0};
+    uint8_t hash[4], rank[CAPYAI_FG_RANK_SIZE];
+    if (blake2b(hash, sizeof(hash), NULL, 0, (const uint8_t *)"oi", 2) != 0)
+        return 1;
+    const uint32_t gram = hash[0] | (uint32_t)hash[1] << 8 |
+                         (uint32_t)hash[2] << 16 | (uint32_t)hash[3] << 24;
+    bins[gram % CAPYAI_FG_LEXICAL_BINS] = gram > UINT32_C(2147483648) ? 1 : -1;
+    const uint32_t flags = (1u << 5) | (1u << 8) | (1u << 12);
+    if (capyai_fg_infer(greeting, sizeof(greeting) - 1, bins, flags, rank) != 0) {
+        shell_print("[capyai-model-smoke] worker failed\n");
+        return 1;
+    }
+    if (rank[0] != 10) {
+        shell_print("[capyai-model-smoke] wrong rank\n");
+        return 1;
+    }
+    shell_print("[capyai-model-smoke] ring3 no_action OK\n");
+    return 0;
+}
+#endif
+
 static int cmd_capyai(struct shell_context *ctx, int argc, char **argv) {
     struct capyai_perms perms = {0, 0, 0};
     char intent[256];
+
+#if defined(CAPYOS_HAVE_FUNCTIONGEMMA) && defined(CAPYOS_FUNCTIONGEMMA_SMOKE)
+    if (argc == 2 && shell_string_equal(argv[1], "--model-stage-smoke"))
+        return capyai_model_smoke(1);
+    if (argc == 2 && shell_string_equal(argv[1], "--model-read-smoke"))
+        return capyai_model_smoke(0);
+#endif
 
     if (shell_help_requested(argc, argv)) {
         shell_print("Uso: capyai <pedido>            (uma pergunta)\n");

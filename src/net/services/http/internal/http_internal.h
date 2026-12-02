@@ -51,19 +51,8 @@ struct http_pool_entry {
 extern int g_http_last_error;
 extern int g_http_last_status_code;
 
-/* Download progress observer (see net/http.h). Single global slot: the
- * network stack handles one request at a time. Installed/cleared by
- * http_download_progress() around the transfer; consumed by the receive
- * loop in request_response.c. */
-extern http_progress_fn g_http_progress_fn;
-extern void *g_http_progress_ctx;
-void http_set_progress_observer(http_progress_fn fn, void *ctx);
-
-static inline void http_emit_progress(size_t received, size_t total) {
-  if (g_http_progress_fn) {
-    g_http_progress_fn(received, total, g_http_progress_ctx);
-  }
-}
+int http_request_observed(const struct http_request *req, struct http_response *resp,
+                          http_progress_fn progress, void *ctx);
 
 static inline void http_memset(void *d, int v, size_t n) {
   uint8_t *p = (uint8_t *)d;

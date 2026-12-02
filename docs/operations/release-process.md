@@ -49,6 +49,15 @@ assinatura: o workflow valida corpo canônico, hashes e payloads somente com o
 opt-in explícito de pré-publicação. Ele não publica o draft nem o marca como
 Latest.
 
+Quando o pin do CapyAI inclui o catálogo do FunctionGemma, prepare a entrega dos
+pesos com `tools/functiongemma_bundle.py transport` no repositório CapyAI. O
+pacote de 584 MB tem sua própria origem HTTPS, separada dos assets do instalador
+e do OTA. Informe a URL-base, com barra final, em
+`.github/release-policy/functiongemma-origin.txt`. A build confere o SHA-256 do
+manifesto publicado com o catálogo pinado. Na redistribuição, inclua uma cópia
+do acordo do Gemma, suas restrições de uso e o arquivo de aviso do pacote.
+[Termos do Gemma](https://gemma.ai/resources/terms/)
+
 ## 3. Handoff e assinatura offline
 
 Baixe os sete assets-base do draft para um diretório isolado. Primeiro substitua

@@ -101,10 +101,7 @@ int capyai_plan(const char *model_text, size_t model_len,
                 const struct capyai_perms *perms,
                 const struct capyai_session *session,
                 struct capyai_plan *plan) {
-    struct capyai_perms zero_perms = {0, 0, 0};
-    const struct capyai_perms *p = perms ? perms : &zero_perms;
     int rc;
-    int is_delete;
 
     if (!plan) return -1;
     /* zero the plan */
@@ -125,6 +122,15 @@ int capyai_plan(const char *model_text, size_t model_len,
     /* capy-ai-core v1: extract argument slots (target name/path + content) from
      * the raw intent so the executor can run the function with real arguments. */
     capy_ai_fill_slots(intent, &plan->out);
+    capyai_plan_prediction(intent, perms, session, plan);
+    return 0;
+}
+
+void capyai_plan_prediction(const char *intent, const struct capyai_perms *perms,
+                            const struct capyai_session *session,
+                            struct capyai_plan *plan) {
+    const struct capyai_perms zero_perms = {0, 0, 0};
+    const struct capyai_perms *p = perms ? perms : &zero_perms;
 
     /* The portable slot ABI is bounded to CAPY_AI_STR_MAX.  Never execute a
      * mutating request whose original text exceeded that boundary, because a
@@ -174,24 +180,23 @@ int capyai_plan(const char *model_text, size_t model_len,
                  plan->out.clarifying_question[0]
                      ? plan->out.clarifying_question
                      : "Preciso de mais detalhes para executar com seguranca.");
-        return 0;
+        return;
     }
 
     if (capyai_command_is_blocked(plan->out.command)) {
         plan->decision = CAPYAI_DECISION_BLOCKED_DENYLIST;
         cap_copy(plan->reason, sizeof(plan->reason),
                  "Comando bloqueado por seguranca (fragmento destrutivo).");
-        return 0;
+        return;
     }
 
     /* Delete actions need the dedicated delete permission on top of the risk
      * gate (they map to the "deletar" button). */
-    is_delete = cap_action_is_delete(plan->out.action);
-    if (is_delete && !p->allow_delete) {
+    if (cap_action_is_delete(plan->out.action) && !p->allow_delete) {
         plan->decision = CAPYAI_DECISION_BLOCKED_RISK;
         cap_copy(plan->reason, sizeof(plan->reason),
                  "Requer permissao de deletar (--allow-delete / botao Deletar).");
-        return 0;
+        return;
     }
 
     switch (plan->out.risk) {
@@ -226,6 +231,4 @@ int capyai_plan(const char *model_text, size_t model_len,
         cap_copy(plan->reason, sizeof(plan->reason), "Risco desconhecido.");
         break;
     }
-
-    return 0;
 }

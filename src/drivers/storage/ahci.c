@@ -430,28 +430,40 @@ static void ahci_operation_end(struct ahci_port_ctx *ctx) {
     __sync_lock_release(&ctx->operation_busy);
 }
 
-static enum block_io_error_class ahci_read_block_ex(void *opaque,
-                                                    uint32_t block_no,
-                                                    void *buffer) {
+#define AHCI_READ_RUN_MAX 8u
+#define AHCI_SECTOR_BYTES 512u
+
+static enum block_io_error_class ahci_read_run_ex(void *opaque,
+                                                  uint32_t block_no,
+                                                  uint32_t blocks,
+                                                  void *buffer) {
   struct ahci_port_ctx *ctx = (struct ahci_port_ctx *)opaque;
   enum block_io_error_class cls;
-  if (!ctx || !buffer || ctx->flush_quarantined ||
-      (uint64_t)block_no >= ctx->lba_count || !ctx->io_bounce)
+  if (!ctx || !buffer || ctx->flush_quarantined || !blocks ||
+      blocks > AHCI_READ_RUN_MAX || (uint64_t)block_no + blocks > ctx->lba_count ||
+      !ctx->io_bounce)
     return BLOCK_IO_ERR_PERMANENT;
   if (ctx->recovery_required)
     return BLOCK_IO_ERR_TIMEOUT;
   if (!ahci_operation_begin(ctx))
     return ctx->recovery_required ? BLOCK_IO_ERR_TIMEOUT
                                   : BLOCK_IO_ERR_PERMANENT;
-  cls = ahci_exec_classified(ctx, ATA_CMD_READ_DMA_EXT, (uint64_t)block_no, 1,
-                             ctx->io_bounce, 512u, 0);
+  const uint32_t bytes = blocks * AHCI_SECTOR_BYTES;
+  cls = ahci_exec_classified(ctx, ATA_CMD_READ_DMA_EXT, (uint64_t)block_no,
+                             (uint16_t)blocks, ctx->io_bounce, bytes, 0);
   if (cls == BLOCK_IO_OK) {
-    for (uint32_t i = 0; i < 512u; ++i)
+    for (uint32_t i = 0; i < bytes; ++i)
       ((uint8_t *)buffer)[i] = ctx->io_bounce[i];
     ahci_smoke_signal_ok();
   }
   ahci_operation_end(ctx);
   return cls;
+}
+
+static enum block_io_error_class ahci_read_block_ex(void *opaque,
+                                                    uint32_t block_no,
+                                                    void *buffer) {
+  return ahci_read_run_ex(opaque, block_no, 1u, buffer);
 }
 
 static enum block_io_error_class ahci_write_block_ex(void *opaque,
@@ -588,6 +600,8 @@ static const struct block_device_ops g_ahci_block_ops = {
     .read_block_ex = ahci_read_block_ex,
     .write_block_ex = ahci_write_block_ex,
     .reset = ahci_reset,
+    .read_run_ex = ahci_read_run_ex,
+    .read_run_max = AHCI_READ_RUN_MAX,
 };
 
 static const struct block_device_ops g_ahci_block_flush_ops = {
@@ -597,6 +611,8 @@ static const struct block_device_ops g_ahci_block_flush_ops = {
     .write_block_ex = ahci_write_block_ex,
     .reset = ahci_reset,
     .flush_ex = ahci_flush_ex,
+    .read_run_ex = ahci_read_run_ex,
+    .read_run_max = AHCI_READ_RUN_MAX,
 };
 
 static int ahci_setup_port(struct ahci_port_ctx *ctx) {
@@ -629,7 +645,8 @@ static int ahci_setup_port(struct ahci_port_ctx *ctx) {
   ctx->cmd_table =
       (struct ahci_cmd_table *)kmalloc_aligned(sizeof(struct ahci_cmd_table), 128u);
   ctx->identify_data = (uint16_t *)kmalloc_aligned(512u, 512u);
-  ctx->io_bounce = (uint8_t *)kmalloc_aligned(512u, 512u);
+  const size_t bounce_bytes = AHCI_READ_RUN_MAX * AHCI_SECTOR_BYTES;
+  ctx->io_bounce = (uint8_t *)kmalloc_aligned(bounce_bytes, bounce_bytes);
   if (!ctx->cmd_list || !ctx->rfis || !ctx->cmd_table || !ctx->identify_data ||
       !ctx->io_bounce) {
     if (ctx->io_bounce) {

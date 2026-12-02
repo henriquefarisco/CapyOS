@@ -56,6 +56,8 @@ struct process {
   struct file_descriptor fds[PROCESS_FD_MAX];
   uint32_t uid;
   uint32_t gid;
+  /* Kernel-managed processes with only standard input, output and exit. */
+  uint8_t pipe_only;
   int exit_code;
   uint64_t brk;
   uint64_t heap_start;

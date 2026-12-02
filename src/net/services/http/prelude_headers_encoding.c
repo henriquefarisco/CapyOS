@@ -3,20 +3,12 @@
 int g_http_last_error = HTTP_OK;
 int g_http_last_status_code = 0;
 
-http_progress_fn g_http_progress_fn = NULL;
-void *g_http_progress_ctx = NULL;
-
 int http_last_error(void) {
   return g_http_last_error;
 }
 
 int http_last_status_code(void) {
   return g_http_last_status_code;
-}
-
-void http_set_progress_observer(http_progress_fn fn, void *ctx) {
-  g_http_progress_fn = fn;
-  g_http_progress_ctx = ctx;
 }
 
 const char *http_error_string(int error) {

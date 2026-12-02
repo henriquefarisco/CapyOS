@@ -33,6 +33,8 @@ typedef enum block_io_error_class (*block_write_ex_fn)(void *ctx,
 typedef int (*block_reset_fn)(void *ctx);
 typedef int (*block_flush_fn)(void *ctx);
 typedef enum block_io_error_class (*block_flush_ex_fn)(void *ctx);
+typedef enum block_io_error_class (*block_read_run_ex_fn)(void *ctx,
+                    uint32_t first, uint32_t count, void *buffer);
 
 struct block_device_ops {
     block_read_fn  read_block;
@@ -42,6 +44,8 @@ struct block_device_ops {
     block_reset_fn    reset;           /* optional */
     block_flush_fn    flush;
     block_flush_ex_fn flush_ex;
+    block_read_run_ex_fn read_run_ex; /* optional contiguous read */
+    uint32_t read_run_max;
 };
 
 struct block_device {
@@ -53,6 +57,8 @@ struct block_device {
 };
 
 int block_device_read(struct block_device *dev, uint32_t block_no, void *buffer);
+int block_device_read_run(struct block_device *dev, uint32_t first,
+                          uint32_t count, void *buffer);
 int block_device_write(struct block_device *dev, uint32_t block_no, const void *buffer);
 int block_device_supports_flush(const struct block_device *dev);
 int block_device_flush(struct block_device *dev);

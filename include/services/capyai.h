@@ -250,6 +250,7 @@ enum capyai_decision {
     CAPYAI_DECISION_BLOCKED_RISK,      /* needs a permission not granted */
     CAPYAI_DECISION_BLOCKED_DENYLIST,  /* dangerous command fragment */
     CAPYAI_DECISION_INVALID,           /* no label / malformed model */
+    CAPYAI_DECISION_REPLY,             /* conversational turn with no action */
 };
 
 struct capyai_plan {
@@ -270,6 +271,11 @@ int capyai_plan(const char *model_text, size_t model_len,
                 const struct capyai_perms *perms,
                 const struct capyai_session *session,
                 struct capyai_plan *plan);
+
+/* Apply the same policy to an already grounded output in plan->out. */
+void capyai_plan_prediction(const char *intent, const struct capyai_perms *perms,
+                            const struct capyai_session *session,
+                            struct capyai_plan *plan);
 
 /* Return 1 if `command` contains a hard-blocked destructive fragment. */
 int capyai_command_is_blocked(const char *command);

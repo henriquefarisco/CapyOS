@@ -738,6 +738,33 @@ uint64_t vmm_virt_to_phys(struct vmm_address_space *as, uint64_t virt) {
   return (pt[pt_idx] & VMM_PTE_PHYS_MASK) | (virt & 0xFFF);
 }
 
+int vmm_user_range_accessible(const struct vmm_address_space *as, uint64_t start,
+                               size_t bytes, int writable) {
+  if (!as || !as->pml4_virt || !bytes || start < VMM_USER_BASE ||
+      start >= VMM_USER_TOP || bytes > VMM_USER_TOP - start)
+    return 0;
+  const uint64_t required = VMM_PAGE_PRESENT | VMM_PAGE_USER | (writable ? VMM_PAGE_WRITE : 0);
+  const uint64_t end = start + bytes;
+  /* Page-table frames use physical addresses. A user image may cover the
+   * same numerical addresses in its own low virtual range. Walk through
+   * the kernel's identity mappings and restore the caller before copying. */
+  const uint64_t previous = vmm_enter_kernel_tables();
+  int accessible = 0;
+  for (uint64_t page = start & ~(uint64_t)(VMM_PAGE_SIZE - 1); page < end; page += VMM_PAGE_SIZE) {
+    const uint64_t *table = as->pml4_virt;
+    for (unsigned shift = 39; shift >= 12; shift -= 9) {
+      uint64_t entry = table[(page >> shift) & 0x1ff];
+      if ((entry & required) != required || (shift > 12 && (entry & VMM_PAGE_HUGE)))
+        goto out;
+      table = (const uint64_t *)(uintptr_t)(entry & VMM_PTE_PHYS_MASK);
+    }
+  }
+  accessible = 1;
+out:
+  vmm_leave_kernel_tables(previous);
+  return accessible;
+}
+
 /* Demand-paging and copy-on-write fault servicing (vmm_handle_page_fault,
  * vmm_handle_cow_fault, vmm_walk_to_leaf) lives in vmm_fault.c. */
 
