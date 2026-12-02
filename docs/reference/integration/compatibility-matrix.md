@@ -1,6 +1,11 @@
 # Cross-repo compatibility matrix
 
-**Release candidata 0.12.0+20261202 (2026-12-02):** CapyOS usa o encoder nativo
+**Release candidata 0.12.1+20261202 (2026-12-02):** corrige o impasse no acesso ao
+disco durante a entrega verificada dos pesos e limita cada transferencia
+protegida a um bloco CapyFS. Vale o mesmo catalogo CapyAI e a mesma ABI.
+[Notas 0.12.1+20261202](../../releases/capyos-0.12.1+20261202.md)
+
+**Release 0.12.0+20261202 (2026-12-02):** CapyOS usa o encoder nativo
 e o catálogo do CapyAI v0.3.0. A entrega autenticada dos pesos usa uma origem
 HTTPS dedicada após a instalação ou atualização A/B. O índice de módulos
 assinado conserva o artefato compatível `org.capyos.ai.assistant` 0.2.2.

@@ -5,6 +5,7 @@
 #include "drivers/video/vga.h"
 #include "drivers/storage/ata_status.h"
 #include "fs/block.h"
+#include "kernel/scheduler.h"
 #include <stdint.h>
 
 #define ATA_CMD_READ_SECTORS 0x20
@@ -343,6 +344,11 @@ static enum block_io_error_class ata_flush_command_ex(void *opaque) {
   return ata_flush_poll_class(inb(REG_STATUS(io)), 1);
 }
 
+static void ata_channel_end(uint32_t channel) {
+  __sync_lock_release(&g_ata_channel_busy[channel]);
+  scheduler_preempt_enable();
+}
+
 static int ata_channel_begin(const struct ata_ctx *ctx) {
   uint32_t channel;
   if (!ctx)
@@ -350,18 +356,14 @@ static int ata_channel_begin(const struct ata_ctx *ctx) {
   channel = ata_channel_index(ctx->io_base);
   if (g_ata_channel_quarantined[channel])
     return 0;
+  scheduler_preempt_disable();
   while (__sync_lock_test_and_set(&g_ata_channel_busy[channel], 1))
     __asm__ volatile("pause" ::: "memory");
   if (g_ata_channel_quarantined[channel]) {
-    __sync_lock_release(&g_ata_channel_busy[channel]);
+    ata_channel_end(channel);
     return 0;
   }
   return 1;
-}
-
-static void ata_channel_end(const struct ata_ctx *ctx) {
-  if (ctx)
-    __sync_lock_release(&g_ata_channel_busy[ata_channel_index(ctx->io_base)]);
 }
 
 static enum block_io_error_class ata_flush_ex(void *opaque) {
@@ -374,7 +376,7 @@ static enum block_io_error_class ata_flush_ex(void *opaque) {
                ? BLOCK_IO_ERR_PERMANENT
                : BLOCK_IO_ERR_TRANSIENT;
   cls = ata_flush_command_ex(ctx);
-  ata_channel_end(ctx);
+  ata_channel_end(ata_channel_index(ctx->io_base));
   return cls;
 }
 
@@ -384,7 +386,7 @@ static int ata_read_block(void *ctx, uint32_t block_no, void *buffer) {
   if (!ata_channel_begin(ata))
     return -1;
   rc = ata_pio_read_sector_ctx(ata, block_no, buffer);
-  ata_channel_end(ata);
+  ata_channel_end(ata_channel_index(ata->io_base));
   return rc;
 }
 static int ata_write_block(void *ctx, uint32_t block_no, const void *buffer) {
@@ -393,7 +395,7 @@ static int ata_write_block(void *ctx, uint32_t block_no, const void *buffer) {
   if (!ata_channel_begin(ata))
     return -1;
   rc = ata_pio_write_sector_ctx(ata, block_no, buffer);
-  ata_channel_end(ata);
+  ata_channel_end(ata_channel_index(ata->io_base));
   return rc;
 }
 

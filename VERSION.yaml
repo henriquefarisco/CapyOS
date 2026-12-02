@@ -1026,11 +1026,14 @@ channels:
         date: 2024-02-18
         summary: "Primeira build beta com suporte a multiplos usuarios"
   stable:
-    current: 0.12.0
-    extended: 0.12.0+20261202
+    current: 0.12.1
+    extended: 0.12.1+20261202
     stability: production
-    current_summary: "0.12.0+20261202 integra o FunctionGemma 270M completo a CapyIA com selecao de acoes em portugues, inferencia isolada e entrega verificada dos pesos apos a instalacao ou atualizacao A/B."
+    current_summary: "0.12.1+20261202 corrige o travamento no boot durante a entrega do FunctionGemma e reduz o tempo em que o download pode bloquear o acesso ao disco."
     history:
+      - version: 0.12.0+20261202
+        date: 2026-12-02
+        summary: "Integra o FunctionGemma 270M completo a CapyIA com selecao de acoes em portugues, inferencia isolada e entrega verificada dos pesos."
       - version: 0.11.5+20261130
         date: 2026-11-30
         summary: "Entrega compatibilidade Hyper-V Geracao 2 e mapeamento BAR64 NVMe Intel."

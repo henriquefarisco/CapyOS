@@ -7,12 +7,12 @@ CapyOS e um sistema operacional experimental, open source, focado na trilha
 grafico, login, shell, filesystem CAPYFS, rede, criptografia e um pipeline de
 release validado por testes automatizados.
 
-Versao de referencia: `0.12.0` (build `0.12.0+20261202`; canal `stable`; ver `VERSION.yaml`)
+Versao de referencia: `0.12.1` (build `0.12.1+20261202`; canal `stable`; ver `VERSION.yaml`)
 
 A versao integra o FunctionGemma 270M completo a CapyIA. A instalacao ou
 atualizacao baixa 584 MB de pesos em segundo plano. A CapyIA processa pedidos
 suportados em portugues e funciona offline depois da verificacao dos pesos.
-[Notas da release](docs/releases/capyos-0.12.0+20261202.md)
+[Notas da release](docs/releases/capyos-0.12.1+20261202.md)
 
 Clientes 0.10.0 continuam exigindo a recuperacao offline assinada pela ponte
 0.11.2 antes de receber kernels maiores.
