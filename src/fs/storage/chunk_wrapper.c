@@ -1,5 +1,8 @@
 #include "fs/block.h"
 #include "kernel/log/klog.h"
+#ifndef UNIT_TEST
+#include "kernel/scheduler.h"
+#endif
 #include "memory/kmem.h"
 
 struct chunk_ctx {
@@ -16,12 +19,19 @@ struct chunk_ctx {
  * with the underlying lower-device address. */
 
 static void chunk_operation_begin(struct chunk_ctx *ctx) {
+#ifndef UNIT_TEST
+    /* Foreground raw I/O and encrypted worker I/O can share this wrapper. */
+    scheduler_preempt_disable();
+#endif
     while (__sync_lock_test_and_set(&ctx->operation_busy, 1))
         __asm__ volatile("pause" ::: "memory");
 }
 
 static void chunk_operation_end(struct chunk_ctx *ctx) {
     __sync_lock_release(&ctx->operation_busy);
+#ifndef UNIT_TEST
+    scheduler_preempt_enable();
+#endif
 }
 
 static int chunk_read(void *ctx, uint32_t block_no, void *buffer){

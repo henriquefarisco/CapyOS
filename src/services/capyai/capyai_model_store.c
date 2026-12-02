@@ -76,7 +76,10 @@ static int transfer_part(struct file *file, void *buffer, size_t length, int wri
 {
     uint8_t *cursor = buffer;
     while (length) {
-        const size_t chunk = length > 64u * 1024u ? 64u * 1024u : length;
+        /* Each new bulk block can write data and allocation metadata before
+         * yielding. Limit the guarded work to the rest of one CapyFS block. */
+        const size_t block_room = CAPYFS_BLOCK_SIZE - file->position % CAPYFS_BLOCK_SIZE;
+        const size_t chunk = length > block_room ? block_room : length;
 #ifndef UNIT_TEST
         scheduler_preempt_disable();
 #endif

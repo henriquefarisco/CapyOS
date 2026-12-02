@@ -12,6 +12,7 @@
 #include "drivers/storage/block_error.h"
 #include "drivers/storage/storage_smoke.h"
 #include "kernel/log/klog.h"
+#include "kernel/scheduler.h"
 
 extern void *kmalloc_aligned(uint64_t size, uint64_t alignment);
 extern void kfree_aligned(void *ptr);
@@ -413,21 +414,23 @@ static void ahci_smoke_signal_ok(void) {
   }
 }
 
+static void ahci_operation_end(struct ahci_port_ctx *ctx) {
+  __sync_lock_release(&ctx->operation_busy);
+  scheduler_preempt_enable();
+}
+
 static int ahci_operation_begin(struct ahci_port_ctx *ctx) {
   if (!ctx || ctx->flush_quarantined || ctx->recovery_required)
     return 0;
+  /* A background filesystem worker can enter with preemption disabled. */
+  scheduler_preempt_disable();
   while (__sync_lock_test_and_set(&ctx->operation_busy, 1))
     cpu_relax();
   if (ctx->flush_quarantined || ctx->recovery_required) {
-    __sync_lock_release(&ctx->operation_busy);
+    ahci_operation_end(ctx);
     return 0;
   }
   return 1;
-}
-
-static void ahci_operation_end(struct ahci_port_ctx *ctx) {
-  if (ctx)
-    __sync_lock_release(&ctx->operation_busy);
 }
 
 #define AHCI_READ_RUN_MAX 8u
@@ -586,11 +589,15 @@ static int ahci_port_comreset(struct ahci_port_ctx *ctx) {
 static int ahci_reset(void *opaque) {
   struct ahci_port_ctx *ctx = (struct ahci_port_ctx *)opaque;
   int rc;
-  if (!ctx || ctx->flush_quarantined ||
-      __sync_lock_test_and_set(&ctx->operation_busy, 1))
+  if (!ctx || ctx->flush_quarantined)
     return -1;
+  scheduler_preempt_disable();
+  if (__sync_lock_test_and_set(&ctx->operation_busy, 1)) {
+    scheduler_preempt_enable();
+    return -1;
+  }
   rc = ahci_port_comreset(ctx);
-  __sync_lock_release(&ctx->operation_busy);
+  ahci_operation_end(ctx);
   return rc;
 }
 

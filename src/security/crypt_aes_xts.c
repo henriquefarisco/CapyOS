@@ -30,6 +30,9 @@
 #include <stdint.h>
 
 #include "kernel/log/klog.h"
+#ifndef UNIT_TEST
+#include "kernel/scheduler.h"
+#endif
 #include "memory/kmem.h"
 #include "security/internal/crypt_internal.h"
 
@@ -375,14 +378,22 @@ static void xts_crypt(const struct crypt_device *crypt, uint32_t block_no,
 static int crypt_operation_begin(struct crypt_device *crypt) {
   if (!crypt)
     return 0;
+#ifndef UNIT_TEST
+  /* The desktop and background workers share this scratch buffer. A timer
+   * switch while holding the lock can strand its owner behind a worker that
+   * already disabled preemption in CapyFS. Synchronous I/O leaves IRQs on. */
+  scheduler_preempt_disable();
+#endif
   while (__sync_lock_test_and_set(&crypt->operation_busy, 1))
     __asm__ volatile("pause" ::: "memory");
   return 1;
 }
 
 static void crypt_operation_end(struct crypt_device *crypt) {
-  if (crypt)
-    __sync_lock_release(&crypt->operation_busy);
+  __sync_lock_release(&crypt->operation_busy);
+#ifndef UNIT_TEST
+  scheduler_preempt_enable();
+#endif
 }
 
 static int crypt_read_block(void *ctx, uint32_t block_no, void *buffer) {
@@ -522,4 +533,7 @@ void crypt_free(struct block_device *dev) {
   crypt_secure_clear((uint8_t *)crypt, sizeof(struct crypt_device));
 
   kfree(crypt);
+#ifndef UNIT_TEST
+  scheduler_preempt_enable();
+#endif
 }
