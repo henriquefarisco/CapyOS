@@ -14,7 +14,7 @@
  *   - sbox / rsbox / Rcon AES constants.
  *   - aes_ctx, crypt_device structs.
  *   - aes_key_expand, aes_encrypt_block, aes_decrypt_block plus their
- *     round-state primitives (xtime, multiply, add_round_key,
+ *     round-state primitives (xtime, add_round_key,
  *     sub_bytes, shift_rows, mix_columns, inv_*).
  *   - XTS sector helpers (set_block_number, gf_mulx, xts_crypt).
  *   - block_device adapter callbacks (crypt_read_block,
@@ -144,18 +144,6 @@ static uint8_t xtime(uint8_t x) {
   return (uint8_t)((x << 1) ^ ((x >> 7) * 0x1b));
 }
 
-static uint8_t multiply(uint8_t x, uint8_t y) {
-  uint8_t result = 0;
-  while (y) {
-    if (y & 1) {
-      result ^= x;
-    }
-    x = xtime(x);
-    y >>= 1;
-  }
-  return result;
-}
-
 static void aes_key_expand(struct aes_ctx *ctx, const uint8_t *key) {
   uint8_t tempa[4];
   uint8_t *round_key = ctx->round_key;
@@ -227,19 +215,19 @@ static void shift_rows(uint8_t *state) {
   state[7] = temp;
 }
 
-static void mix_columns(uint8_t *state) {
-  for (uint8_t i = 0; i < 4; ++i) {
-    uint8_t *column = &state[i * 4];
-    uint8_t a0 = column[0];
-    uint8_t a1 = column[1];
-    uint8_t a2 = column[2];
-    uint8_t a3 = column[3];
+static void mix_column(uint8_t *column) {
+  const uint8_t a0 = column[0], a1 = column[1];
+  const uint8_t a2 = column[2], a3 = column[3];
+  const uint8_t parity = a0 ^ a1 ^ a2 ^ a3;
+  column[0] = a0 ^ parity ^ xtime(a0 ^ a1);
+  column[1] = a1 ^ parity ^ xtime(a1 ^ a2);
+  column[2] = a2 ^ parity ^ xtime(a2 ^ a3);
+  column[3] = a3 ^ parity ^ xtime(a3 ^ a0);
+}
 
-    column[0] = multiply(a0, 2) ^ multiply(a1, 3) ^ a2 ^ a3;
-    column[1] = a0 ^ multiply(a1, 2) ^ multiply(a2, 3) ^ a3;
-    column[2] = a0 ^ a1 ^ multiply(a2, 2) ^ multiply(a3, 3);
-    column[3] = multiply(a0, 3) ^ a1 ^ a2 ^ multiply(a3, 2);
-  }
+static void mix_columns(uint8_t *state) {
+  for (uint8_t i = 0; i < 4; ++i)
+    mix_column(&state[i * 4]);
 }
 
 static void inv_shift_rows(uint8_t *state) {
@@ -273,19 +261,14 @@ static void inv_sub_bytes(uint8_t *state) {
 static void inv_mix_columns(uint8_t *state) {
   for (uint8_t i = 0; i < 4; ++i) {
     uint8_t *column = &state[i * 4];
-    uint8_t a0 = column[0];
-    uint8_t a1 = column[1];
-    uint8_t a2 = column[2];
-    uint8_t a3 = column[3];
-
-    column[0] = multiply(a0, 0x0e) ^ multiply(a1, 0x0b) ^ multiply(a2, 0x0d) ^
-                multiply(a3, 0x09);
-    column[1] = multiply(a0, 0x09) ^ multiply(a1, 0x0e) ^ multiply(a2, 0x0b) ^
-                multiply(a3, 0x0d);
-    column[2] = multiply(a0, 0x0d) ^ multiply(a1, 0x09) ^ multiply(a2, 0x0e) ^
-                multiply(a3, 0x0b);
-    column[3] = multiply(a0, 0x0b) ^ multiply(a1, 0x0d) ^ multiply(a2, 0x09) ^
-                multiply(a3, 0x0e);
+    /* InvMixColumns = MixColumns^3. Apply the sparse square first. */
+    const uint8_t even = xtime(xtime(column[0] ^ column[2]));
+    const uint8_t odd = xtime(xtime(column[1] ^ column[3]));
+    column[0] ^= even;
+    column[2] ^= even;
+    column[1] ^= odd;
+    column[3] ^= odd;
+    mix_column(column);
   }
 }
 

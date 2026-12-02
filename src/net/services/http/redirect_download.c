@@ -54,7 +54,9 @@ int http_status_is_redirect(int status) {
          status == 307 || status == 308;
 }
 
-int http_get(const char *url, struct http_response *resp) {
+static int http_get_following(const char *url, struct http_response *resp,
+                              int require_tls, http_progress_fn progress,
+                              void *ctx) {
   if (!url || !resp) return http_fail(HTTP_ERR_INVALID_ARGUMENT);
 
   /* All three of these would push the kernel stack frame past the
@@ -84,13 +86,15 @@ int http_get(const char *url, struct http_response *resp) {
     req->method = HTTP_GET;
     req->timeout_ms = 60000;
 
-    if (http_parse_url(next_url, req->host, HTTP_MAX_HOST, req->path, HTTP_MAX_PATH,
-                       &req->port, &req->use_tls) != 0) {
-      result = -g_http_last_error;
+    result = http_parse_url(next_url, req->host, HTTP_MAX_HOST, req->path, HTTP_MAX_PATH,
+                            &req->port, &req->use_tls);
+    if (result != 0) goto out;
+    if (require_tls && !req->use_tls) {
+      result = http_fail(hop ? HTTP_ERR_BAD_REDIRECT : HTTP_ERR_INVALID_URL);
       goto out;
     }
 
-    int rc = http_request(req, resp);
+    int rc = http_request_observed(req, resp, progress, ctx);
     if (rc != 0) { result = rc; goto out; }
 
     if (!http_status_is_redirect(resp->status_code)) {
@@ -133,40 +137,53 @@ out:
   return result;
 }
 
+int http_get(const char *url, struct http_response *resp) {
+  return http_get_following(url, resp, 0, NULL, NULL);
+}
+
+static int http_download_following(const char *url, uint8_t *buffer, size_t buffer_size,
+                                   size_t *out_len, int require_tls,
+                                   http_progress_fn progress, void *ctx) {
+  if (!require_tls) g_http_last_status_code = 0;
+  if (out_len) *out_len = 0;
+  /* Worker tasks have a 16 KiB stack. The 7 KiB response otherwise
+   * overlaps nested HTTP/TCP/TLS frames on the download path. */
+  struct http_response *resp = kmalloc(sizeof(*resp));
+  if (!resp) return http_fail(HTTP_ERR_NO_MEMORY);
+
+  int rc = http_get_following(url, resp, require_tls, progress, ctx);
+  if (rc == 0) {
+    if (!require_tls) g_http_last_status_code = resp->status_code;
+    if (resp->status_code != 200) {
+      rc = http_fail(HTTP_ERR_STATUS);
+    } else if (resp->body_len > buffer_size) {
+      rc = http_fail(HTTP_ERR_DESTINATION_TOO_SMALL);
+    } else {
+      if (resp->body && resp->body_len > 0) http_memcpy(buffer, resp->body, resp->body_len);
+      if (out_len) *out_len = resp->body_len;
+    }
+    http_response_free(resp);
+  } else {
+    rc = -1;
+  }
+  kfree(resp);
+  return rc;
+}
+
 int http_download(const char *url, uint8_t *buffer, size_t buffer_size,
                   size_t *out_len) {
-  struct http_response resp;
-  g_http_last_status_code = 0;
-  if (out_len) *out_len = 0;
-  if (http_get(url, &resp) != 0) return -1;
-  g_http_last_status_code = resp.status_code;
-  if (resp.status_code != 200) {
-    http_response_free(&resp);
-    return http_fail(HTTP_ERR_STATUS);
-  }
+  return http_download_following(url, buffer, buffer_size, out_len, 0, NULL, NULL);
+}
 
-  size_t copy = resp.body_len;
-  if (copy > buffer_size) {
-    http_response_free(&resp);
-    return http_fail(HTTP_ERR_DESTINATION_TOO_SMALL);
-  }
-  if (resp.body && copy > 0) http_memcpy(buffer, resp.body, copy);
-  if (out_len) *out_len = copy;
-  http_response_free(&resp);
-  return 0;
+int http_download_https(const char *url, uint8_t *buffer, size_t buffer_size,
+                        size_t *out_len) {
+  return http_download_following(url, buffer, buffer_size, out_len, 1, NULL, NULL);
 }
 
 int http_download_progress(const char *url, uint8_t *buffer,
                            size_t buffer_size, size_t *out_len,
                            http_progress_fn cb, void *ctx) {
-  int rc;
-  /* Install the observer for just this transfer and always clear it
-   * afterwards so a callback can never leak into an unrelated, later
-   * http_download/http_get on the shared (single) network path. */
-  http_set_progress_observer(cb, ctx);
-  rc = http_download(url, buffer, buffer_size, out_len);
-  http_set_progress_observer(NULL, NULL);
-  return rc;
+  return http_download_following(url, buffer, buffer_size, out_len, 0, cb, ctx);
 }
 
 void http_response_free(struct http_response *resp) {

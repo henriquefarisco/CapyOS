@@ -8,6 +8,10 @@
 
 #define CAPYFS_DEBUG_CREATE 0
 
+static inline int capyfs_disk_is_bulk(const struct capy_inode_disk *inode) {
+  return inode->mode == VFS_MODE_FILE && inode->reserved == CAPYFS_INODE_BULK;
+}
+
 struct capyfs_inode {
   struct capyfs_mount *mount;
   uint32_t ino;
@@ -120,7 +124,6 @@ void capyfs_free_block(struct capyfs_mount *mnt, uint32_t block);
 int capyfs_get_data_block(struct capyfs_mount *mnt, struct capy_inode_disk *inode_disk,
                           uint32_t logical_block, int allocate,
                           uint32_t *out_block, int *inode_dirty);
-int capyfs_alloc_block(struct capyfs_mount *mnt, uint32_t *out_block);
 void capyfs_free_data_blocks(struct capyfs_mount *mnt,
                              struct capy_inode_disk *inode_disk);
 

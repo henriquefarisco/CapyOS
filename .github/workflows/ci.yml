@@ -69,7 +69,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             binutils-x86-64-linux-gnu \
             build-essential \
             ffmpeg \
@@ -199,7 +199,7 @@ jobs:
       - name: Install smoke dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             binutils-x86-64-linux-gnu \
             build-essential \
             ffmpeg \

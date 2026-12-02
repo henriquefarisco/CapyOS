@@ -17,6 +17,9 @@
 #include "net/stack.h"
 #include "services/service_manager.h"
 #include "services/update_agent.h"
+#ifdef CAPYOS_FUNCTIONGEMMA_DELIVERY
+#include "services/capyai_model_store.h"
+#endif
 
 /* ── network service ─────────────────────────────────────────────────── */
 
@@ -127,6 +130,10 @@ int kernel_service_poll_networkd(void *ctx) {
     kernel_networkd_maybe_dhcp(&net_status);
   }
   kernel_update_network_service_status();
+#ifdef CAPYOS_FUNCTIONGEMMA_DELIVERY
+  if (g_shell_persistent_storage && !g_shell_recovery_ram_fallback)
+    capyai_fg_delivery_poll();
+#endif
   return 0;
 }
 

@@ -1,5 +1,5 @@
 meta:
-  generated: 2026-11-30
+  generated: 2026-12-02
   maintainer: Henrique
   product: CapyOS
   execution_track: UEFI/GPT/x86_64
@@ -1026,11 +1026,14 @@ channels:
         date: 2024-02-18
         summary: "Primeira build beta com suporte a multiplos usuarios"
   stable:
-    current: 0.11.5
-    extended: 0.11.5+20261130
+    current: 0.12.0
+    extended: 0.12.0+20261202
     stability: production
-    current_summary: "0.11.5+20261130 entrega compatibilidade completa em Hyper-V Geracao 2 (boot UEFI pos-ExitBootServices, VMBus, StorVSC, NetVSC/RNDIS com WinNAT checksum offload, SynthHID, RTC UEFI e wizard/capy DHCP) e mapeamento BAR64 NVMe Intel, preservando ABIs, pins e ancoras."
+    current_summary: "0.12.0+20261202 integra o FunctionGemma 270M completo a CapyIA com selecao de acoes em portugues, inferencia isolada e entrega verificada dos pesos apos a instalacao ou atualizacao A/B."
     history:
+      - version: 0.11.5+20261130
+        date: 2026-11-30
+        summary: "Entrega compatibilidade Hyper-V Geracao 2 e mapeamento BAR64 NVMe Intel."
       - version: 0.11.4+20261117
         date: 2026-11-17
         summary: "0.11.4+20261117 publicada como Latest imutavel com 12 assets: descoberta ACPI validada, PM timer real, power-status e preservacao da ISA baseline x86-64 nos builds de release."

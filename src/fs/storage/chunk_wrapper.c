@@ -30,6 +30,14 @@ static int chunk_read(void *ctx, uint32_t block_no, void *buffer){
     uint32_t start = block_no * c->ratio;
     int rc = 0;
     chunk_operation_begin(c);
+    if (c->lower->ops && c->lower->ops->read_run_ex &&
+        c->ratio > 1 && c->ratio <= c->lower->ops->read_run_max) {
+        rc = block_device_read_run(c->lower, start, c->ratio, dst);
+        chunk_operation_end(c);
+        if (rc != 0)
+            klog_hex(KLOG_WARN, "[chunk] contiguous read fail blk=", (uint64_t)block_no);
+        return rc;
+    }
     for (uint32_t i = 0; i < c->ratio; ++i){
         if (block_device_read(c->lower, start + i, dst + i * c->lower->block_size) != 0) {
             klog_hex(KLOG_WARN, "[chunk] read fail blk=", (uint64_t)block_no);

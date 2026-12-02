@@ -11,7 +11,9 @@
 
 static enum block_io_error_class block_call_read(struct block_device *dev,
                                                  uint32_t block_no,
-                                                 void *buffer) {
+                                                 void *buffer, uint32_t count) {
+    if (count > 1)
+        return dev->ops->read_run_ex(dev->ctx, block_no, count, buffer);
     if (dev->ops->read_block_ex) {
         return dev->ops->read_block_ex(dev->ctx, block_no, buffer);
     }
@@ -60,6 +62,7 @@ static enum block_io_error_class block_retry_loop(struct block_device *dev,
                                                   enum block_io_error_class cls,
                                                   int is_write,
                                                   uint32_t block_no,
+                                                  uint32_t count,
                                                   void *buf_rw,
                                                   const void *buf_ro) {
     int budget_transient = BLOCK_RETRY_BUDGET_TRANSIENT;
@@ -87,7 +90,7 @@ static enum block_io_error_class block_retry_loop(struct block_device *dev,
             budget_transient--;
         }
         cls = is_write ? block_call_write(dev, block_no, buf_ro)
-                       : block_call_read(dev, block_no, buf_rw);
+                       : block_call_read(dev, block_no, buf_rw, count);
     }
     return cls;
 }
@@ -102,8 +105,8 @@ enum block_io_error_class block_device_read_ex(struct block_device *dev,
     if (block_no >= dev->block_count) {
         return BLOCK_IO_ERR_PERMANENT;
     }
-    cls = block_call_read(dev, block_no, buffer);
-    return block_retry_loop(dev, cls, /*is_write=*/0, block_no, buffer, NULL);
+    cls = block_call_read(dev, block_no, buffer, 1);
+    return block_retry_loop(dev, cls, /*is_write=*/0, block_no, 1, buffer, NULL);
 }
 
 enum block_io_error_class block_device_write_ex(struct block_device *dev,
@@ -117,7 +120,7 @@ enum block_io_error_class block_device_write_ex(struct block_device *dev,
         return BLOCK_IO_ERR_PERMANENT;
     }
     cls = block_call_write(dev, block_no, buffer);
-    return block_retry_loop(dev, cls, /*is_write=*/1, block_no, NULL, buffer);
+    return block_retry_loop(dev, cls, /*is_write=*/1, block_no, 1, NULL, buffer);
 }
 
 int block_device_supports_flush(const struct block_device *dev) {
@@ -156,6 +159,24 @@ int block_device_read(struct block_device *dev, uint32_t block_no, void *buffer)
         return dev->ops->read_block(dev->ctx, block_no, buffer);
     }
     return block_device_read_ex(dev, block_no, buffer) == BLOCK_IO_OK ? 0 : -1;
+}
+
+int block_device_read_run(struct block_device *dev, uint32_t first,
+                          uint32_t count, void *buffer) {
+    if (!dev || !dev->ops || !buffer || !dev->block_size || !count ||
+        first >= dev->block_count || count > dev->block_count - first ||
+        count > SIZE_MAX / dev->block_size)
+        return -1;
+    if (count > 1 && dev->ops->read_run_ex && count <= dev->ops->read_run_max) {
+        const enum block_io_error_class result = block_call_read(dev, first, buffer, count);
+        return block_retry_loop(dev, result, 0, first, count, buffer, NULL) == BLOCK_IO_OK ? 0 : -1;
+    }
+    uint8_t *output = buffer;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (block_device_read(dev, first + i, output + (size_t)i * dev->block_size) != 0)
+            return -1;
+    }
+    return 0;
 }
 
 int block_device_write(struct block_device *dev, uint32_t block_no, const void *buffer) {

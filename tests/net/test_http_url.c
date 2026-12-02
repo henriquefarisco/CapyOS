@@ -3,9 +3,8 @@
  *
  * Host-side coverage for the url_request_builder TU (src/net/services/
  * http/url_request_builder.c): http_parse_url, http_build_request and
- * http_parse_status_line. All three are pure string logic — no
- * transport, DNS or allocation — so this test links only that TU and
- * links the shared header parser/error prelude alongside the request builder.
+ * http_parse_status_line. The standalone target also links the actual
+ * redirect and download code against a transport fixture.
  *
  * The security cases lock the request-smuggling / CRLF-injection
  * defense: any byte <= 0x20 or == 0x7F anywhere in the URL must be
@@ -19,6 +18,9 @@
 #include <string.h>
 
 #include "net/http.h"
+#if defined(CAPY_HTTP_URL_STANDALONE)
+#include "memory/kmem.h"
+#endif
 
 /* http_build_request / http_parse_status_line are declared in the
  * module-internal http_internal.h (not the public net/http.h). Forward-
@@ -481,6 +483,67 @@ static void test_ipv4_literal_rejects_hostnames_and_malformed(void) {
     CHECK(http_parse_ipv4_literal("10.0.2.2", NULL) != 0, "NULL out rejected");
 }
 
+#if defined(CAPY_HTTP_URL_STANDALONE)
+static const char *redirect_fixture;
+static unsigned transport_requests;
+static unsigned progress_calls;
+
+const char *http_find_header(const struct http_response *resp, const char *name) {
+    (void)resp;
+    (void)name;
+    return NULL;
+}
+
+int http_request_observed(const struct http_request *req, struct http_response *resp,
+                          http_progress_fn progress, void *ctx) {
+    ++transport_requests;
+    if (redirect_fixture && strcmp(req->host, "origin.example.com") == 0) {
+        resp->status_code = 302;
+        snprintf(resp->location, sizeof(resp->location), "%s", redirect_fixture);
+        return 0;
+    }
+    resp->status_code = 200;
+    resp->body = kmalloc(1);
+    if (!resp->body) return -1;
+    resp->body[0] = 42;
+    resp->body_len = 1;
+    if (progress) progress(1, 1, ctx);
+    return 0;
+}
+
+static void record_progress(size_t received, size_t total, void *ctx) {
+    CHECK(received == 1 && total == 1 && ctx == &progress_calls,
+          "foreground progress must describe its own response");
+    ++progress_calls;
+}
+
+static void test_https_download_redirect_policy(void) {
+    uint8_t output = 0;
+    size_t bytes = 0;
+    const char *origin = "https://origin.example.com/part";
+    transport_requests = 0;
+    progress_calls = 0;
+    redirect_fixture = "http://cdn.example.com/part";
+    CHECK(http_download_progress(origin, &output, 1, &bytes,
+                                 record_progress, &progress_calls) == 0 &&
+          bytes == 1 && output == 42 && transport_requests == 2 && progress_calls == 1,
+          "ordinary downloads preserve redirect and progress behavior");
+
+    transport_requests = 0;
+    CHECK(http_download_https("http://origin.example.com/part", &output, 1, &bytes) != 0 &&
+          bytes == 0 && transport_requests == 0, "secure download rejects an HTTP origin");
+    CHECK(http_download_https(origin, &output, 1, &bytes) != 0 &&
+          bytes == 0 && transport_requests == 1, "secure download rejects downgrade before connecting");
+    CHECK(http_last_status_code() == 200, "secure download preserves foreground download status");
+
+    transport_requests = 0;
+    redirect_fixture = "https://cdn.example.com/part";
+    CHECK(http_download_https(origin, &output, 1, &bytes) == 0 &&
+          bytes == 1 && output == 42 && transport_requests == 2 && progress_calls == 1,
+          "secure HTTPS redirect delivers bytes without foreground progress");
+}
+#endif
+
 int run_http_url_tests(void) {
     g_failures = 0;
     test_parse_https_with_path();
@@ -510,6 +573,9 @@ int run_http_url_tests(void) {
     test_critical_headers_survive_generic_header_cap();
     test_ipv4_literal_accepts_dotted_quad();
     test_ipv4_literal_rejects_hostnames_and_malformed();
+#if defined(CAPY_HTTP_URL_STANDALONE)
+    test_https_download_redirect_policy();
+#endif
     if (g_failures == 0) printf("[PASS] http_url\n");
     return g_failures;
 }

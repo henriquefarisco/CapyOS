@@ -46,6 +46,9 @@ void capyai_summary(const struct capyai_plan *plan,
     command = plan->out.command[0] ? plan->out.command : "(sem comando)";
 
     switch (plan->decision) {
+    case CAPYAI_DECISION_REPLY:
+        cs_append(buf, buf_size, &len, plan->reason);
+        return;
     case CAPYAI_DECISION_NEEDS_CLARIFICATION:
         cs_append(buf, buf_size, &len, "Preciso de mais detalhes: ");
         cs_append(buf, buf_size, &len, plan->reason);

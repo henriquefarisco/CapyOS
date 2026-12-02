@@ -20,7 +20,8 @@ void http_set_header_value(struct http_response *resp, const char *name,
   }
 }
 
-int http_request(const struct http_request *req, struct http_response *resp) {
+int http_request_observed(const struct http_request *req, struct http_response *resp,
+                          http_progress_fn progress, void *ctx) {
   uint32_t ip = 0;
   struct http_transport transport;
   char request_buf[4096];
@@ -47,9 +48,8 @@ int http_request(const struct http_request *req, struct http_response *resp) {
   }
 
   http_transport_reset(&transport);
-  if (http_transport_connect(&transport, req, ip) != 0) {
-    return -g_http_last_error;
-  }
+  result = http_transport_connect(&transport, req, ip);
+  if (result != 0) return result;
 
   req_len = http_build_request(req, request_buf, sizeof(request_buf));
   if (req_len <= 0) {
@@ -57,16 +57,12 @@ int http_request(const struct http_request *req, struct http_response *resp) {
     goto cleanup;
   }
 
-  if (http_transport_send_all(&transport, request_buf, (size_t)req_len) != 0) {
-    result = -g_http_last_error;
-    goto cleanup;
-  }
+  result = http_transport_send_all(&transport, request_buf, (size_t)req_len);
+  if (result != 0) goto cleanup;
 
   if (req->body && req->body_len > 0) {
-    if (http_transport_send_all(&transport, req->body, req->body_len) != 0) {
-      result = -g_http_last_error;
-      goto cleanup;
-    }
+    result = http_transport_send_all(&transport, req->body, req->body_len);
+    if (result != 0) goto cleanup;
   }
 
   recv_buf = (char *)kmalloc(recv_capacity);
@@ -122,13 +118,9 @@ int http_request(const struct http_request *req, struct http_response *resp) {
 
     if (header_done) {
       size_t body_received_now = total - header_end_offset;
-      /* Report streaming progress for real (2xx) bodies only; redirect
-       * hops carry no payload and would just emit a misleading 0%. The
-       * observer is a no-op when no download progress callback is
-       * installed (the common path). content_length is 0 for chunked
-       * transfers, which the UI renders as an indeterminate bar. */
-      if (!http_status_is_redirect(resp->status_code)) {
-        http_emit_progress(body_received_now, resp->content_length);
+      /* Skip redirect bodies so progress measures the download itself. */
+      if (progress && !http_status_is_redirect(resp->status_code)) {
+        progress(body_received_now, resp->content_length, ctx);
       }
       if (http_status_is_redirect(resp->status_code) &&
           resp->content_length == 0 &&
@@ -236,4 +228,8 @@ cleanup:
   }
   http_transport_close(&transport);
   return result;
+}
+
+int http_request(const struct http_request *req, struct http_response *resp) {
+  return http_request_observed(req, resp, NULL, NULL);
 }

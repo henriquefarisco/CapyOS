@@ -1,6 +1,12 @@
 # Cross-repo compatibility matrix
 
-**Release candidata 0.11.5+20261130 (2026-11-30):** somente `CapyOS` alterado para
+**Release candidata 0.12.0+20261202 (2026-12-02):** CapyOS usa o encoder nativo
+e o catálogo do CapyAI v0.3.0. A entrega autenticada dos pesos usa uma origem
+HTTPS dedicada após a instalação ou atualização A/B. O índice de módulos
+assinado conserva o artefato compatível `org.capyos.ai.assistant` 0.2.2.
+[Notas 0.12.0+20261202](../../releases/capyos-0.12.0+20261202.md)
+
+**Release 0.11.5+20261130 (2026-11-30):** somente `CapyOS` alterado para
 entregar compatibilidade completa em Hyper-V Geração 2 (boot UEFI pós-`ExitBootServices`,
 `VMBus`, `StorVSC`, `NetVSC`/RNDIS com normalização `WinNAT`, `SynthHID`, relógio UEFI/RTC,
 `capy wizard` e preparo automático de DHCP/rede) e mapeamento BAR64 NVMe para hardware Intel,

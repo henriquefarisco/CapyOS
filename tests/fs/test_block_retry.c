@@ -25,6 +25,9 @@ struct mock_ctx {
     int seq_len;
     int seq_idx;
     int read_calls;
+    int read_run_calls;
+    uint32_t read_run_first;
+    uint32_t read_run_count;
     int write_calls;
     int flush_calls;
     int reset_calls;
@@ -43,6 +46,16 @@ static enum block_io_error_class mock_read_ex(void *opaque, uint32_t blk,
     cls = m->seq[m->seq_idx++];
     m->read_calls++;
     return cls;
+}
+
+static enum block_io_error_class mock_read_run_ex(void *opaque, uint32_t first,
+                                                 uint32_t count, void *buffer) {
+    struct mock_ctx *m = opaque;
+    (void)buffer;
+    m->read_run_calls++;
+    m->read_run_first = first;
+    m->read_run_count = count;
+    return m->seq_idx < m->seq_len ? m->seq[m->seq_idx++] : BLOCK_IO_OK;
 }
 
 static enum block_io_error_class mock_write_ex(void *opaque, uint32_t blk,
@@ -406,6 +419,32 @@ static void test_flush_absent_and_legacy_collapse(void) {
         fail("legacy flush failure must collapse to minus one");
 }
 
+static void test_read_run_bounds_and_retry(void) {
+    struct block_device dev;
+    struct block_device_ops ops;
+    struct mock_ctx mock;
+    uint8_t buffer[8 * 512];
+    setup_dev(&dev, &ops, &mock);
+    ops.read_run_ex = mock_read_run_ex;
+    ops.read_run_max = 8;
+    mock.seq[0] = BLOCK_IO_ERR_TIMEOUT;
+    mock.seq[1] = BLOCK_IO_OK;
+    mock.seq_len = 2;
+    if (block_device_read_run(&dev, 5, 8, buffer) != 0 || mock.reset_calls != 1 ||
+        mock.read_run_calls != 2 || mock.read_run_first != 5 || mock.read_run_count != 8)
+        fail("contiguous reads must keep the requested range across timeout recovery");
+    if (block_device_read_run(&dev, dev.block_count - 7, 8, buffer) == 0 ||
+        block_device_read_run(&dev, 0, 0, buffer) == 0 || mock.read_run_calls != 2)
+        fail("invalid contiguous reads must fail before dispatch");
+    ops.read_run_max = 4;
+    mock.seq_idx = 0;
+    mock.seq_len = 8;
+    memset(mock.seq, 0, sizeof(mock.seq));
+    if (block_device_read_run(&dev, 5, 8, buffer) != 0 || mock.read_calls != 8 ||
+        mock.read_run_calls != 2)
+        fail("unsupported read sizes must use the existing per-sector path");
+}
+
 int run_block_retry_tests(void) {
     g_failures = 0;
     test_immediate_success();
@@ -423,6 +462,7 @@ int run_block_retry_tests(void) {
     test_flush_success_and_transient_budget();
     test_flush_timeout_and_terminal_errors_do_not_retry();
     test_flush_absent_and_legacy_collapse();
+    test_read_run_bounds_and_retry();
     if (g_failures == 0) printf("[tests] block_retry OK\n");
     return g_failures;
 }

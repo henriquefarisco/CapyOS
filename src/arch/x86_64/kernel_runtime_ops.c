@@ -40,6 +40,9 @@
 #include "kernel/scheduler.h"
 #include "kernel/syscall.h"
 #include "kernel/syscall_net.h"
+#ifdef CAPYOS_HAVE_FUNCTIONGEMMA
+#include "kernel/task.h"
+#endif
 #include "shell/core.h"
 
 /* ── klog print adapter ──────────────────────────────────────────────── */
@@ -128,6 +131,9 @@ int kernel_input_getc(char *out_char) {
       klog(KLOG_WARN,
            "[hyperv] Backend VMBus degradado; mantendo fallback atual e reagendando promocao controlada.");
     }
+#ifdef CAPYOS_HAVE_FUNCTIONGEMMA
+    if (task_current()) task_yield();
+#endif
     cpu_relax();
   }
 }
@@ -514,6 +520,26 @@ int prepare_shell_runtime(void) {
   return rc;
 }
 
+#ifdef CAPYOS_HAVE_FUNCTIONGEMMA
+static void interactive_task_entry(void *arg) {
+  (void)arg;
+  for (;;) task_yield();
+}
+
+static void adopt_interactive_task(void) {
+  if (task_current()) return;
+  struct task *task = task_create_kernel("interactive", interactive_task_entry, NULL);
+  if (!task) return;
+  /* The first switch saves the running boot-stack context into this task.
+   * Both the console and desktop can then wait on isolated user workers. */
+  task->active_session = session_active();
+  scheduler_add(task);
+  task->state = TASK_STATE_RUNNING;
+  task_set_current(task);
+  scheduler_set_running(1);
+}
+#endif
+
 int init_shell_context(const struct user_record *user) {
   struct x64_kernel_shell_runtime_state state;
   int rc = 0;
@@ -521,6 +547,9 @@ int init_shell_context(const struct user_record *user) {
   if (prepare_shell_runtime() != 0 || !user || !user->username[0]) {
     return -1;
   }
+#ifdef CAPYOS_HAVE_FUNCTIONGEMMA
+  if (g_shell_persistent_storage) adopt_interactive_task();
+#endif
   rc = x64_kernel_begin_shell_session(&state, user);
   if (rc == 0) {
     kernel_note_shell_session_ready();
