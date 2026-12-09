@@ -9,14 +9,21 @@
 #define SOCKET_EPHEMERAL_PORT_MIN 49152u
 #define SOCKET_EPHEMERAL_PORT_COUNT 16384u
 
+extern uint64_t x64_timebase_now_us(void) __attribute__((weak));
+
 static struct socket socket_table[SOCKET_MAX];
 static struct socket_stats sock_stats;
 static int socket_initialized = 1;
 static uint16_t socket_next_ephemeral_port;
 
 static void socket_memset(void *dst, int val, size_t len) {
-  uint8_t *d = (uint8_t *)dst;
-  for (size_t i = 0; i < len; i++) d[i] = (uint8_t)val;
+  if (dst && len) __builtin_memset(dst, val, len);
+}
+
+static uint64_t socket_backoff_us(uint32_t empty_polls) {
+  if (empty_polls < 8u) return 25ULL;
+  if (empty_polls < 24u) return 100ULL;
+  return 500ULL;
 }
 
 static int socket_local_port_in_use(uint16_t port) {
@@ -60,29 +67,41 @@ static uint16_t socket_allocate_ephemeral_port(void) {
 
 static int socket_wait_for_tcp_state(int conn_id, uint8_t target_state,
                                      uint32_t timeout_ms) {
+  uint64_t start_us = x64_timebase_now_us ? x64_timebase_now_us() : 0ULL;
+  uint64_t timeout_us = (uint64_t)timeout_ms * 1000ULL;
+  uint64_t elapsed_us = 0ULL;
   uint32_t next_retransmit_at = TCP_RTO_INIT_MS;
   uint32_t retransmit_count = 0;
-  for (uint32_t elapsed = 0; elapsed <= timeout_ms; ++elapsed) {
+  uint32_t empty_polls = 0;
+  for (;;) {
     int state = tcp_connection_state(conn_id);
-    if (state == target_state) {
-      return 0;
-    }
+    if (state == target_state) return 0;
     if (state == TCP_STATE_CLOSED || state == TCP_STATE_CLOSE_WAIT ||
         state == TCP_STATE_CLOSING || state == TCP_STATE_LAST_ACK ||
         state == TCP_STATE_TIME_WAIT) {
       return -1;
     }
-    /* Real networks drop packets; the SYN or SYN-ACK can vanish. Retransmit
-       the SYN with exponential backoff (1s, 2s, 4s, ...) so the connect does
-       not fail on a single drop. */
-    if (state == TCP_STATE_SYN_SENT && elapsed >= next_retransmit_at &&
+    (void)net_stack_poll();
+    state = tcp_connection_state(conn_id);
+    if (state == target_state) return 0;
+    if (state == TCP_STATE_CLOSED || state == TCP_STATE_CLOSE_WAIT ||
+        state == TCP_STATE_CLOSING || state == TCP_STATE_LAST_ACK ||
+        state == TCP_STATE_TIME_WAIT) {
+      return -1;
+    }
+    uint64_t now_us = x64_timebase_now_us ? x64_timebase_now_us() : elapsed_us;
+    elapsed_us = x64_timebase_now_us ? (now_us - start_us) : elapsed_us;
+    uint32_t elapsed_ms = (uint32_t)(elapsed_us / 1000ULL);
+    if (state == TCP_STATE_SYN_SENT && elapsed_ms >= next_retransmit_at &&
         retransmit_count < TCP_MAX_RETRIES) {
       tcp_retransmit_syn(conn_id);
       retransmit_count++;
-      next_retransmit_at = elapsed + (TCP_RTO_INIT_MS << retransmit_count);
+      next_retransmit_at = elapsed_ms + (TCP_RTO_INIT_MS << retransmit_count);
     }
-    (void)net_stack_poll();
-    net_stack_delay_approx_1ms();
+    if (elapsed_us > timeout_us) break;
+    uint64_t step_us = socket_backoff_us(empty_polls++);
+    net_stack_delay_us(step_us);
+    if (!x64_timebase_now_us) elapsed_us += step_us;
   }
   return -1;
 }
@@ -178,12 +197,6 @@ int socket_connect(int fd, const struct sockaddr_in *addr) {
       s->local_addr.sin_addr = ipv4.addr;
     }
 
-    /* sin_port and sin_addr are in network byte order (BSD convention);
-       tcp_open expects host byte order because the IPv4 layer calls
-       net_stack_htonl32() on the destination address and tcp_send_segment
-       calls tcp_htons() on the port. We therefore byte-swap both here.
-       Without the sin_addr swap, a literal connect to 10.0.2.2 reaches the
-       wire as 2.2.0.10 (the address is effectively swapped twice). */
     uint16_t rp = addr->sin_port;
     uint16_t rp_h = (uint16_t)((rp >> 8) | ((rp & 0xFF) << 8));
     uint32_t ra = addr->sin_addr;
@@ -244,7 +257,7 @@ int socket_send(int fd, const void *buf, size_t len, int flags) {
     udp_pkt[4] = (uint8_t)(total >> 8);
     udp_pkt[5] = (uint8_t)total;
     udp_pkt[6] = 0; udp_pkt[7] = 0;
-    for (size_t i = 0; i < len; i++) udp_pkt[8 + i] = data[i];
+    if (len > 0u) __builtin_memcpy(udp_pkt + 8, data, len);
 
     int r = net_stack_send_ipv4(NET_L4_PROTO_UDP, s->remote_addr.sin_addr,
                                  udp_pkt, total);
@@ -261,33 +274,39 @@ int socket_recv(int fd, void *buf, size_t len, int flags) {
 
   if (s->type == SOCK_STREAM) {
     int conn = (int)(uintptr_t)s->protocol_data;
-    int state;
-    for (uint32_t elapsed = 0; elapsed <= s->timeout_ms; ++elapsed) {
-      int r;
-      if (tcp_available(conn) == 0) {
-        state = tcp_connection_state(conn);
-        if (state == TCP_STATE_CLOSED ||
-            state == TCP_STATE_CLOSE_WAIT ||
-            state == TCP_STATE_TIME_WAIT) {
-          return 0;
-        }
+    uint64_t start_us = x64_timebase_now_us ? x64_timebase_now_us() : 0ULL;
+    uint64_t timeout_us = (uint64_t)s->timeout_ms * 1000ULL;
+    uint64_t elapsed_us = 0ULL;
+    uint32_t empty_polls = 0u;
+    for (;;) {
+      int polled = 0;
+      if (tcp_available(conn) == 0u) {
         (void)net_stack_poll();
-        net_stack_delay_approx_1ms();
-        continue;
+        polled = 1;
       }
-      r = tcp_recv(conn, buf, len);
-      if (r >= 0) {
-        if (r > 0) sock_stats.bytes_received += (uint64_t)r;
-        return r;
+      if (tcp_available(conn) > 0u) {
+        int r = tcp_recv(conn, buf, len);
+        if (r >= 0) {
+          if (r > 0) sock_stats.bytes_received += (uint64_t)r;
+          return r;
+        }
       }
-      state = tcp_connection_state(conn);
-      if (state == TCP_STATE_CLOSED ||
-          state == TCP_STATE_CLOSE_WAIT ||
+      int state = tcp_connection_state(conn);
+      if (state == TCP_STATE_CLOSED || state == TCP_STATE_CLOSE_WAIT ||
           state == TCP_STATE_TIME_WAIT) {
         return 0;
       }
-      (void)net_stack_poll();
-      net_stack_delay_approx_1ms();
+      if (!polled) {
+        (void)net_stack_poll();
+        if (tcp_available(conn) > 0u) continue;
+      }
+      if (x64_timebase_now_us) {
+        elapsed_us = x64_timebase_now_us() - start_us;
+      }
+      if (elapsed_us > timeout_us) break;
+      uint64_t step_us = socket_backoff_us(empty_polls++);
+      net_stack_delay_us(step_us);
+      if (!x64_timebase_now_us) elapsed_us += step_us;
     }
     s->error = -1;
     return -1;
@@ -337,7 +356,6 @@ int socket_close(int fd) {
   if (!s) return -1;
 
   if (s->type == SOCK_STREAM && s->protocol_data) {
-    extern int tcp_close(int);
     tcp_close((int)(uintptr_t)s->protocol_data);
   }
 
@@ -392,25 +410,41 @@ int socket_poll_ready(int fd, int events, uint32_t timeout_ms) {
   struct socket *s = socket_get(fd);
   if (!s) return -1;
   (void)events;
-  for (uint32_t elapsed = 0; elapsed <= timeout_ms; ++elapsed) {
+  uint64_t start_us = x64_timebase_now_us ? x64_timebase_now_us() : 0ULL;
+  uint64_t timeout_us = (uint64_t)timeout_ms * 1000ULL;
+  uint64_t elapsed_us = 0ULL;
+  uint32_t empty_polls = 0u;
+  for (;;) {
+    (void)net_stack_poll();
     if (s->type == SOCK_STREAM && s->protocol_data) {
       int conn = (int)(uintptr_t)s->protocol_data;
       int state = tcp_connection_state(conn);
-      if (tcp_available(conn) > 0 ||
-          state == TCP_STATE_CLOSED ||
-          state == TCP_STATE_CLOSE_WAIT ||
-          state == TCP_STATE_TIME_WAIT) {
+      if (tcp_available(conn) > 0 || state == TCP_STATE_CLOSED ||
+          state == TCP_STATE_CLOSE_WAIT || state == TCP_STATE_TIME_WAIT) {
         return 1;
       }
     } else if (s->recv_len > 0) {
       return 1;
     }
-    (void)net_stack_poll();
-    if (elapsed != timeout_ms) {
-      net_stack_delay_approx_1ms();
+    if (x64_timebase_now_us) {
+      elapsed_us = x64_timebase_now_us() - start_us;
     }
+    if (elapsed_us >= timeout_us) break;
+    uint64_t step_us = socket_backoff_us(empty_polls++);
+    net_stack_delay_us(step_us);
+    if (!x64_timebase_now_us) elapsed_us += step_us;
   }
   return 0;
+}
+
+int socket_tcp_is_idle_established(int fd) {
+  struct socket *s = socket_get(fd);
+  if (!s || s->type != SOCK_STREAM || s->state != SOCK_STATE_CONNECTED ||
+      !s->protocol_data) {
+    return 0;
+  }
+  (void)net_stack_poll();
+  return tcp_is_healthy_idle((int)(uintptr_t)s->protocol_data);
 }
 
 void socket_receive_packet(uint8_t protocol, uint32_t src_ip,

@@ -137,6 +137,8 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.module_profile == "basic" and (args.require_desktop_after_login or args.require_module_install):
         parser.error("desktop/module acceptance requires --module-profile full or custom")
+    if args.require_module_install:
+        args.first_boot_net = True
     return args
 
 
@@ -611,7 +613,9 @@ def main() -> int:
         )
         if parsed.require_module_install:
             boot1_text = boot1_log.read_text(encoding="latin-1", errors="replace")
-            if marker_written or not module_install_completed(boot1_text):
+            if marker_written or not module_install_completed(
+                boot1_text, require_model=parsed.module_profile == "full"
+            ):
                 raise RuntimeError("required module installation did not complete and reboot")
         persistence_boot_number = 2
         if not marker_written:

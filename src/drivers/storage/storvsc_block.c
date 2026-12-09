@@ -5,9 +5,16 @@
 #include "kernel/log/klog.h"
 
 #ifndef UNIT_TEST
+#include "kernel/scheduler.h"
+#include "kernel/spinlock.h"
+#include "kernel/task.h"
 extern void *kmalloc_aligned(uint64_t size, uint64_t alignment);
 extern void kfree_aligned(void *ptr);
 #endif
+
+#define STORVSC_DMA_BOUNCE_BYTES \
+  (STORVSC_IO_GPA_DIRECT_MAX_PFNS * STORVSC_IO_PAGE_BYTES)
+#define STORVSC_BLOCK_RUN_MAX 128u
 
 #define STORVSC_WIRE_HDR_SIZE 12u
 #define STORVSC_WIRE_UNION_OFFSET 28u /* 12B vstor hdr + 16B vmscsi hdr */
@@ -42,19 +49,48 @@ static struct storvsc_disk_entry g_disks[STORVSC_BLOCK_MAX_DISKS];
 #ifndef UNIT_TEST
 static uint64_t g_next_trans_id = 0x53544F5200000001ULL;
 static uint8_t *g_dma_bounce = NULL;
+static struct mutex g_vmbus_io_lock = MUTEX_INIT;
+
+static void sblk_vmbus_lock(void) {
+  if (scheduler_running() && task_current()) {
+    mutex_lock(&g_vmbus_io_lock);
+  }
+}
+
+static void sblk_vmbus_unlock(void) {
+  if (__atomic_load_n(&g_vmbus_io_lock.locked, __ATOMIC_ACQUIRE) != 0u) {
+    mutex_unlock(&g_vmbus_io_lock);
+  }
+}
 #endif
 
 static void sblk_zero(void *dst, size_t len) {
   uint8_t *b = (uint8_t *)dst;
+  size_t i = 0u;
   if (!b) return;
-  for (size_t i = 0u; i < len; ++i) b[i] = 0u;
+  while (i + 8u <= len && (((uintptr_t)(b + i)) & 7u) == 0u) {
+    *(uint64_t *)(void *)(b + i) = 0ULL;
+    i += 8u;
+  }
+  for (; i < len; ++i) b[i] = 0u;
 }
 
 static void sblk_copy(void *dst, const void *src, size_t len) {
   uint8_t *d = (uint8_t *)dst;
   const uint8_t *s = (const uint8_t *)src;
+  size_t i = 0u;
   if (!d || !s) return;
-  for (size_t i = 0u; i < len; ++i) d[i] = s[i];
+  if ((((uintptr_t)d ^ (uintptr_t)s) & 7u) == 0u) {
+    while (i < len && (((uintptr_t)(d + i)) & 7u) != 0u) {
+      d[i] = s[i];
+      ++i;
+    }
+    while (i + 8u <= len) {
+      *(uint64_t *)(void *)(d + i) = *(const uint64_t *)(const void *)(s + i);
+      i += 8u;
+    }
+  }
+  for (; i < len; ++i) d[i] = s[i];
 }
 
 static void sblk_put_le16(uint8_t *dst, uint16_t v) {
@@ -199,19 +235,19 @@ int storvsc_wire_parse_srb_completion(const uint8_t *buf, size_t len,
 #ifndef UNIT_TEST
 static uint8_t *sblk_dma_buffer(void) {
   if (!g_dma_bounce) {
-    g_dma_bounce = (uint8_t *)kmalloc_aligned(4096u, 4096u);
+    g_dma_bounce = (uint8_t *)kmalloc_aligned(STORVSC_DMA_BOUNCE_BYTES, 4096u);
   }
   return g_dma_bounce;
 }
 
-static int sblk_vmbus_exec_srb(void *ctx, uint16_t major_minor,
-                               const struct storvsc_io_request *req,
-                               void *data_buf, uint32_t data_len,
-                               struct storvsc_wire_completion *out_comp) {
+static int sblk_vmbus_exec_srb_locked(void *ctx, uint16_t major_minor,
+                                      const struct storvsc_io_request *req,
+                                      void *data_buf, uint32_t data_len,
+                                      struct storvsc_wire_completion *out_comp) {
   struct storvsc_runtime_state *rt = (struct storvsc_runtime_state *)ctx;
   struct vmbus_channel_runtime *channel = NULL;
   uint8_t srb_pkt[STORVSP_PACKET_SIZE];
-  uint8_t gpa_pkt[160];
+  uint8_t gpa_pkt[256];
   uint8_t rx_pkt[256];
   uint8_t *dma = NULL;
   size_t srb_len = 0u;
@@ -221,7 +257,7 @@ static int sblk_vmbus_exec_srb(void *ctx, uint16_t major_minor,
   if (!rt || !rt->backend.channel.opened || !req || !out_comp) {
     return -1;
   }
-  if (data_len > 4096u || (data_len != 0u && !data_buf)) {
+  if (data_len > STORVSC_DMA_BOUNCE_BYTES || (data_len != 0u && !data_buf)) {
     return -2;
   }
 
@@ -266,7 +302,9 @@ static int sblk_vmbus_exec_srb(void *ctx, uint16_t major_minor,
     return -6;
   }
 
-  for (uint32_t wait_us = 0u; wait_us < 50000u; ++wait_us) {
+  const uint64_t deadline_us = x64_timebase_now_us() + 5000000ULL;
+  uint32_t polls = 0u;
+  for (;;) {
     for (uint32_t drain = 0u; drain < 8u; ++drain) {
       uint32_t raw_len = 0u;
       const uint8_t *payload = NULL;
@@ -307,11 +345,33 @@ static int sblk_vmbus_exec_srb(void *ctx, uint16_t major_minor,
       }
       return 0;
     }
-    x64_timebase_wait_us(100ULL);
+    if (x64_timebase_now_us() >= deadline_us) {
+      break;
+    }
+    if (polls < 4u) {
+      x64_timebase_wait_us(5ULL);
+    } else if (scheduler_running() && task_current()) {
+      block_device_yield();
+    } else {
+      x64_timebase_wait_us(50ULL);
+    }
+    ++polls;
   }
 
   (void)storvsc_wire_parse_srb_completion(NULL, 0u, out_comp, 1, 1);
   return -9;
+}
+
+static int sblk_vmbus_exec_srb(void *ctx, uint16_t major_minor,
+                               const struct storvsc_io_request *req,
+                               void *data_buf, uint32_t data_len,
+                               struct storvsc_wire_completion *out_comp) {
+  int rc;
+  sblk_vmbus_lock();
+  rc = sblk_vmbus_exec_srb_locked(ctx, major_minor, req, data_buf, data_len,
+                                  out_comp);
+  sblk_vmbus_unlock();
+  return rc;
 }
 #endif
 
@@ -362,20 +422,29 @@ static enum block_io_error_class sblk_run_scsi(
                                                : BLOCK_IO_ERR_PERMANENT;
 }
 
-static enum block_io_error_class sblk_rw_phys(struct storvsc_disk_entry *disk,
-                                              int write, uint64_t phys_lba,
-                                              void *buf) {
+static enum block_io_error_class sblk_rw_phys_run(
+    struct storvsc_disk_entry *disk, int write, uint64_t phys_lba,
+    uint32_t phys_count, void *buf) {
   uint8_t cdb[STORVSC_SCSI_CDB_MAX];
   size_t cdb_len = 0u;
+  uint64_t bytes64 = 0u;
 
-  if (!disk || !disk->valid || !buf || phys_lba >= disk->phys_block_count) {
+  if (!disk || !disk->valid || !buf || phys_count == 0u ||
+      phys_lba >= disk->phys_block_count ||
+      (uint64_t)phys_count > disk->phys_block_count - phys_lba) {
     return BLOCK_IO_ERR_PERMANENT;
   }
-  if (phys_lba <= 0xFFFFFFFFULL) {
+  bytes64 = (uint64_t)phys_count * (uint64_t)disk->phys_block_size;
+  if (bytes64 == 0u || bytes64 > STORVSC_DMA_BOUNCE_BYTES) {
+    return BLOCK_IO_ERR_PERMANENT;
+  }
+  if (phys_lba <= 0xFFFFFFFFULL && phys_count <= 0xFFFFu) {
     cdb_len = storvsc_scsi_build_rw10(cdb, sizeof(cdb), write,
-                                      (uint32_t)phys_lba, 1u);
+                                      (uint32_t)phys_lba,
+                                      (uint16_t)phys_count);
   } else {
-    cdb_len = storvsc_scsi_build_rw16(cdb, sizeof(cdb), write, phys_lba, 1u);
+    cdb_len =
+        storvsc_scsi_build_rw16(cdb, sizeof(cdb), write, phys_lba, phys_count);
   }
   if (cdb_len == 0u) {
     return BLOCK_IO_ERR_PERMANENT;
@@ -383,7 +452,13 @@ static enum block_io_error_class sblk_rw_phys(struct storvsc_disk_entry *disk,
   return sblk_run_scsi(disk->path_id, disk->target_id, disk->lun, cdb,
                        (uint8_t)cdb_len,
                        write ? STORVSC_IO_DATA_OUT : STORVSC_IO_DATA_IN, buf,
-                       disk->phys_block_size, NULL);
+                       (uint32_t)bytes64, NULL);
+}
+
+static enum block_io_error_class sblk_rw_phys(struct storvsc_disk_entry *disk,
+                                              int write, uint64_t phys_lba,
+                                              void *buf) {
+  return sblk_rw_phys_run(disk, write, phys_lba, 1u, buf);
 }
 
 static enum block_io_error_class storvsc_block_read_ex(void *ctx,
@@ -443,6 +518,103 @@ static int storvsc_block_write(void *ctx, uint32_t block_no,
   return storvsc_block_write_ex(ctx, block_no, buffer) == BLOCK_IO_OK ? 0 : -1;
 }
 
+static enum block_io_error_class storvsc_block_read_run_ex(void *ctx,
+                                                           uint32_t first,
+                                                           uint32_t count,
+                                                           void *buffer) {
+  struct storvsc_disk_entry *disk = (struct storvsc_disk_entry *)ctx;
+  uint8_t *dst = (uint8_t *)buffer;
+  if (!disk || !disk->valid || !dst || count == 0u ||
+      count > STORVSC_BLOCK_RUN_MAX || first >= disk->dev.block_count ||
+      count > disk->dev.block_count - first) {
+    return BLOCK_IO_ERR_PERMANENT;
+  }
+  if (disk->phys_block_size == 512u) {
+    return sblk_rw_phys_run(disk, 0, (uint64_t)first, count, dst);
+  }
+  if (disk->phys_block_size == 4096u) {
+    uint32_t cur = first;
+    uint32_t rem = count;
+    if ((cur & 7u) == 0u && (rem & 7u) == 0u) {
+      return sblk_rw_phys_run(disk, 0, (uint64_t)(cur >> 3), rem >> 3, dst);
+    }
+    while (rem > 0u && (cur & 7u) != 0u) {
+      enum block_io_error_class cls = storvsc_block_read_ex(ctx, cur, dst);
+      if (cls != BLOCK_IO_OK) return cls;
+      cur++;
+      rem--;
+      dst += 512u;
+    }
+    if (rem >= 8u) {
+      uint32_t aligned_phys = rem >> 3;
+      enum block_io_error_class cls =
+          sblk_rw_phys_run(disk, 0, (uint64_t)(cur >> 3), aligned_phys, dst);
+      if (cls != BLOCK_IO_OK) return cls;
+      cur += aligned_phys * 8u;
+      rem -= aligned_phys * 8u;
+      dst += (size_t)aligned_phys * 4096u;
+    }
+    while (rem > 0u) {
+      enum block_io_error_class cls = storvsc_block_read_ex(ctx, cur, dst);
+      if (cls != BLOCK_IO_OK) return cls;
+      cur++;
+      rem--;
+      dst += 512u;
+    }
+    return BLOCK_IO_OK;
+  }
+  return BLOCK_IO_ERR_PERMANENT;
+}
+
+static enum block_io_error_class storvsc_block_write_run_ex(void *ctx,
+                                                            uint32_t first,
+                                                            uint32_t count,
+                                                            const void *buffer) {
+  struct storvsc_disk_entry *disk = (struct storvsc_disk_entry *)ctx;
+  const uint8_t *src = (const uint8_t *)buffer;
+  if (!disk || !disk->valid || !src || count == 0u ||
+      count > STORVSC_BLOCK_RUN_MAX || first >= disk->dev.block_count ||
+      count > disk->dev.block_count - first) {
+    return BLOCK_IO_ERR_PERMANENT;
+  }
+  if (disk->phys_block_size == 512u) {
+    return sblk_rw_phys_run(disk, 1, (uint64_t)first, count, (void *)src);
+  }
+  if (disk->phys_block_size == 4096u) {
+    uint32_t cur = first;
+    uint32_t rem = count;
+    if ((cur & 7u) == 0u && (rem & 7u) == 0u) {
+      return sblk_rw_phys_run(disk, 1, (uint64_t)(cur >> 3), rem >> 3,
+                              (void *)src);
+    }
+    while (rem > 0u && (cur & 7u) != 0u) {
+      enum block_io_error_class cls = storvsc_block_write_ex(ctx, cur, src);
+      if (cls != BLOCK_IO_OK) return cls;
+      cur++;
+      rem--;
+      src += 512u;
+    }
+    if (rem >= 8u) {
+      uint32_t aligned_phys = rem >> 3;
+      enum block_io_error_class cls = sblk_rw_phys_run(
+          disk, 1, (uint64_t)(cur >> 3), aligned_phys, (void *)src);
+      if (cls != BLOCK_IO_OK) return cls;
+      cur += aligned_phys * 8u;
+      rem -= aligned_phys * 8u;
+      src += (size_t)aligned_phys * 4096u;
+    }
+    while (rem > 0u) {
+      enum block_io_error_class cls = storvsc_block_write_ex(ctx, cur, src);
+      if (cls != BLOCK_IO_OK) return cls;
+      cur++;
+      rem--;
+      src += 512u;
+    }
+    return BLOCK_IO_OK;
+  }
+  return BLOCK_IO_ERR_PERMANENT;
+}
+
 static enum block_io_error_class storvsc_block_flush_ex(void *ctx) {
   struct storvsc_disk_entry *disk = (struct storvsc_disk_entry *)ctx;
   uint8_t cdb[10];
@@ -471,6 +643,10 @@ static const struct block_device_ops g_storvsc_block_ops = {
     .read_block_ex = storvsc_block_read_ex,
     .write_block_ex = storvsc_block_write_ex,
     .flush_ex = storvsc_block_flush_ex,
+    .read_run_ex = storvsc_block_read_run_ex,
+    .read_run_max = STORVSC_BLOCK_RUN_MAX,
+    .write_run_ex = storvsc_block_write_run_ex,
+    .write_run_max = STORVSC_BLOCK_RUN_MAX,
 };
 
 void storvsc_block_reset(void) {

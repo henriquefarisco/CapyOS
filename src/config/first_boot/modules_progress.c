@@ -29,8 +29,29 @@
 #define MODULES_RENDER_MIN_TICKS 3u
 #define MODULES_BAR_WIDTH 20
 
-static const char *modules_phase_label(const char *lang, int phase) {
-    switch (phase) {
+static const char *modules_model_sub_label(const char *lang, int sub_phase) {
+    switch (sub_phase) {
+    case CAPYAI_FG_PHASE_CHECK:
+        return L(lang, "Conferindo  ", "Checking    ", "Comprobando ");
+    case CAPYAI_FG_PHASE_DOWNLOAD:
+        return L(lang, "Baixando    ", "Downloading ", "Descargando ");
+    case CAPYAI_FG_PHASE_VERIFY:
+        return L(lang, "Verificando ", "Verifying   ", "Verificando ");
+    case CAPYAI_FG_PHASE_WRITE:
+        return L(lang, "Gravando    ", "Writing     ", "Escribiendo ");
+    case CAPYAI_FG_PHASE_SEAL:
+        return L(lang, "Selando     ", "Sealing     ", "Sellando    ");
+    default:
+        return L(lang, "Preparando  ", "Preparing   ", "Preparando  ");
+    }
+}
+
+static const char *modules_phase_label(const struct modules_ui_state *st) {
+    const char *lang = st->language;
+    if (st->phase == MODULES_PHASE_MODEL_PARTS) {
+        return modules_model_sub_label(lang, st->model_sub_phase);
+    }
+    switch (st->phase) {
     case CAPYPKG_INSTALL_PHASE_RESOLVE:
         return L(lang, "Dependencias", "Dependencies", "Dependencias");
     case CAPYPKG_INSTALL_PHASE_DOWNLOAD:
@@ -50,6 +71,25 @@ static const char *modules_phase_label(const char *lang, int phase) {
  * the download phase (the bulk of the work) spanning 2..82%. */
 static int modules_pkg_phase_pct(const struct modules_ui_state *st) {
     switch (st->phase) {
+    case MODULES_PHASE_MODEL_PARTS:
+        switch (st->model_sub_phase) {
+        case CAPYAI_FG_PHASE_CHECK:
+            return 5;
+        case CAPYAI_FG_PHASE_DOWNLOAD:
+            return st->sub_total > 0u
+                       ? (5 + (int)((st->sub_cur * 75u) / st->sub_total))
+                       : 40;
+        case CAPYAI_FG_PHASE_VERIFY:
+            return 84;
+        case CAPYAI_FG_PHASE_WRITE:
+            return st->sub_total > 0u
+                       ? (86 + (int)((st->sub_cur * 14u) / st->sub_total))
+                       : 92;
+        case CAPYAI_FG_PHASE_SEAL:
+            return 99;
+        default:
+            return 0;
+        }
     case CAPYPKG_INSTALL_PHASE_RESOLVE:
         return 2;
     case CAPYPKG_INSTALL_PHASE_DOWNLOAD:
@@ -93,7 +133,21 @@ static void modules_render_frame(const struct modules_ui_state *st) {
     int total = st->pkg_total;
     int overall = 0;
 
-    if (total > 0) {
+    if (st->phase == MODULES_PHASE_MODEL_PARTS) {
+        size_t done = st->model_part_total ? st->model_part_done : (size_t)st->dl_cur;
+        size_t ptot = st->model_part_total ? st->model_part_total : (size_t)st->dl_total;
+        completed = (int)done;
+        total = (int)ptot;
+        if (ptot == 0u) {
+            overall = 0;
+        } else if (done >= ptot) {
+            overall = 100;
+        } else {
+            int sub_pct = modules_pkg_phase_pct(st);
+            overall = (int)((done * 100u + (size_t)sub_pct) / ptot);
+            if (overall > 100) overall = 100;
+        }
+    } else if (total > 0) {
         overall = (completed * 100 + modules_pkg_phase_pct(st)) / total;
         if (overall > 100) overall = 100;
     }
@@ -118,7 +172,9 @@ static void modules_render_frame(const struct modules_ui_state *st) {
     config_u32_to_string((uint32_t)(total > 0 ? total : 0), num, sizeof(num));
     config_buffer_append(line, sizeof(line), num);
     config_buffer_append(line, sizeof(line),
-                         L(lang, " pacotes)", " packages)", " paquetes)"));
+                         st->phase == MODULES_PHASE_MODEL_PARTS
+                             ? L(lang, " partes)", " parts)", " partes)")
+                             : L(lang, " pacotes)", " packages)", " paquetes)"));
     vga_write(line);
     vga_newline();
     vga_newline();
@@ -133,10 +189,16 @@ static void modules_render_frame(const struct modules_ui_state *st) {
 
         line[0] = '\0';
         config_buffer_append(line, sizeof(line), "  ");
-        config_buffer_append(line, sizeof(line),
-                             modules_phase_label(lang, st->phase));
+        config_buffer_append(line, sizeof(line), modules_phase_label(st));
         config_buffer_append(line, sizeof(line), " ");
-        if (st->phase == CAPYPKG_INSTALL_PHASE_DOWNLOAD && st->dl_total > 0u) {
+        if (st->phase == MODULES_PHASE_MODEL_PARTS) {
+            int sub_pct = (st->sub_total > 0u &&
+                           (st->model_sub_phase == CAPYAI_FG_PHASE_DOWNLOAD ||
+                            st->model_sub_phase == CAPYAI_FG_PHASE_WRITE))
+                              ? (int)((st->sub_cur * 100u) / st->sub_total)
+                              : modules_pkg_phase_pct(st);
+            modules_append_bar(line, sizeof(line), sub_pct);
+        } else if (st->phase == CAPYPKG_INSTALL_PHASE_DOWNLOAD && st->dl_total > 0u) {
             modules_append_bar(line, sizeof(line),
                                (int)((st->dl_cur * 100u) / st->dl_total));
         } else {
@@ -145,15 +207,19 @@ static void modules_render_frame(const struct modules_ui_state *st) {
         vga_write(line);
         vga_newline();
 
-        if (st->phase == CAPYPKG_INSTALL_PHASE_DOWNLOAD && st->dl_total > 0u) {
+        uint64_t byte_cur = (st->phase == MODULES_PHASE_MODEL_PARTS) ? st->sub_cur : st->dl_cur;
+        uint64_t byte_tot = (st->phase == MODULES_PHASE_MODEL_PARTS) ? st->sub_total : st->dl_total;
+        int show_bytes = (st->phase == CAPYPKG_INSTALL_PHASE_DOWNLOAD ||
+                          (st->phase == MODULES_PHASE_MODEL_PARTS &&
+                           (st->model_sub_phase == CAPYAI_FG_PHASE_DOWNLOAD ||
+                            st->model_sub_phase == CAPYAI_FG_PHASE_WRITE)));
+        if (show_bytes && byte_tot > 0u) {
             line[0] = '\0';
             config_buffer_append(line, sizeof(line), "  ");
-            config_u32_to_string((uint32_t)(st->dl_cur / 1024u), num,
-                                 sizeof(num));
+            config_u32_to_string((uint32_t)(byte_cur / 1024u), num, sizeof(num));
             config_buffer_append(line, sizeof(line), num);
             config_buffer_append(line, sizeof(line), "/");
-            config_u32_to_string((uint32_t)(st->dl_total / 1024u), num,
-                                 sizeof(num));
+            config_u32_to_string((uint32_t)(byte_tot / 1024u), num, sizeof(num));
             config_buffer_append(line, sizeof(line), num);
             config_buffer_append(line, sizeof(line), " KiB");
             vga_write(line);
@@ -185,6 +251,7 @@ static void modules_render_frame(const struct modules_ui_state *st) {
 void modules_force_render(struct modules_ui_state *st) {
     st->last_render_tick = pit_ticks();
     st->last_phase = st->phase;
+    st->last_sub_phase = st->model_sub_phase;
     st->last_pct = modules_pkg_phase_pct(st);
     modules_render_frame(st);
 }
@@ -193,13 +260,33 @@ static void modules_maybe_render(struct modules_ui_state *st) {
     int pct = modules_pkg_phase_pct(st);
     uint64_t now = pit_ticks();
     if (st->phase != st->last_phase ||
+        st->model_sub_phase != st->last_sub_phase ||
         (pct != st->last_pct &&
          (now - st->last_render_tick) >= MODULES_RENDER_MIN_TICKS)) {
         st->last_render_tick = now;
         st->last_phase = st->phase;
+        st->last_sub_phase = st->model_sub_phase;
         st->last_pct = pct;
         modules_render_frame(st);
     }
+}
+
+void modules_model_detail_progress(size_t part, size_t total_parts,
+                                   enum capyai_fg_stage_phase phase,
+                                   size_t cur_bytes, size_t total_bytes,
+                                   void *ctx) {
+    struct modules_ui_state *st = (struct modules_ui_state *)ctx;
+    if (!st) return;
+    st->phase = MODULES_PHASE_MODEL_PARTS;
+    st->model_part_done = part;
+    st->model_part_total = total_parts;
+    st->dl_cur = part;
+    st->dl_total = total_parts;
+    st->model_sub_phase = (int)phase;
+    st->sub_cur = cur_bytes;
+    st->sub_total = total_bytes;
+    cstring_copy(st->cur_name, sizeof(st->cur_name), "FunctionGemma");
+    modules_maybe_render(st);
 }
 
 /* capypkg per-package install observer: fine phase + byte-level download

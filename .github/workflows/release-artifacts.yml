@@ -144,7 +144,11 @@ jobs:
             --proto-redir '=https' --connect-timeout 10 --max-time 30 --retry 2 \
             --max-filesize 1048576 --output build/functiongemma-release-manifest.json \
             "${ORIGIN}manifest.json"
-          printf '%s  %s\n' "$HASH" build/functiongemma-release-manifest.json | sha256sum -c -
+          python3 ../CapyAI/tools/functiongemma_bundle.py delivery-manifest \
+            --origin build/functiongemma-release-manifest.json \
+            --selector-dir ../CapyAI/capyai/data/selector-full-v2 \
+            --output build/functiongemma-installed-manifest.json
+          printf '%s  %s\n' "$HASH" build/functiongemma-installed-manifest.json | sha256sum -c -
           printf 'CAPYAI_FG_BUNDLE_BASE=%s\n' "$ORIGIN" >> "$GITHUB_ENV"
 
       - name: Validate build and produce ISO

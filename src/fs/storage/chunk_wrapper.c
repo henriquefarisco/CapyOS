@@ -1,14 +1,17 @@
 #include "fs/block.h"
 #include "kernel/log/klog.h"
 #ifndef UNIT_TEST
-#include "kernel/scheduler.h"
+#include "kernel/spinlock.h"
 #endif
 #include "memory/kmem.h"
 
 struct chunk_ctx {
+    struct block_device_ops ops;
     struct block_device *lower;
     uint32_t ratio;        // chunk_size / lower->block_size
-    volatile int operation_busy;
+#ifndef UNIT_TEST
+    struct mutex op_lock;
+#endif
 };
 
 /* Slice 3E.4.C (2026-05-25) — local `dbg_putc`/`dbg_puts`/`dbg_hex32`
@@ -20,17 +23,17 @@ struct chunk_ctx {
 
 static void chunk_operation_begin(struct chunk_ctx *ctx) {
 #ifndef UNIT_TEST
-    /* Foreground raw I/O and encrypted worker I/O can share this wrapper. */
-    scheduler_preempt_disable();
+    mutex_lock(&ctx->op_lock);
+#else
+    (void)ctx;
 #endif
-    while (__sync_lock_test_and_set(&ctx->operation_busy, 1))
-        __asm__ volatile("pause" ::: "memory");
 }
 
 static void chunk_operation_end(struct chunk_ctx *ctx) {
-    __sync_lock_release(&ctx->operation_busy);
 #ifndef UNIT_TEST
-    scheduler_preempt_enable();
+    mutex_unlock(&ctx->op_lock);
+#else
+    (void)ctx;
 #endif
 }
 
@@ -68,6 +71,14 @@ static int chunk_write(void *ctx, uint32_t block_no, const void *buffer){
     uint32_t start = block_no * c->ratio;
     int rc = 0;
     chunk_operation_begin(c);
+    if (c->lower->ops && c->lower->ops->write_run_ex &&
+        c->ratio > 1 && c->lower->ops->write_run_max > 1) {
+        rc = block_device_write_run(c->lower, start, c->ratio, src);
+        chunk_operation_end(c);
+        if (rc != 0)
+            klog_hex(KLOG_WARN, "[chunk] contiguous write fail blk=", (uint64_t)block_no);
+        return rc;
+    }
     for (uint32_t i = 0; i < c->ratio; ++i){
         if (block_device_write(c->lower, start + i, src + i * c->lower->block_size) != 0) {
             klog_hex(KLOG_WARN, "[chunk] write fail blk=", (uint64_t)block_no);
@@ -80,6 +91,30 @@ static int chunk_write(void *ctx, uint32_t block_no, const void *buffer){
     }
     chunk_operation_end(c);
     return rc;
+}
+
+static enum block_io_error_class chunk_read_run_ex(void *ctx, uint32_t first,
+                                                   uint32_t count, void *buffer) {
+    struct chunk_ctx *c = (struct chunk_ctx *)ctx;
+    int rc = -1;
+    if (!c || !c->lower || !count || count > (0xFFFFFFFFu / c->ratio))
+        return BLOCK_IO_ERR_PERMANENT;
+    chunk_operation_begin(c);
+    rc = block_device_read_run(c->lower, first * c->ratio, count * c->ratio, buffer);
+    chunk_operation_end(c);
+    return rc == 0 ? BLOCK_IO_OK : BLOCK_IO_ERR_PERMANENT;
+}
+
+static enum block_io_error_class chunk_write_run_ex(void *ctx, uint32_t first,
+                                                    uint32_t count, const void *buffer) {
+    struct chunk_ctx *c = (struct chunk_ctx *)ctx;
+    int rc = -1;
+    if (!c || !c->lower || !count || count > (0xFFFFFFFFu / c->ratio))
+        return BLOCK_IO_ERR_PERMANENT;
+    chunk_operation_begin(c);
+    rc = block_device_write_run(c->lower, first * c->ratio, count * c->ratio, buffer);
+    chunk_operation_end(c);
+    return rc == 0 ? BLOCK_IO_OK : BLOCK_IO_ERR_PERMANENT;
 }
 
 static enum block_io_error_class chunk_flush_ex(void *ctx) {
@@ -113,7 +148,9 @@ struct block_device *block_chunked_wrap(struct block_device *lower, uint32_t chu
     if (!dev || !ctx){ if (dev) kfree(dev); if (ctx) kfree(ctx); return NULL; }
     ctx->lower = lower;
     ctx->ratio = ratio;
-    ctx->operation_busy = 0;
+#ifndef UNIT_TEST
+    mutex_init(&ctx->op_lock);
+#endif
     dev->name = "chunked";
     dev->block_size = chunk_size;
     dev->block_count = lower->block_count / ctx->ratio;
@@ -123,6 +160,15 @@ struct block_device *block_chunked_wrap(struct block_device *lower, uint32_t chu
         return NULL;
     }
     dev->ctx = ctx;
-    dev->ops = block_device_supports_flush(lower) ? &chunk_flush_ops : &chunk_ops;
+    ctx->ops = block_device_supports_flush(lower) ? chunk_flush_ops : chunk_ops;
+    if (lower->ops && lower->ops->read_run_ex && lower->ops->read_run_max >= ratio) {
+        ctx->ops.read_run_ex = chunk_read_run_ex;
+        ctx->ops.read_run_max = lower->ops->read_run_max / ratio;
+    }
+    if (lower->ops && lower->ops->write_run_ex && lower->ops->write_run_max >= ratio) {
+        ctx->ops.write_run_ex = chunk_write_run_ex;
+        ctx->ops.write_run_max = lower->ops->write_run_max / ratio;
+    }
+    dev->ops = &ctx->ops;
     return dev;
 }

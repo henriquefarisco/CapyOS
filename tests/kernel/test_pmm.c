@@ -68,6 +68,32 @@ void test_pmm_is_free(void) {
   else { FAIL("page should be free"); }
 }
 
+void test_pmm_high_region_and_bounds(void) {
+  TEST("pmm_init supports RAM above 256 MiB");
+  test_regions[0].base = 0x20000000ULL; /* 512 MiB */
+  test_regions[0].length = 0x400000ULL; /* 4 MiB */
+  test_regions[0].type = 1;
+  pmm_init(test_regions, 1);
+  struct pmm_stats st;
+  pmm_stats_get(&st);
+  uint64_t p = pmm_alloc_page();
+  if (st.total_pages > (64u * 1024u) && p >= 0x20000000ULL &&
+      p < 0x20400000ULL) {
+    PASS();
+  } else {
+    FAIL("high region page alloc failed");
+  }
+  pmm_free_page(p);
+
+  TEST("pmm_alloc_page reuses freed low hint");
+  if (pmm_alloc_page() == p) { PASS(); }
+  else { FAIL("hint reuse mismatch"); }
+
+  TEST("pmm_alloc_pages rejects oversized count");
+  if (pmm_alloc_pages(PMM_BITMAP_SIZE_PAGES + 1u) == 0) { PASS(); }
+  else { FAIL("oversized alloc succeeded"); }
+}
+
 int test_pmm_run(void) {
   printf("[test_pmm]\n");
   tests_run = 0;
@@ -76,6 +102,7 @@ int test_pmm_run(void) {
   test_pmm_alloc_free();
   test_pmm_alloc_pages();
   test_pmm_is_free();
+  test_pmm_high_region_and_bounds();
   printf("  %d/%d passed\n", tests_passed, tests_run);
   return tests_run - tests_passed;
 }

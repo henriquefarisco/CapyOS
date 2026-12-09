@@ -54,16 +54,15 @@ repository. CapyOS now follows a single active execution track focused on
 
 ## 4. Storage and filesystem stack
 
-- `fs/block`: generic block-device interface.
+- `fs/block`: generic block-device interface with `64 KiB` (`16 × 4 KiB` / `128 × 512 B`) contiguous `read_run_ex` and `write_run_ex` batching (`AHCI`, Hyper-V `StorVSC` 16-page GPA-direct DMA, `chunk_wrapper`, `offset_wrapper`, and `crypt_aes_xts`).
 - `fs/storage/*`: wrappers (offset/chunk), partition parser, base block device.
-- `fs/cache/buffer_cache.c`: buffered block cache and sync.
-- `fs/capyfs/capyfs.c`: native CAPYFS implementation.
-- `fs/vfs/vfs.c`: path resolution, dentries, metadata and permission checks.
+- `fs/cache/buffer_cache.c`: buffered block cache, range invalidation/sync, and full-block `skip_zero` fast path.
+- `fs/capyfs/v3/*`: default **CapyFS v3 (`CPY3`)** 64-bit extent filesystem for new encrypted `DATA` volumes (`128 MiB` Allocation Groups with `summary_l1` bitmaps, dynamic 64-inode chunks of `256 B` inodes, inline small files `<= 128 B`, 3-level Merkle B+Tree extents authenticated with `HMAC-SHA256` + `CRC32C`, $O(\text{extents})$ CoW `reflink`, keyed `SipHash-2-4` directory indexing, Ping-Pong + Tail superblocks, and non-destructive `v2 -> v3` migration).
+- `fs/capyfs/runtime/*`: backward-compatible **CapyFS v2** mount/runtime with explicit 32-block WAL reservation, pre-root WAL replay, and clean `ENOSPC` rollback.
+- `fs/fsck/fsck_v3_streaming.c`: constant-memory (`<= 256 KiB`, `156,336 B` measured) 32-AG windowed streaming checker and repair engine.
+- `fs/vfs/vfs.c`: 64-bit VFS (`size`, `position`, `vfs_seek`, `vfs_truncate`, `vfs_fsync`, `vfs_clonefile`), dentries, metadata, and permission checks.
 
-CAPYFS uses:
-- superblock + inode bitmap + block bitmap
-- inode with direct pointers + one indirect pointer
-- fixed-size dir entries (`CAPYFS_NAME_MAX`)
+See [`capyfs-v3-architecture.md`](capyfs-v3-architecture.md) for the full on-disk specification and comparative proofs.
 
 Current runtime rule:
 - prefer the logical `DATA` partition handle when probe succeeds

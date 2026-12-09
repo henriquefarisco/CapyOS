@@ -49,6 +49,8 @@ static int fail_rename_call;
 static int rename_calls;
 static int fail_write_call;
 static int write_calls;
+static int fail_clonefile;
+static int clonefile_calls;
 static size_t max_write_chunk;
 static int last_vfs_error;
 
@@ -116,6 +118,8 @@ static void reset_vfs(void) {
     rename_calls = 0;
     fail_write_call = 0;
     write_calls = 0;
+    fail_clonefile = 0;
+    clonefile_calls = 0;
     max_write_chunk = 0u;
     last_vfs_error = VFS_OK;
     (void)add_node("/", VFS_MODE_DIR, NULL);
@@ -197,7 +201,17 @@ static int safe_text(const char *text, int required) {
 }
 
 int capyai_typed_dispatch_valid(const struct capy_ai_output *out) {
-    if (!out || out->risk != CAPY_AI_RISK_WRITE_FILE || !safe_path(out->path))
+    if (!out) return 0;
+    if (strcmp(out->action, "file_read") == 0)
+        return out->risk == CAPY_AI_RISK_READ_ONLY && !strcmp(out->command, "print-file") &&
+               safe_path(out->path) && !out->content[0];
+    if (strcmp(out->action, "dir_list") == 0)
+        return out->risk == CAPY_AI_RISK_READ_ONLY && !strcmp(out->command, "list") &&
+               (!out->path[0] || safe_path(out->path)) && !out->content[0];
+    if (strcmp(out->action, "dir_find") == 0)
+        return out->risk == CAPY_AI_RISK_READ_ONLY && !strcmp(out->command, "hunt-dir") &&
+               safe_path(out->path) && !out->content[0];
+    if (out->risk != CAPY_AI_RISK_WRITE_FILE || !safe_path(out->path))
         return 0;
     if (strcmp(out->action, "file_create") == 0 &&
         strcmp(out->command, "touch") == 0)
@@ -205,9 +219,15 @@ int capyai_typed_dispatch_valid(const struct capy_ai_output *out) {
     if (strcmp(out->action, "file_edit_text") == 0 &&
         strcmp(out->command, "file-edit") == 0)
         return safe_text(out->content, 1);
-    if (strcmp(out->action, "file_move") == 0 &&
-        strcmp(out->command, "move") == 0)
+    if ((strcmp(out->action, "file_move") == 0 && strcmp(out->command, "move") == 0) ||
+        (strcmp(out->action, "file_copy") == 0 && strcmp(out->command, "clone") == 0))
         return safe_path(out->content);
+    if ((strcmp(out->action, "dir_create") == 0 && strcmp(out->command, "mkdir") == 0) ||
+        (strcmp(out->action, "dir_delete") == 0 && strcmp(out->command, "kill-dir") == 0))
+        return !out->content[0];
+    if (strcmp(out->action, "file_delete") == 0 &&
+        strcmp(out->command, "kill-file") == 0)
+        return out->content[0] == '\0';
     return 0;
 }
 
@@ -280,6 +300,17 @@ long vfs_write(struct file *file, const void *buffer, size_t size) {
     return (long)size;
 }
 
+int vfs_rmdir(const char *path) {
+    struct mem_node *node = find_node(path);
+    if (!node || node->mode != VFS_MODE_DIR) return -1;
+    size_t len = strlen(path);
+    for (size_t i = 0; i < MEM_NODE_COUNT; ++i)
+        if (nodes[i].used && strncmp(path, nodes[i].path, len) == 0 &&
+            nodes[i].path[len] == '/') return -1;
+    memset(node, 0, sizeof(*node));
+    return 0;
+}
+
 int vfs_unlink(const char *path) {
     struct mem_node *node = find_node(path);
     if (!node || (node->mode & VFS_MODE_FILE) == 0u) return -1;
@@ -295,6 +326,46 @@ int vfs_rename(const char *source, const char *destination) {
         !node || find_node(destination) ||
         !parent_is_directory(destination) ||
         copy_string(node->path, sizeof(node->path), destination) != 0) return -1;
+    return 0;
+}
+
+int vfs_clonefile(const char *src_path, const char *dst_path) {
+    struct mem_node *src = find_node(src_path), *dst;
+    clonefile_calls++;
+    if (fail_clonefile) { last_vfs_error = VFS_ERR_UNSUPPORTED; return -1; }
+    if (!src || (src->mode & VFS_MODE_FILE) == 0u || find_node(dst_path) ||
+        !parent_is_directory(dst_path)) {
+        last_vfs_error = VFS_ERR_IO;
+        return -1;
+    }
+    dst = add_node(dst_path, VFS_MODE_FILE, NULL);
+    if (!dst) return -1;
+    memcpy(dst->data, src->data, src->size);
+    dst->size = src->size;
+    dst->metadata = src->metadata;
+    last_vfs_error = VFS_OK;
+    return 0;
+}
+
+int vfs_listdir(const char *path, vfs_iter_cb cb, void *ctx) {
+    struct mem_node *dir = find_node(path);
+    size_t plen = path ? strlen(path) : 0u;
+    if (!dir || (dir->mode & VFS_MODE_DIR) == 0u || !cb) {
+        last_vfs_error = VFS_ERR_NOT_DIRECTORY;
+        return -1;
+    }
+    for (size_t i = 0u; i < MEM_NODE_COUNT; ++i) {
+        if (!nodes[i].used || strcmp(nodes[i].path, path) == 0) continue;
+        const char *p = nodes[i].path;
+        if (plen == 1u && path[0] == '/') {
+            if (p[0] == '/' && !strchr(p + 1u, '/')) {
+                if (cb(p + 1u, nodes[i].mode, ctx) != 0) return -1;
+            }
+        } else if (strncmp(p, path, plen) == 0 && p[plen] == '/' &&
+                   !strchr(p + plen + 1u, '/')) {
+            if (cb(p + plen + 1u, nodes[i].mode, ctx) != 0) return -1;
+        }
+    }
     return 0;
 }
 
@@ -471,6 +542,18 @@ static void test_create_and_append(struct shell_context *ctx) {
               strcmp(node_text("/workspace/docs/notes.txt"),
                      "primeira linha\nsegunda linha\nterceira linha\n") == 0,
           "append does not duplicate a newline already present");
+
+    call = call_for("file_delete", "kill-file", "docs/notes.txt", "");
+    CHECK(dispatch(ctx, &call, detail) == 0 &&
+              find_node("/workspace/docs/notes.txt") == NULL &&
+              strcmp(detail, "arquivo removido: /workspace/docs/notes.txt") == 0,
+          "typed delete removes existing file inside user home");
+
+    last_vfs_error = VFS_ERR_PERMISSION_DENIED;
+    CHECK(dispatch(ctx, &call, detail) != 0 &&
+              strstr(detail, "arquivo nao encontrado") != NULL &&
+              strstr(detail, "permission denied") == NULL,
+          "missing file delete reports accurate detail instead of stale VFS error");
 }
 
 static void test_move_and_rename(struct shell_context *ctx) {
@@ -536,10 +619,24 @@ static void test_invalid_inputs_and_failures(struct shell_context *ctx) {
     char long_path[CAPY_AI_STR_MAX];
 
     reset_vfs();
+    last_vfs_error = VFS_ERR_PERMISSION_DENIED;
     call = call_for("file_create", "touch", "docs/program.bin", "binary");
     CHECK(dispatch(ctx, &call, detail) != 0 &&
-              !find_node("/workspace/docs/program.bin"),
-          "create rejects unsupported file extensions");
+              !find_node("/workspace/docs/program.bin") &&
+              strstr(detail, "extensao nao suportada") != NULL &&
+              strstr(detail, "permission denied") == NULL,
+          "create rejects unsupported file extensions without leaking stale permission error");
+
+    call = call_for("file_delete", "kill-file", "/system/escape.txt", "");
+    CHECK(dispatch(ctx, &call, detail) != 0 &&
+              strstr(detail, "fora da pasta do usuario") != NULL,
+          "typed delete blocks paths outside user home");
+
+    call = call_for("file_delete", "kill-file", "docs", "");
+    CHECK(dispatch(ctx, &call, detail) != 0 &&
+              find_node("/workspace/docs") != NULL &&
+              strstr(detail, "diretorio") != NULL,
+          "typed delete refuses directories");
 
     call = call_for("file_create", "touch", "docs/../escape.txt", "blocked");
     CHECK(dispatch(ctx, &call, detail) != 0 &&
@@ -644,8 +741,46 @@ int main(void) {
               capyai_native_file_dispatch(&ctx, NULL, detail, sizeof(detail)) != 0,
           "NULL context and call fail closed");
 
+    call = call_for("dir_create", "mkdir", "projetos", "");
+    (void)add_node("/workspace/nota.txt", VFS_MODE_FILE, "resumo da semana");
+    struct capy_ai_output read = call_for("file_read", "print-file", "nota.txt", "");
+    read.risk = CAPY_AI_RISK_READ_ONLY;
+    CHECK(dispatch(&ctx, &read, detail) == 0 && !strcmp(detail, "resumo da semana"),
+          "typed read returns the contents of the requested file");
+    CHECK(capyai_native_file_dispatch(&ctx, &read, detail, 8) == 0 && !strcmp(detail, "resu..."),
+          "bounded read marks a truncated preview");
+    CHECK(dispatch(&ctx, &call, detail) == 0 && shell_path_is_dir("/workspace/projetos"),
+          "typed mkdir creates directory under home");
+    call = call_for("dir_delete", "kill-dir", "projetos", "");
+    CHECK(dispatch(&ctx, &call, detail) == 0 && !find_node("/workspace/projetos"),
+          "typed rmdir removes empty directory");
+    call = call_for("dir_delete", "kill-dir", "/workspace", "");
+    CHECK(dispatch(&ctx, &call, detail) != 0, "cannot remove home directory");
     test_create_and_append(&ctx);
     test_move_and_rename(&ctx);
+    {
+        reset_vfs();
+        (void)add_node("/workspace/docs/orig.txt", VFS_MODE_FILE, "clone-body");
+        call = call_for("file_copy", "clone", "docs/orig.txt", "docs/dup.txt");
+        CHECK(dispatch(&ctx, &call, detail) == 0 && clonefile_calls == 1 &&
+                  strcmp(node_text("/workspace/docs/dup.txt"), "clone-body") == 0,
+              "typed copy uses CoW vfs_clonefile when available");
+        fail_clonefile = 1;
+        call = call_for("file_copy", "clone", "docs/orig.txt", "archive/");
+        CHECK(dispatch(&ctx, &call, detail) == 0 &&
+                  strcmp(node_text("/workspace/archive/orig.txt"), "clone-body") == 0,
+              "typed copy falls back to temp-copy+rename when clonefile is unsupported");
+        call = call_for("dir_list", "list", "docs", "");
+        call.risk = CAPY_AI_RISK_READ_ONLY;
+        CHECK(dispatch(&ctx, &call, detail) == 0 && strstr(detail, "orig.txt") != NULL &&
+                  strstr(detail, "dup.txt") != NULL,
+              "typed dir_list returns entries in user folder");
+        call = call_for("dir_find", "hunt-dir", "orig", "");
+        call.risk = CAPY_AI_RISK_READ_ONLY;
+        CHECK(dispatch(&ctx, &call, detail) == 0 &&
+                  strstr(detail, "docs/orig.txt") != NULL,
+              "typed dir_find locates matching files under user home");
+    }
     test_invalid_inputs_and_failures(&ctx);
 
     if (failures == 0) {

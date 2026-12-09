@@ -130,8 +130,8 @@ int worker_pool_submit(uint32_t pool_id, worker_fn func, void *arg) {
   item->result = 0;
   pool->head = (pool->head + 1) % WORKER_QUEUE_MAX;
   pool->count++;
-  spin_unlock_irqrestore(&pool->lock, flags);
   task_unblock_channel(pool);
+  spin_unlock_irqrestore(&pool->lock, flags);
   return 0;
 }
 
@@ -175,6 +175,6 @@ void worker_pool_shutdown(uint32_t pool_id) {
   if (pool_id >= pool_count) return;
   spin_lock_irqsave(&pools[pool_id].lock, &flags);
   pools[pool_id].running = 0;
-  spin_unlock_irqrestore(&pools[pool_id].lock, flags);
   task_unblock_channel(&pools[pool_id]);
+  spin_unlock_irqrestore(&pools[pool_id].lock, flags);
 }

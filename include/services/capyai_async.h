@@ -42,6 +42,13 @@ struct capyai_async_request {
 };
 
 #define CAPYAI_ASYNC_REQUEST_ABI_V2 2u
+#define CAPYAI_ASYNC_REQUEST_ABI_V3 3u
+
+enum capyai_async_mode {
+  CAPYAI_ASYNC_MODE_INTENT = 0,
+  CAPYAI_ASYNC_MODE_EXECUTE_PLAN = 1,
+  CAPYAI_ASYNC_MODE_PRELOAD_MODEL = 2
+};
 
 /* Additive typed request.  struct_size permits future tail extension while
  * submit_v2 rejects truncated or mismatched callers before copying data. */
@@ -53,6 +60,18 @@ struct capyai_async_request_v2 {
   void *typed_dispatch_ctx;
 };
 
+/* TaskPlan v1 + model-warmup request extension. */
+struct capyai_async_request_v3 {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  struct capyai_async_request_v2 v2;
+  uint32_t mode; /* enum capyai_async_mode */
+  uint32_t user_id;
+  uint64_t now_ms;
+  struct capyai_sequence_proposal_v1 proposal;
+  struct capyai_capability_grant_v1 grant;
+};
+
 struct capyai_async_response {
   uint64_t job_id;
   uint64_t client_generation;
@@ -61,6 +80,10 @@ struct capyai_async_response {
   struct capyai_exec_result result;
   struct capyai_session session;
   char summary[CAPYAI_SUMMARY_MAX];
+  uint32_t mode;
+  uint8_t has_plan_proposal;
+  struct capyai_sequence_proposal_v1 proposal;
+  struct capyai_policy_result_v1 policy;
 };
 
 /* One bounded job slot backed by one persistent kernel worker.  Requests and
@@ -70,6 +93,8 @@ int capyai_async_init(void);
 int capyai_async_submit(const struct capyai_async_request *request,
                         uint64_t *out_job_id);
 int capyai_async_submit_v2(const struct capyai_async_request_v2 *request,
+                           uint64_t *out_job_id);
+int capyai_async_submit_v3(const struct capyai_async_request_v3 *request,
                            uint64_t *out_job_id);
 /* Returns 1 and consumes a completed response, 0 while pending, or a negative
  * enum capyai_async_result on invalid/stale input. */

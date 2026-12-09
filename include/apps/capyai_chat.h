@@ -35,14 +35,17 @@ struct capyai_chat_app {
     int msg_count;
     char input[CAPYAI_CHAT_INPUT_MAX];
     int input_len;
-    /* permission toggles = the three buttons; map to capyai_perms */
+    /* permission toggles = the three buttons; persisted per user */
     int allow_write;
     int allow_delete;
     int allow_system;
     char last_file[CAPYAI_CHAT_LAST_FILE_MAX];
     uint32_t turns;
+    uint8_t clarify_kind;
+    char clarify_target[CAPYAI_CHAT_LAST_FILE_MAX];
     char pending_intent[CAPYAI_CHAT_INPUT_MAX];
     int pending;
+    uint8_t awaiting_plan_confirm;
     uint64_t generation;
     uint64_t job_id;
 };
@@ -52,9 +55,10 @@ struct capyai_chat_app {
  * allocated.  Callers must surface that failure to the user. */
 int capyai_chat_open(void);
 
-/* Initialize the persistent one-thread service after the desktop has joined
- * the scheduler. Idempotent across close/reopen cycles. */
+/* Initialize the persistent one-thread service on demand when the user opens
+ * CapyAI. Idempotent across close/reopen cycles. */
 int capyai_chat_runtime_init(void);
+int capyai_chat_runtime_is_ready(void);
 
 /* True while the shared slot is queued, running or awaiting foreground
  * collection. Desktop teardown is deferred until this becomes false. */
@@ -70,6 +74,10 @@ void capyai_chat_pump(void);
  * worker while production builds contain no smoke state or branches. */
 int capyai_chat_smoke_start(void);
 void capyai_chat_smoke_note_frame(void);
+#endif
+
+#ifdef CAPYOS_FUNCTIONGEMMA_SMOKE
+void capyai_chat_gui_plan_smoke_arm(void);
 #endif
 
 #endif /* APPS_CAPYAI_CHAT_H */

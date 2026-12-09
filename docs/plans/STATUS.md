@@ -1,17 +1,11 @@
 # CapyOS — Status executivo
 
-**Release candidata 0.11.5+20261130 (2026-11-30):** consolida compatibilidade completa em
-Hyper-V Geração 2 (`StorVSC`, `NetVSC`/RNDIS com normalização `WinNAT`, DHCP/DNS/HTTPS,
-teclado/mouse `SynthHID`, relógio UEFI/RTC, `capy wizard`) e mapeamento BAR64 NVMe Intel,
-com suíte unitária Hyper-V/UEFI/RTC/SNP integrada ao `make test` e preservação integral de ABIs
-e pins (`CapyUI v2.27.0`, `CapyCodecs v0.1.1`, `capyos-base-v3-r2`). A Latest imutável publicada
-anterior permanece `0.11.4+20261117` até a promoção assinada.
-[Notas 0.11.5](../releases/capyos-0.11.5+20261130.md) |
-[Evidência Gen2](../operations/hyperv-gen2-desktop-rede-20261129.md) |
-[Validação Intel e Hyper-V](../operations/intel-hyperv-baseline-20261119.md) |
-[Evidência 0.11.4](../releases/capyos-0.11.4+20261117.md).
+**Release candidata 0.13.0+20261209 (2026-12-09):** consolida CapyFS v3 (`CPY3` 64-bit, extents B+ Merkle, CoW `reflink`, `fsck` streaming e migração `v2 -> v3`), `CapyAI v0.3.1` (`FunctionGemma selector-full-v2` e `TaskPlan v1`), `CapyUI v2.28.0` (`TaskPlan v1`, indicador real de bateria no tray e responsividade de cursor/I/O) e as fatias **Etapa 11B + 11C + 11D** (avaliador AML ACPI limitado, EC somente leitura, bateria/AC/thermal e ACPI S3 Suspend-to-RAM/Resume com restauração AHCI BAR5 validado em QEMU/OVMF). Preserva ABIs `capyos-base-v3`, `capy-ui-widget v2.22` e `capy-ui-desktop-session v1`. WiFi 802.11 + WPA2/WPA3 e aceite em VMware/hardware físico seguem abertos antes do fechamento completo da Etapa 11.
+[Notas 0.13.0+20261209](../releases/capyos-0.13.0+20261209.md) |
+[Evidência 11B+11C](../operations/etapa11b-acpi-aml-battery-20261207.md) |
+[Evidência 11D S3](../operations/etapa11d-acpi-s3-suspend-20261209.md).
 
-**Data:** 2026-11-30 | **Versao alvo:** `0.11.5+20261130` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop comum
+**Data:** 2026-12-09 | **Versao alvo:** `0.13.0+20261209` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop comum
 
 > **Fonte de verdade:** [`active/capyos-master-plan.md`](active/capyos-master-plan.md).
 > **Implementação finalizada (alpha.93):**

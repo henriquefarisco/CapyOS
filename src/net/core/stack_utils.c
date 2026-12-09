@@ -4,18 +4,11 @@
 #include <stdint.h>
 
 void net_stack_mem_zero(void *ptr, size_t len) {
-  uint8_t *p = (uint8_t *)ptr;
-  for (size_t i = 0; i < len; ++i) {
-    p[i] = 0;
-  }
+  if (ptr && len) __builtin_memset(ptr, 0, len);
 }
 
 void net_stack_mem_copy(void *dst, const void *src, size_t len) {
-  uint8_t *d = (uint8_t *)dst;
-  const uint8_t *s = (const uint8_t *)src;
-  for (size_t i = 0; i < len; ++i) {
-    d[i] = s[i];
-  }
+  if (dst && src && len) __builtin_memcpy(dst, src, len);
 }
 
 uint16_t net_stack_htons16(uint16_t v) {
@@ -32,20 +25,40 @@ uint16_t net_stack_ntohs16(uint16_t v) { return net_stack_htons16(v); }
 uint32_t net_stack_ntohl32(uint32_t v) { return net_stack_htonl32(v); }
 
 uint16_t net_stack_checksum16(const uint8_t *data, size_t len) {
-  uint32_t sum = 0;
+  uint64_t sum = 0;
+  while (len >= 8) {
+    uint64_t w = 0;
+    __builtin_memcpy(&w, data, 8);
+    sum += w;
+    if (sum < w) sum++;
+    data += 8;
+    len -= 8;
+  }
+  while (len >= 4) {
+    uint32_t w = 0;
+    __builtin_memcpy(&w, data, 4);
+    sum += w;
+    if (sum < w) sum++;
+    data += 4;
+    len -= 4;
+  }
   while (len >= 2) {
-    uint16_t word = (uint16_t)(((uint16_t)data[0] << 8) | data[1]);
-    sum += word;
+    uint16_t w = 0;
+    __builtin_memcpy(&w, data, 2);
+    sum += w;
+    if (sum < w) sum++;
     data += 2;
     len -= 2;
   }
   if (len) {
-    sum += (uint16_t)((uint16_t)data[0] << 8);
+    uint16_t tail = (uint16_t)data[0];
+    sum += tail;
+    if (sum < tail) sum++;
   }
   while (sum >> 16) {
     sum = (sum & 0xFFFFu) + (sum >> 16);
   }
-  return (uint16_t)(~sum);
+  return (uint16_t)(~net_stack_ntohs16((uint16_t)sum));
 }
 
 static void (*g_net_yield_hook)(void) = (void *)0;
@@ -66,15 +79,23 @@ uint64_t net_stack_clock_ticks_100hz(void) {
   return UINT64_MAX;
 }
 
-void net_stack_delay_approx_1ms(void) {
-  if (g_net_yield_hook) g_net_yield_hook();
+void net_stack_delay_us(uint64_t us) {
+  if (us >= 50ULL && g_net_yield_hook) {
+    g_net_yield_hook();
+  }
   if (x64_timebase_wait_us) {
-    x64_timebase_wait_us(1000ULL);
+    x64_timebase_wait_us(us);
     return;
   }
-  for (volatile uint32_t i = 0; i < 6000u; ++i) {
+  uint64_t loops = us * 6ULL;
+  if (loops == 0ULL) loops = 60ULL;
+  for (volatile uint64_t i = 0; i < loops; ++i) {
     __asm__ volatile("pause");
   }
+}
+
+void net_stack_delay_approx_1ms(void) {
+  net_stack_delay_us(1000ULL);
 }
 
 void net_ipv4_format(uint32_t ip, char out[16]) {

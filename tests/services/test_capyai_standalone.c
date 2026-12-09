@@ -110,6 +110,34 @@ static const char TYPED_MOVE_MODEL[] =
     "T -50000 arquivo\n"
     "E\n";
 
+static const char TYPED_CREATE_DELETE_MODEL[] =
+    "capyaicore 0\n"
+    "scale 1000000\n"
+    "labels 2\n"
+    "L 0\n"
+    "prior -100000\n"
+    "negdenom -500000\n"
+    "action file_create\n"
+    "command touch\n"
+    "risk write_file\n"
+    "path\n"
+    "clar 0\n"
+    "question\n"
+    "T -50000 criar\n"
+    "T -50000 txt\n"
+    "E\n"
+    "L 1\n"
+    "prior -100000\n"
+    "negdenom -500000\n"
+    "action file_delete\n"
+    "command kill-file\n"
+    "risk write_file\n"
+    "path\n"
+    "clar 0\n"
+    "question\n"
+    "T -50000 excluir\n"
+    "E\n";
+
 static int g_fail = 0;
 static int g_dispatch_calls = 0;
 static int g_dispatch_rc = 0;
@@ -367,6 +395,46 @@ int main(void) {
                   plan.decision == CAPYAI_DECISION_NEEDS_CLARIFICATION &&
                   g_typed_dispatch_calls == 0,
               "missing edit content asks clarification before dispatch");
+
+        {
+            struct capyai_perms delete_only = {0, 1, 0};
+            g_typed_dispatch_calls = 0;
+            CHECK(capyai_execute_intent_v2(
+                      TYPED_CREATE_DELETE_MODEL,
+                      sizeof(TYPED_CREATE_DELETE_MODEL) - 1u,
+                      "criar um txt chamado rascunho com texto ideia inicial",
+                      "capy", "capysh", &write_ok, &typed_session,
+                      fake_dispatch, NULL, fake_typed_dispatch, NULL, &plan,
+                      &typed_result) == 0 &&
+                      typed_result.rc == 0 &&
+                      strcmp(g_typed_path, "rascunho.txt") == 0 &&
+                      strcmp(g_typed_content, "ideia inicial") == 0 &&
+                      strcmp(typed_session.last_file, "rascunho.txt") == 0,
+                  "extensionless txt create normalizes to .txt and notes last_file");
+
+            CHECK(capyai_execute_intent_v2(
+                      TYPED_CREATE_DELETE_MODEL,
+                      sizeof(TYPED_CREATE_DELETE_MODEL) - 1u,
+                      "excluir rascunho.txt", "capy", "capysh", &write_ok,
+                      &typed_session, fake_dispatch, NULL, fake_typed_dispatch,
+                      NULL, &plan, &typed_result) == 0 &&
+                      plan.decision == CAPYAI_DECISION_BLOCKED_RISK &&
+                      g_typed_dispatch_calls == 1,
+                  "delete remains blocked when only allow_write is enabled");
+
+            CHECK(capyai_execute_intent_v2(
+                      TYPED_CREATE_DELETE_MODEL,
+                      sizeof(TYPED_CREATE_DELETE_MODEL) - 1u,
+                      "excluir rascunho.txt", "capy", "capysh", &delete_only,
+                      &typed_session, fake_dispatch, NULL, fake_typed_dispatch,
+                      NULL, &plan, &typed_result) == 0 &&
+                      plan.decision == CAPYAI_DECISION_ALLOWED &&
+                      typed_result.rc == 0 &&
+                      g_typed_dispatch_calls == 2 &&
+                      strcmp(g_typed_path, "rascunho.txt") == 0 &&
+                      typed_session.last_file[0] == '\0',
+                  "delete succeeds with allow_delete alone and clears deleted last_file");
+        }
     }
 
     /* 1080p contract: backbuffer + taskbar + initial terminal + CapyAI must

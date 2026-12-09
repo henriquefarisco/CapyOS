@@ -35,6 +35,7 @@
 
 #include "fs/block.h"
 #include "fs/capyfs.h"
+#include "fs/capyfs_v3.h"
 #include "security/crypt.h"
 #include "security/volume_header.h"
 
@@ -231,6 +232,9 @@ static int vp_capyfs_plain_super_valid(const uint8_t *super,
   if (!super) {
     return 0;
   }
+  if (vp_get_u32_le(super + 0) == CAPYFS_V3_MAGIC) {
+    return capyfs_v3_super_bytes_valid(super, (uint64_t)visible_blocks);
+  }
   block_count = vp_get_u32_le(super + 12);
   inode_count = vp_get_u32_le(super + 16);
   bmap_start = vp_get_u32_le(super + 20);
@@ -247,9 +251,7 @@ static int vp_capyfs_plain_super_valid(const uint8_t *super,
   block_bitmap_blocks = (block_count + bits_per_block - 1u) / bits_per_block;
   inode_bitmap_blocks = (inode_count + bits_per_block - 1u) / bits_per_block;
   inode_table_blocks =
-      (inode_count * (uint32_t)sizeof(struct capy_inode_disk) +
-       CAPYFS_BLOCK_SIZE - 1u) /
-      CAPYFS_BLOCK_SIZE;
+      capyfs_inode_table_blocks(inode_count, CAPYFS_BLOCK_SIZE);
   if (bmap_start != 1u) {
     return 0;
   }
@@ -259,8 +261,12 @@ static int vp_capyfs_plain_super_valid(const uint8_t *super,
   if (inode_start != imap_start + inode_bitmap_blocks) {
     return 0;
   }
-  if (data_start != inode_start + inode_table_blocks) {
-    return 0;
+  {
+    uint32_t meta_end = inode_start + inode_table_blocks;
+    if (data_start != meta_end &&
+        data_start != meta_end + CAPYFS_JOURNAL_RESERVED_BLOCKS) {
+      return 0;
+    }
   }
   return data_start < block_count;
 }

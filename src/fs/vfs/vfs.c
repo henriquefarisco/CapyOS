@@ -1,5 +1,6 @@
 /* vfs.c: VFS root state, dentry tree, and metadata defaults. */
 #include "fs/vfs.h"
+#include "fs/block.h"
 #include "fs/capyfs.h"
 
 #include "memory/kmem.h"
@@ -331,7 +332,7 @@ struct super_block *vfs_root(void) {
     return root_sb;
 }
 
-int vfs_lookup(const char *path, struct dentry **out) {
+static int vfs_lookup_locked(const char *path, struct dentry **out) {
     if (!out) {
         return vfs_fail(VFS_ERR_INVALID_ARGUMENT);
     }
@@ -346,7 +347,7 @@ int vfs_lookup(const char *path, struct dentry **out) {
     return 0;
 }
 
-int vfs_create(const char *path, uint16_t mode, const struct vfs_metadata *meta) {
+static int vfs_create_locked(const char *path, uint16_t mode, const struct vfs_metadata *meta) {
     vfs_set_ok();
     char name[VFS_NAME_MAX];
     struct dentry *parent = vfs_resolve(path, 1, name);
@@ -366,9 +367,7 @@ int vfs_create(const char *path, uint16_t mode, const struct vfs_metadata *meta)
         return vfs_fail_last_or(VFS_ERR_IO);
     }
 
-    // Para o FS nativo atual (CAPYFS), garantimos que o conjunto de ops
-    // a ser usado ÃƒÂ© o oficial, evitando qualquer salto indevido por corrupcao.
-    if (parent->inode) {
+    if (parent->inode && !parent->inode->ops) {
         parent->inode->ops = capyfs_file_ops();
     }
     if (!parent->inode || !parent->inode->ops || !parent->inode->ops->create) {
@@ -384,8 +383,10 @@ int vfs_create(const char *path, uint16_t mode, const struct vfs_metadata *meta)
         fill_default_metadata(mode, &local_meta);
     }
     struct inode *inode = NULL;
-    // Chamada direta ao CAPYFS para evitar dependencia de ponteiros corrompidos
-    if (capyfs_create_pub(parent->inode, name, mode, &local_meta, &inode) != 0 || !inode) {
+        int create_rc = (parent->inode->ops == capyfs_file_ops())
+                        ? capyfs_create_pub(parent->inode, name, mode, &local_meta, &inode)
+                        : parent->inode->ops->create(parent->inode, name, mode, &local_meta, &inode);
+    if (create_rc != 0 || !inode) {
         return vfs_fail(VFS_ERR_IO);
     }
     struct dentry *child = dentry_alloc(name, inode, parent);
@@ -397,7 +398,7 @@ int vfs_create(const char *path, uint16_t mode, const struct vfs_metadata *meta)
     return 0;
 }
 
-struct file *vfs_open(const char *path, uint32_t flags) {
+static struct file *vfs_open_locked(const char *path, uint32_t flags) {
     vfs_set_ok();
     struct dentry *d = vfs_resolve(path, 0, NULL);
     if (!d || !d->inode) {
@@ -433,7 +434,7 @@ struct file *vfs_open(const char *path, uint32_t flags) {
     return f;
 }
 
-int vfs_close(struct file *file) {
+static int vfs_close_locked(struct file *file) {
     if (!file) {
         return -1;
     }
@@ -447,18 +448,18 @@ int vfs_close(struct file *file) {
     return 0;
 }
 
-long vfs_read(struct file *file, void *buffer, size_t size) {
+static long vfs_read_locked(struct file *file, void *buffer, size_t size) {
     if (!file || !file->dentry || !file->dentry->inode || !file->dentry->inode->ops || !file->dentry->inode->ops->read) {
         return -1;
     }
     long bytes = file->dentry->inode->ops->read(file, buffer, size);
     if (bytes > 0) {
-        file->position += (uint32_t)bytes;
+        file->position += (uint64_t)bytes;
     }
     return bytes;
 }
 
-long vfs_write(struct file *file, const void *buffer, size_t size) {
+static long vfs_write_locked(struct file *file, const void *buffer, size_t size) {
     if (!file || !file->dentry || !file->dentry->inode || !file->dentry->inode->ops || !file->dentry->inode->ops->write) {
         return -1;
     }
@@ -467,12 +468,96 @@ long vfs_write(struct file *file, const void *buffer, size_t size) {
     }
     long bytes = file->dentry->inode->ops->write(file, buffer, size);
     if (bytes > 0) {
-        file->position += (uint32_t)bytes;
+        file->position += (uint64_t)bytes;
     }
     return bytes;
 }
 
-int vfs_listdir(const char *path, vfs_iter_cb cb, void *ctx) {
+int vfs_seek(struct file *file, uint64_t position) {
+    if (!file) {
+        return vfs_fail(VFS_ERR_INVALID_ARGUMENT);
+    }
+    file->position = position;
+    vfs_set_ok();
+    return 0;
+}
+
+static int vfs_truncate_locked(const char *path, uint64_t size) {
+    vfs_set_ok();
+    if (!path) {
+        return vfs_fail(VFS_ERR_INVALID_ARGUMENT);
+    }
+    struct dentry *d = vfs_resolve(path, 0, NULL);
+    if (!d || !d->inode) {
+        return vfs_fail_last_or(VFS_ERR_NOT_FOUND);
+    }
+    if (d->inode->mode & VFS_MODE_DIR) {
+        return vfs_fail(VFS_ERR_IS_DIRECTORY);
+    }
+    if (!inode_has_permission(d->inode, VFS_PERM_WRITE)) {
+        return vfs_fail(VFS_ERR_PERMISSION_DENIED);
+    }
+    if (!d->inode->ops || !d->inode->ops->truncate) {
+        return vfs_fail(VFS_ERR_UNSUPPORTED);
+    }
+    if (d->inode->ops->truncate(d->inode, size) != 0) {
+        return vfs_fail(VFS_ERR_IO);
+    }
+    vfs_set_ok();
+    return 0;
+}
+
+static int vfs_fsync_locked(struct file *file) {
+    vfs_set_ok();
+    if (!file || !file->dentry || !file->dentry->inode) {
+        return vfs_fail(VFS_ERR_INVALID_ARGUMENT);
+    }
+    if (file->dentry->inode->ops && file->dentry->inode->ops->fsync) {
+        if (file->dentry->inode->ops->fsync(file) != 0) {
+            return vfs_fail(VFS_ERR_IO);
+        }
+    }
+    vfs_set_ok();
+    return 0;
+}
+
+static int vfs_clonefile_locked(const char *src_path, const char *dst_path) {
+    vfs_set_ok();
+    if (!src_path || !dst_path) {
+        return vfs_fail(VFS_ERR_INVALID_ARGUMENT);
+    }
+    struct dentry *src = vfs_resolve(src_path, 0, NULL);
+    if (!src || !src->inode) {
+        return vfs_fail_last_or(VFS_ERR_NOT_FOUND);
+    }
+    if (src->inode->mode & VFS_MODE_DIR) {
+        return vfs_fail(VFS_ERR_IS_DIRECTORY);
+    }
+    if (!inode_has_permission(src->inode, VFS_PERM_READ)) {
+        return vfs_fail(VFS_ERR_PERMISSION_DENIED);
+    }
+    if (!src->inode->ops || !src->inode->ops->clone_range) {
+        return vfs_fail(VFS_ERR_UNSUPPORTED);
+    }
+    struct vfs_metadata meta = {src->inode->uid, src->inode->gid, src->inode->perm};
+    int crc = vfs_create(dst_path, VFS_MODE_FILE, &meta);
+    if (crc != 0) {
+        return crc;
+    }
+    struct dentry *dst = vfs_resolve(dst_path, 0, NULL);
+    if (!dst || !dst->inode || dst->inode->sb != src->inode->sb) {
+        (void)vfs_unlink(dst_path);
+        return vfs_fail(VFS_ERR_IO);
+    }
+    if (src->inode->ops->clone_range(src->inode, dst->inode) != 0) {
+        (void)vfs_unlink(dst_path);
+        return vfs_fail(VFS_ERR_IO);
+    }
+    vfs_set_ok();
+    return 0;
+}
+
+static int vfs_listdir_locked(const char *path, vfs_iter_cb cb, void *ctx) {
     if (!path || !cb) {
         return vfs_fail(VFS_ERR_INVALID_ARGUMENT);
     }
@@ -497,7 +582,7 @@ int vfs_listdir(const char *path, vfs_iter_cb cb, void *ctx) {
     return 0;
 }
 
-int vfs_unlink(const char *path) {
+static int vfs_unlink_locked(const char *path) {
     vfs_set_ok();
     struct dentry *target = vfs_resolve(path, 0, NULL);
     if (!target || !target->inode) {
@@ -525,7 +610,7 @@ int vfs_unlink(const char *path) {
     return 0;
 }
 
-int vfs_rmdir(const char *path) {
+static int vfs_rmdir_locked(const char *path) {
     vfs_set_ok();
     struct dentry *target = vfs_resolve(path, 0, NULL);
     if (!target || !target->inode) {
@@ -559,7 +644,7 @@ int vfs_rmdir(const char *path) {
     return 0;
 }
 
-int vfs_rmdir_recursive(const char *path) {
+static int vfs_rmdir_recursive_locked(const char *path) {
     struct vfs_stat stat;
     struct vfs_recursive_child_list *children = NULL;
     vfs_set_ok();
@@ -615,7 +700,7 @@ int vfs_rmdir_recursive(const char *path) {
     return vfs_rmdir(path);
 }
 
-int vfs_rename(const char *src_path, const char *dst_path) {
+static int vfs_rename_locked(const char *src_path, const char *dst_path) {
     vfs_set_ok();
     if (!src_path || !dst_path) {
         return vfs_fail(VFS_ERR_INVALID_ARGUMENT);
@@ -659,7 +744,7 @@ int vfs_rename(const char *src_path, const char *dst_path) {
     return 0;
 }
 
-int vfs_stat_path(const char *path, struct vfs_stat *out) {
+static int vfs_stat_path_locked(const char *path, struct vfs_stat *out) {
     if (!out) {
         return vfs_fail(VFS_ERR_INVALID_ARGUMENT);
     }
@@ -688,7 +773,7 @@ int vfs_stat_path(const char *path, struct vfs_stat *out) {
     return 0;
 }
 
-int vfs_set_metadata(const char *path, const struct vfs_metadata *meta) {
+static int vfs_set_metadata_locked(const char *path, const struct vfs_metadata *meta) {
     if (!path || !meta) {
         return vfs_fail(VFS_ERR_INVALID_ARGUMENT);
     }
@@ -715,6 +800,49 @@ int vfs_set_metadata(const char *path, const struct vfs_metadata *meta) {
     vfs_set_ok();
     return 0;
 }
+
+#define VFS_LOCK_CALL(ret_t, call_expr) do { vfs_io_lock(); ret_t _rc = (call_expr); vfs_io_unlock(); return _rc; } while (0)
+int vfs_lookup(const char *path, struct dentry **out) { VFS_LOCK_CALL(int, vfs_lookup_locked(path, out)); }
+int vfs_create(const char *path, uint16_t mode, const struct vfs_metadata *meta) { VFS_LOCK_CALL(int, vfs_create_locked(path, mode, meta)); }
+struct file *vfs_open(const char *path, uint32_t flags) { VFS_LOCK_CALL(struct file *, vfs_open_locked(path, flags)); }
+int vfs_close(struct file *file) { VFS_LOCK_CALL(int, vfs_close_locked(file)); }
+long vfs_read(struct file *file, void *buffer, size_t size) { VFS_LOCK_CALL(long, vfs_read_locked(file, buffer, size)); }
+long vfs_write(struct file *file, const void *buffer, size_t size) {
+    if (size <= 65536u) {
+        VFS_LOCK_CALL(long, vfs_write_locked(file, buffer, size));
+    }
+    const uint8_t *ptr = (const uint8_t *)buffer;
+    size_t written = 0u;
+    while (written < size) {
+        size_t chunk = size - written;
+        if (chunk > 65536u) chunk = 65536u;
+        vfs_io_lock();
+        long rc = vfs_write_locked(file, ptr + written, chunk);
+        vfs_io_unlock();
+        if (rc <= 0) {
+            return written > 0u ? (long)written : rc;
+        }
+        written += (size_t)rc;
+        if ((size_t)rc < chunk) {
+            return (long)written;
+        }
+        if (written < size) {
+            block_device_yield();
+        }
+    }
+    return (long)written;
+}
+int vfs_truncate(const char *path, uint64_t size) { VFS_LOCK_CALL(int, vfs_truncate_locked(path, size)); }
+int vfs_fsync(struct file *file) { VFS_LOCK_CALL(int, vfs_fsync_locked(file)); }
+int vfs_clonefile(const char *src_path, const char *dst_path) { VFS_LOCK_CALL(int, vfs_clonefile_locked(src_path, dst_path)); }
+int vfs_listdir(const char *path, vfs_iter_cb cb, void *ctx) { VFS_LOCK_CALL(int, vfs_listdir_locked(path, cb, ctx)); }
+int vfs_unlink(const char *path) { VFS_LOCK_CALL(int, vfs_unlink_locked(path)); }
+int vfs_rmdir(const char *path) { VFS_LOCK_CALL(int, vfs_rmdir_locked(path)); }
+int vfs_rmdir_recursive(const char *path) { VFS_LOCK_CALL(int, vfs_rmdir_recursive_locked(path)); }
+int vfs_rename(const char *src_path, const char *dst_path) { VFS_LOCK_CALL(int, vfs_rename_locked(src_path, dst_path)); }
+int vfs_stat_path(const char *path, struct vfs_stat *out) { VFS_LOCK_CALL(int, vfs_stat_path_locked(path, out)); }
+int vfs_set_metadata(const char *path, const struct vfs_metadata *meta) { VFS_LOCK_CALL(int, vfs_set_metadata_locked(path, meta)); }
+#undef VFS_LOCK_CALL
 
 int vfs_last_error(void) {
     return g_vfs_last_error;

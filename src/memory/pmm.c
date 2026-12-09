@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PMM_BITMAP_SIZE (64 * 1024 / 8)
+#define PMM_BITMAP_SIZE (PMM_BITMAP_SIZE_PAGES / 8u)
 
 /* alpha.310: how many firmware read-only frames pmm_reserve_firmware_readonly
  * dropped, and the first one. Reported on COM1 later (pmm_report_firmware_
@@ -21,6 +21,7 @@ static uint64_t pmm_free_count = 0;
 static uint64_t pmm_used_pages = 0;
 static uint64_t pmm_reserved_pages = 0;
 static uint64_t pmm_base_addr = 0;
+static uint64_t pmm_alloc_hint = 0;
 
 static inline void bitmap_set(uint64_t page) {
   uint64_t idx = page / 8;
@@ -98,6 +99,7 @@ void pmm_init(const struct pmm_region *regions, size_t count) {
   pmm_used_pages = 0;
   pmm_reserved_pages = 0;
   pmm_base_addr = 0;
+  pmm_alloc_hint = 0;
 
   uint64_t max_addr = 0;
   for (size_t i = 0; i < count; i++) {
@@ -134,12 +136,25 @@ void pmm_init(const struct pmm_region *regions, size_t count) {
 }
 
 uint64_t pmm_alloc_page(void) {
-  for (uint64_t i = 0; i < pmm_total_pages; i++) {
-    if (!bitmap_test(i)) {
-      bitmap_set(i);
-      pmm_free_count--;
-      pmm_used_pages++;
-      return i * PMM_PAGE_SIZE;
+  if (pmm_total_pages == 0 || pmm_free_count == 0) return 0;
+  uint64_t total_bytes = (pmm_total_pages + 7u) / 8u;
+  uint64_t start_byte = (pmm_alloc_hint < pmm_total_pages) ? (pmm_alloc_hint / 8u) : 0u;
+  for (uint64_t pass = 0; pass < 2u; pass++) {
+    uint64_t begin = (pass == 0u) ? start_byte : 0u;
+    uint64_t end = (pass == 0u) ? total_bytes : start_byte;
+    for (uint64_t b = begin; b < end; b++) {
+      if (pmm_bitmap[b] == 0xFFu) continue;
+      for (uint64_t bit = 0; bit < 8u; bit++) {
+        uint64_t page = b * 8u + bit;
+        if (page >= pmm_total_pages) break;
+        if ((pmm_bitmap[b] & (uint8_t)(1u << bit)) == 0u) {
+          pmm_bitmap[b] |= (uint8_t)(1u << bit);
+          pmm_free_count--;
+          pmm_used_pages++;
+          pmm_alloc_hint = page + 1u;
+          return page * PMM_PAGE_SIZE;
+        }
+      }
     }
   }
   return 0;
@@ -152,11 +167,12 @@ void pmm_free_page(uint64_t phys_addr) {
     bitmap_clear(page);
     pmm_free_count++;
     if (pmm_used_pages > 0) pmm_used_pages--;
+    if (page < pmm_alloc_hint) pmm_alloc_hint = page;
   }
 }
 
 uint64_t pmm_alloc_pages(size_t count) {
-  if (count == 0) return 0;
+  if (count == 0 || count > pmm_total_pages) return 0;
   for (uint64_t i = 0; i <= pmm_total_pages - count; i++) {
     int found = 1;
     for (size_t j = 0; j < count; j++) {
@@ -181,6 +197,7 @@ void pmm_free_pages(uint64_t phys_addr, size_t count) {
       bitmap_clear(page + i);
       pmm_free_count++;
       if (pmm_used_pages > 0) pmm_used_pages--;
+      if (page + i < pmm_alloc_hint) pmm_alloc_hint = page + i;
     }
   }
 }

@@ -6,10 +6,11 @@
 
 struct mock_stor_env {
   uint8_t disk512[8 * 512];
-  uint8_t disk4k[4 * 4096];
+  uint8_t disk4k[16 * 4096];
   int inject_unit_attention;
   int sync_illegal_request;
   uint32_t sync_calls;
+  uint32_t rw_calls;
 };
 
 static struct mock_stor_env g_stor_env;
@@ -107,26 +108,30 @@ static int mock_exec_srb(void *ctx, uint16_t major_minor,
       put_be64((uint8_t *)data_buf, 7ULL);
       put_be32((uint8_t *)data_buf + 8u, 512u);
     } else if (is_disk4k) {
-      put_be64((uint8_t *)data_buf, 3ULL);
+      put_be64((uint8_t *)data_buf, 15ULL);
       put_be32((uint8_t *)data_buf + 8u, 4096u);
     }
     return 0;
   }
   if (op == STORVSC_SCSI_OP_READ_10 || op == STORVSC_SCSI_OP_WRITE_10) {
     uint32_t lba = get_be32(&req->cdb[2]);
-    if (is_disk512 && lba < 8u && data_len == 512u && data_buf) {
+    uint16_t cnt = (uint16_t)(((uint16_t)req->cdb[7] << 8) | req->cdb[8]);
+    env->rw_calls++;
+    if (is_disk512 && cnt > 0u && lba + cnt <= 8u &&
+        data_len == (uint32_t)cnt * 512u && data_buf) {
       if (op == STORVSC_SCSI_OP_READ_10) {
-        memcpy(data_buf, env->disk512 + lba * 512u, 512u);
+        memcpy(data_buf, env->disk512 + lba * 512u, data_len);
       } else {
-        memcpy(env->disk512 + lba * 512u, data_buf, 512u);
+        memcpy(env->disk512 + lba * 512u, data_buf, data_len);
       }
       return 0;
     }
-    if (is_disk4k && lba < 4u && data_len == 4096u && data_buf) {
+    if (is_disk4k && cnt > 0u && lba + cnt <= 16u &&
+        data_len == (uint32_t)cnt * 4096u && data_buf) {
       if (op == STORVSC_SCSI_OP_READ_10) {
-        memcpy(data_buf, env->disk4k + lba * 4096u, 4096u);
+        memcpy(data_buf, env->disk4k + lba * 4096u, data_len);
       } else {
-        memcpy(env->disk4k + lba * 4096u, data_buf, 4096u);
+        memcpy(env->disk4k + lba * 4096u, data_buf, data_len);
       }
       return 0;
     }
@@ -228,7 +233,7 @@ int run_storvsc_block_tests(void) {
     }
     struct block_device *d512 = storvsc_block_get_device(0);
     struct block_device *d4k = storvsc_block_get_device(1);
-    if (!d512 || !d4k || d512->block_count != 8u || d4k->block_count != 32u) {
+    if (!d512 || !d4k || d512->block_count != 8u || d4k->block_count != 128u) {
       printf("[storvsc_block] probed geometry mismatch\n");
       fails++;
     } else {
@@ -261,6 +266,54 @@ int run_storvsc_block_tests(void) {
           block_device_flush(d4k) != 0 || g_stor_env.sync_calls != 2u) {
         printf("[storvsc_block] SYNCHRONIZE CACHE(10) flush handling failed\n");
         fails++;
+      }
+
+      /* Aligned 64 KiB CapyFS v3 extent (16 x 4096B via chunk_wrapper -> 128 x 512B):
+       * verify exact VMBus SCSI SRB reduction vs legacy 512B sector RMW! */
+      {
+        static uint8_t ext_in[65536];
+        static uint8_t ext_out[65536];
+        for (size_t i = 0; i < sizeof(ext_in); ++i) {
+          ext_in[i] = (uint8_t)((i * 13u + 7u) & 0xFFu);
+        }
+        memset(ext_out, 0, sizeof(ext_out));
+
+        /* 1. Legacy unbatched 512B sector writes for 64 KiB (128 sectors):
+         * each 512B write performs 1 READ_10(4K) + 1 WRITE_10(4K) = 256 SRBs
+         * (and 512 SRBs when preceded by legacy v2 block zero-fill). */
+        g_stor_env.rw_calls = 0u;
+        for (uint32_t s = 0u; s < 128u; ++s) {
+          if (block_device_write(d4k, s, ext_in + (size_t)s * 512u) != 0) {
+            fails++;
+            break;
+          }
+        }
+        uint32_t unbatched_srbs = g_stor_env.rw_calls;
+        if (unbatched_srbs != 256u) {
+          printf("[storvsc_block] expected 256 legacy RMW SRBs for 64 KiB, got %u\n",
+                 unbatched_srbs);
+          fails++;
+        }
+
+        /* 2. CapyFS v3 64 KiB extent write through chunk_wrapper (4096 -> 512):
+         * dispatches in 1 single 64 KiB WRITE_10 SRB (256x reduction per pass,
+         * 512x vs legacy zero-fill + payload write)! */
+        struct block_device *c4k = block_chunked_wrap(d4k, 4096u);
+        if (!c4k || c4k->block_count != 16u) {
+          printf("[storvsc_block] chunk_wrapper(4096) setup failed\n");
+          fails++;
+        } else {
+          g_stor_env.rw_calls = 0u;
+          if (block_device_write_run(c4k, 0u, 16u, ext_in) != 0 ||
+              g_stor_env.rw_calls != 1u ||
+              block_device_read_run(c4k, 0u, 16u, ext_out) != 0 ||
+              g_stor_env.rw_calls != 2u ||
+              memcmp(ext_in, ext_out, sizeof(ext_in)) != 0) {
+            printf("[storvsc_block] 64 KiB chunk_wrapper -> 4K SRB coalescing failed (calls=%u)\n",
+                   g_stor_env.rw_calls);
+            fails++;
+          }
+        }
       }
     }
   }

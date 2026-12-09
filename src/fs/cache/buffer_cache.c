@@ -87,7 +87,7 @@ static void hash_insert(struct buffer_head *bh) {
 
 static struct buffer_head *buffer_evict(void) {
     struct buffer_head *bh = lru_tail;
-    while (bh && bh->refcount) {
+    while (bh && (bh->refcount || bh->wal_pinned)) {
         bh = bh->lru_prev;
     }
     if (!bh) {
@@ -105,6 +105,7 @@ static struct buffer_head *buffer_evict(void) {
     bh->block_no = 0;
     bh->dirty = 0;
     bh->valid = 0;
+    bh->wal_pinned = 0;
     return bh;
 }
 
@@ -118,6 +119,7 @@ void buffer_cache_init(void) {
         bh->block_no = 0;
         bh->dirty = 0;
         bh->valid = 0;
+        bh->wal_pinned = 0;
         bh->refcount = 0;
         bh->hash_next = NULL;
         bh->lru_prev = NULL;
@@ -190,6 +192,7 @@ struct buffer_head *buffer_get(struct block_device *dev, uint32_t block_no) {
 
     bh->valid = 1;
     bh->dirty = 0;
+    bh->wal_pinned = 0;
     hash_insert(bh);
     return bh;
 }
@@ -224,28 +227,151 @@ void buffer_release(struct buffer_head *bh) {
     }
 }
 
-int buffer_cache_sync(struct block_device *dev) {
-    g_last_error_valid = 0;
-    g_last_error_block_no = 0;
-    g_last_error_code = 0;
-    int rc = 0;
+#define BUFFER_SYNC_RUN_BLOCKS 16u
+static uint8_t g_sync_run_buf[BUFFER_SYNC_RUN_BLOCKS * BUFFER_BLOCK_SIZE];
+static unsigned char g_sync_run_busy = 0;
+
+static void buffer_copy_block(uint8_t *dst, const uint8_t *src) {
+    uint64_t *d = (uint64_t *)(void *)dst;
+    const uint64_t *s = (const uint64_t *)(const void *)src;
+    for (size_t i = 0; i < BUFFER_BLOCK_SIZE / 8u; ++i) {
+        d[i] = s[i];
+    }
+}
+
+static int buffer_cache_sync_filtered(struct block_device *dev,
+                                      int include_pinned,
+                                      int track_last_error) {
+    if (!cache_initialized) {
+        buffer_cache_init();
+    }
+    if (track_last_error) {
+        g_last_error_valid = 0;
+        g_last_error_block_no = 0;
+        g_last_error_code = 0;
+    }
+    if (!dev) {
+        return 0;
+    }
+    struct buffer_head *dirty[BUFFER_CACHE_MAX];
+    size_t count = 0u;
     for (size_t i = 0; i < BUFFER_CACHE_MAX; ++i) {
         struct buffer_head *bh = &buffer_cache[i];
-        if (bh->dev == dev) {
-            if (bh->dirty && bh->valid) {
-                int wrc = buffer_write_back(bh);
-                if (wrc != 0) {
-                    rc = -1;
-                    if (!g_last_error_valid) {
-                        g_last_error_valid = 1;
-                        g_last_error_block_no = bh->block_no;
-                        g_last_error_code = wrc;
-                    }
+        if (bh->dev == dev && bh->valid && bh->dirty &&
+            (include_pinned || !bh->wal_pinned)) {
+            dirty[count++] = bh;
+        }
+    }
+    for (size_t i = 1u; i < count; ++i) {
+        struct buffer_head *key = dirty[i];
+        size_t j = i;
+        while (j > 0u && dirty[j - 1u]->block_no > key->block_no) {
+            dirty[j] = dirty[j - 1u];
+            j--;
+        }
+        dirty[j] = key;
+    }
+
+    uint32_t max_run = 1u;
+    if (dev->ops && dev->ops->write_run_ex && dev->ops->write_run_max >= 2u) {
+        max_run = dev->ops->write_run_max;
+        if (max_run > BUFFER_SYNC_RUN_BLOCKS) {
+            max_run = BUFFER_SYNC_RUN_BLOCKS;
+        }
+    }
+
+    int rc = 0;
+    size_t single_ops = 0u;
+    for (size_t idx = 0u; idx < count;) {
+        uint32_t run_len = 1u;
+        uint32_t base_blk = dirty[idx]->block_no;
+        while (idx + run_len < count && run_len < max_run &&
+               dirty[idx + run_len]->block_no == base_blk + run_len) {
+            run_len++;
+        }
+        if (run_len >= 2u && max_run >= 2u &&
+            !__atomic_test_and_set(&g_sync_run_busy, __ATOMIC_ACQUIRE)) {
+            for (uint32_t k = 0u; k < run_len; ++k) {
+                buffer_copy_block(
+                    g_sync_run_buf + (size_t)k * BUFFER_BLOCK_SIZE,
+                    dirty[idx + k]->data);
+            }
+            int run_rc = block_device_write_run(dev, base_blk, run_len,
+                                                g_sync_run_buf);
+            __atomic_clear(&g_sync_run_busy, __ATOMIC_RELEASE);
+            if (run_rc == 0) {
+                for (uint32_t k = 0u; k < run_len; ++k) {
+                    dirty[idx + k]->dirty = 0;
                 }
+                g_buffer_cache_stats.writebacks += run_len;
+                idx += run_len;
+                if (idx < count) block_device_yield();
+                continue;
+            }
+        }
+        for (uint32_t k = 0u; k < run_len; ++k) {
+            struct buffer_head *bh = dirty[idx + k];
+            int wrc = buffer_write_back(bh);
+            if (wrc != 0) {
+                rc = -1;
+                if (track_last_error && !g_last_error_valid) {
+                    g_last_error_valid = 1;
+                    g_last_error_block_no = bh->block_no;
+                    g_last_error_code = wrc;
+                }
+            }
+            if ((++single_ops & 3u) == 0u) block_device_yield();
+        }
+        idx += run_len;
+    }
+    return rc;
+}
+
+int buffer_cache_sync(struct block_device *dev) {
+    return buffer_cache_sync_filtered(dev, 1, 1);
+}
+
+int buffer_cache_sync_range(struct block_device *dev, uint32_t first_block,
+                            uint32_t count) {
+    if (!dev || count == 0) {
+        return 0;
+    }
+    int rc = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        struct buffer_head *bh = hash_lookup(dev, first_block + i);
+        if (bh && bh->valid && bh->dirty) {
+            if (buffer_write_back(bh) != 0) {
+                rc = -1;
             }
         }
     }
     return rc;
+}
+
+void buffer_cache_invalidate_range(struct block_device *dev,
+                                   uint32_t first_block, uint32_t count) {
+    if (!dev || count == 0) {
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        struct buffer_head *bh = hash_lookup(dev, first_block + i);
+        if (!bh) {
+            continue;
+        }
+        hash_remove(bh);
+        if (bh->refcount == 0) {
+            lru_remove(bh);
+        }
+        bh->dev = NULL;
+        bh->block_no = 0;
+        bh->dirty = 0;
+        bh->valid = 0;
+        bh->wal_pinned = 0;
+        bh->hash_next = NULL;
+        if (bh->refcount == 0) {
+            lru_insert_front(bh);
+        }
+    }
 }
 
 void buffer_cache_invalidate(struct block_device *dev) {
@@ -265,6 +391,7 @@ void buffer_cache_invalidate(struct block_device *dev) {
         bh->block_no = 0;
         bh->dirty = 0;
         bh->valid = 0;
+        bh->wal_pinned = 0;
         bh->hash_next = NULL;
         if (bh->refcount == 0) {
             lru_insert_front(bh);
@@ -292,7 +419,7 @@ void buffer_cache_stats_get(struct buffer_cache_stats *out) {
         if (bh->dirty) {
             out->dirty++;
         }
-        if (bh->refcount != 0) {
+        if (bh->refcount != 0 || bh->wal_pinned != 0) {
             out->pinned++;
         }
     }
@@ -349,13 +476,14 @@ uint32_t buffer_cache_writeback_pass(struct block_device *dev,
     struct buffer_head *bh = lru_tail;
     while (bh && written < max_blocks) {
         struct buffer_head *prev = bh->lru_prev;
-        if (bh->valid && bh->dirty && (!dev || bh->dev == dev)) {
+        if (bh->valid && bh->dirty && !bh->wal_pinned && (!dev || bh->dev == dev)) {
             int rc = buffer_write_back(bh);
             if (rc != 0) {
                 /* error already counted in stats by buffer_write_back */
                 break;
             }
             written++;
+            if (written < max_blocks) block_device_yield();
         }
         bh = prev;
     }
@@ -375,6 +503,98 @@ uint32_t buffer_cache_dirty_count(struct block_device *dev) {
         if (!bh->valid || !bh->dirty) continue;
         if (dev && bh->dev != dev) continue;
         count++;
+    }
+    return count;
+}
+
+void buffer_mark_wal_pinned(struct buffer_head *bh) {
+    if (bh) {
+        bh->dirty = 1;
+        bh->wal_pinned = 1;
+    }
+}
+
+uint32_t buffer_cache_wal_pinned_count(struct block_device *dev) {
+    if (!cache_initialized) {
+        buffer_cache_init();
+    }
+    uint32_t count = 0;
+    for (size_t i = 0; i < BUFFER_CACHE_MAX; ++i) {
+        const struct buffer_head *bh = &buffer_cache[i];
+        if (!bh->valid || !bh->wal_pinned) continue;
+        if (dev && bh->dev != dev) continue;
+        count++;
+    }
+    return count;
+}
+
+int buffer_cache_sync_unpinned(struct block_device *dev) {
+    return buffer_cache_sync_filtered(dev, 0, 0);
+}
+
+void buffer_cache_unpin_wal_device(struct block_device *dev) {
+    if (!cache_initialized || !dev) {
+        return;
+    }
+    for (size_t i = 0; i < BUFFER_CACHE_MAX; ++i) {
+        struct buffer_head *bh = &buffer_cache[i];
+        if (bh->dev == dev) {
+            bh->wal_pinned = 0;
+        }
+    }
+}
+
+void buffer_cache_discard_wal_pinned(struct block_device *dev) {
+    if (!cache_initialized || !dev) {
+        return;
+    }
+    for (size_t i = 0; i < BUFFER_CACHE_MAX; ++i) {
+        struct buffer_head *bh = &buffer_cache[i];
+        if (bh->dev != dev || !bh->wal_pinned) {
+            continue;
+        }
+        hash_remove(bh);
+        if (bh->refcount == 0) {
+            lru_remove(bh);
+        }
+        bh->dev = NULL;
+        bh->block_no = 0;
+        bh->dirty = 0;
+        bh->valid = 0;
+        bh->wal_pinned = 0;
+        bh->hash_next = NULL;
+        if (bh->refcount == 0) {
+            lru_insert_front(bh);
+        }
+    }
+}
+
+uint32_t buffer_cache_collect_wal_pinned(struct block_device *dev,
+                                         struct buffer_head **out_list,
+                                         uint32_t max_out) {
+    if (!cache_initialized) {
+        buffer_cache_init();
+    }
+    if (!dev || !out_list || max_out == 0) {
+        return 0;
+    }
+    uint32_t count = 0;
+    for (size_t i = 0; i < BUFFER_CACHE_MAX; ++i) {
+        struct buffer_head *bh = &buffer_cache[i];
+        if (bh->dev == dev && bh->valid && bh->wal_pinned && bh->dirty) {
+            if (count < max_out) {
+                out_list[count++] = bh;
+            }
+        }
+    }
+    for (uint32_t i = 1; i < count; ++i) {
+        struct buffer_head *key = out_list[i];
+        uint32_t j = i;
+        while (j > 0 && out_list[j - 1]->block_no > key->block_no) {
+            out_list[j] = out_list[j - 1];
+            j--;
+        }
+        out_list[j] = key;
     }
     return count;
 }

@@ -12,6 +12,11 @@ Escopo atual:
 
 - `architecture/system-overview.md`
   - visao geral da arquitetura atual, boot, storage, drivers e lacunas
+- `architecture/capyfs-v3-architecture.md`
+  - estudo cientifico comparativo (NTFS, APFS, ZFS, Btrfs, XFS, bcachefs) e
+    especificacao em disco do CapyFS v3 (`CPY3`): tamanhos de 64 bits, extents,
+    Merkle B+Tree autenticada, `reflink` CoW, `fsck` com memoria limitada
+    (`<= 256 KiB`), I/O em lotes de 64 KiB e migracao `v2 -> v3`
 - `project-overview.md`
   - visao tecnica compacta do projeto, compatibilidade, funcionalidades,
     validacao e roadmap macro

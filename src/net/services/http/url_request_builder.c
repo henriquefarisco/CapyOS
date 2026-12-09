@@ -219,8 +219,17 @@ int http_connection_should_pool(const struct http_request *req,
       response_keepalive = 1;
     }
   }
-  /* Pool conservatively: both peers must opt in explicitly.  In particular,
-   * the builder's default `Connection: close` can never enter the pool. */
+  /* HTTP/1.1 connections are persistent by default unless Connection: close is
+   * sent and framing (Content-Length, chunked, or empty 3xx redirect) is clear.
+   * Builder-default Connection: close requests are already rejected above. */
+  if (!response_keepalive && resp->http_minor_version >= 1u &&
+      (resp->content_length_present || resp->chunked ||
+       ((resp->status_code == 301 || resp->status_code == 302 ||
+         resp->status_code == 303 || resp->status_code == 307 ||
+         resp->status_code == 308) &&
+        resp->content_length == 0u))) {
+    response_keepalive = 1;
+  }
   return response_keepalive;
 }
 

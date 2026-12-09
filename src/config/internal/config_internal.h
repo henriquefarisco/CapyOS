@@ -146,4 +146,9 @@ int config_verify_config_file(const char *hostname, const char *theme,
 void config_u32_to_string(uint32_t value, char *buf, size_t buf_len);
 void config_sync_root_device(void);
 
+/* Synchronous pre-login guard: ensures any installed AI-enabled profile
+ * (FULL or CUSTOM with CapyAI) has a complete, verified FunctionGemma bundle
+ * on disk before user login or desktop launch. */
+int first_boot_ensure_ai_model_ready(const char *setup_language);
+
 #endif

@@ -11,8 +11,9 @@
 #include "drivers/storage/ata_status.h"
 #include "drivers/storage/block_error.h"
 #include "drivers/storage/storage_smoke.h"
+#include "fs/block.h"
 #include "kernel/log/klog.h"
-#include "kernel/scheduler.h"
+#include "kernel/spinlock.h"
 
 extern void *kmalloc_aligned(uint64_t size, uint64_t alignment);
 extern void kfree_aligned(void *ptr);
@@ -104,7 +105,7 @@ struct ahci_port_ctx {
   enum ata_flush_command flush_command;
   int flush_quarantined;
   int recovery_required;
-  volatile int operation_busy;
+  struct mutex op_lock;
   int initialized;
   /* Etapa 3 — Slice 3E.3: per-port slot allocator. Initialised to
    * AHCI_RUNTIME_SLOT_COUNT until we provision N command tables. */
@@ -112,6 +113,9 @@ struct ahci_port_ctx {
 };
 
 static struct ahci_hba_mem *g_ahci_hba = NULL;
+static struct pci_device g_ahci_pci_dev;
+static int g_ahci_pci_valid = 0;
+static uint32_t g_ahci_pci_bar5 = 0;
 static struct ahci_port_ctx g_ahci_ports[AHCI_MAX_PORTS];
 static int g_ahci_count = 0;
 static int g_ahci_scanned = 0;
@@ -123,6 +127,32 @@ static int g_ahci_scanned = 0;
  * instead of the QEMU-only port 0xE9 debug console. */
 
 static inline void cpu_relax(void) { __asm__ volatile("pause" ::: "memory"); }
+
+static inline void ahci_wait_poll_pause(uint32_t spin) {
+  if (spin >= 16u && (spin & 3u) == 0u) {
+    block_device_yield();
+  } else {
+    cpu_relax();
+  }
+}
+
+static void ahci_copy_bytes(void *dst, const void *src, uint32_t bytes) {
+  uint8_t *d = (uint8_t *)dst;
+  const uint8_t *s = (const uint8_t *)src;
+  uint32_t i = 0u;
+  if ((((uintptr_t)d ^ (uintptr_t)s) & 7u) == 0u) {
+    while (i < bytes && (((uintptr_t)(d + i)) & 7u) != 0u) {
+      d[i] = s[i];
+      ++i;
+    }
+    while (i + 8u <= bytes) {
+      *(uint64_t *)(void *)(d + i) = *(const uint64_t *)(const void *)(s + i);
+      i += 8u;
+    }
+  }
+  for (; i < bytes; ++i)
+    d[i] = s[i];
+}
 static inline void ahci_mb(void) { __asm__ volatile("mfence" ::: "memory"); }
 
 static inline uint32_t mmio_read32(volatile void *addr) {
@@ -139,7 +169,7 @@ static int ahci_port_wait_idle(struct ahci_hba_port *port) {
     if ((tfd & (AHCI_PORT_TFD_BSY | AHCI_PORT_TFD_DRQ)) == 0u) {
       return 0;
     }
-    cpu_relax();
+    ahci_wait_poll_pause(spin);
   }
   return -1;
 }
@@ -281,7 +311,7 @@ static enum block_io_error_class ahci_exec_classified(
       ctx->recovery_required = 1;
       return BLOCK_IO_ERR_TIMEOUT;
     }
-    cpu_relax();
+    ahci_wait_poll_pause(spin);
   }
 
   {
@@ -349,7 +379,7 @@ static enum block_io_error_class ahci_exec_nodata_classified(
       enum block_io_error_class cls;
       ahci_mb();
       if ((tfd & (AHCI_PORT_TFD_BSY | AHCI_PORT_TFD_DRQ)) != 0u) {
-        cpu_relax();
+        ahci_wait_poll_pause(spin);
         continue;
       }
       cls = block_io_classify_ahci(is, tfd, 0, ahci_port_present(port));
@@ -360,7 +390,7 @@ static enum block_io_error_class ahci_exec_nodata_classified(
       ctx->flush_quarantined = 1;
       return BLOCK_IO_ERR_TIMEOUT;
     }
-    cpu_relax();
+    ahci_wait_poll_pause(spin);
   }
   ctx->flush_quarantined = 1;
   return BLOCK_IO_ERR_TIMEOUT;
@@ -415,17 +445,14 @@ static void ahci_smoke_signal_ok(void) {
 }
 
 static void ahci_operation_end(struct ahci_port_ctx *ctx) {
-  __sync_lock_release(&ctx->operation_busy);
-  scheduler_preempt_enable();
+  if (ctx)
+    mutex_unlock(&ctx->op_lock);
 }
 
 static int ahci_operation_begin(struct ahci_port_ctx *ctx) {
   if (!ctx || ctx->flush_quarantined || ctx->recovery_required)
     return 0;
-  /* A background filesystem worker can enter with preemption disabled. */
-  scheduler_preempt_disable();
-  while (__sync_lock_test_and_set(&ctx->operation_busy, 1))
-    cpu_relax();
+  mutex_lock(&ctx->op_lock);
   if (ctx->flush_quarantined || ctx->recovery_required) {
     ahci_operation_end(ctx);
     return 0;
@@ -433,7 +460,7 @@ static int ahci_operation_begin(struct ahci_port_ctx *ctx) {
   return 1;
 }
 
-#define AHCI_READ_RUN_MAX 8u
+#define AHCI_READ_RUN_MAX 128u
 #define AHCI_SECTOR_BYTES 512u
 
 static enum block_io_error_class ahci_read_run_ex(void *opaque,
@@ -455,8 +482,7 @@ static enum block_io_error_class ahci_read_run_ex(void *opaque,
   cls = ahci_exec_classified(ctx, ATA_CMD_READ_DMA_EXT, (uint64_t)block_no,
                              (uint16_t)blocks, ctx->io_bounce, bytes, 0);
   if (cls == BLOCK_IO_OK) {
-    for (uint32_t i = 0; i < bytes; ++i)
-      ((uint8_t *)buffer)[i] = ctx->io_bounce[i];
+    ahci_copy_bytes(buffer, ctx->io_bounce, bytes);
     ahci_smoke_signal_ok();
   }
   ahci_operation_end(ctx);
@@ -469,27 +495,35 @@ static enum block_io_error_class ahci_read_block_ex(void *opaque,
   return ahci_read_run_ex(opaque, block_no, 1u, buffer);
 }
 
-static enum block_io_error_class ahci_write_block_ex(void *opaque,
-                                                     uint32_t block_no,
-                                                     const void *buffer) {
+static enum block_io_error_class ahci_write_run_ex(void *opaque,
+                                                   uint32_t block_no,
+                                                   uint32_t blocks,
+                                                   const void *buffer) {
   struct ahci_port_ctx *ctx = (struct ahci_port_ctx *)opaque;
   enum block_io_error_class cls;
-  if (!ctx || !buffer || ctx->flush_quarantined ||
-      (uint64_t)block_no >= ctx->lba_count || !ctx->io_bounce)
+  if (!ctx || !buffer || ctx->flush_quarantined || !blocks ||
+      blocks > AHCI_READ_RUN_MAX || (uint64_t)block_no + blocks > ctx->lba_count ||
+      !ctx->io_bounce)
     return BLOCK_IO_ERR_PERMANENT;
   if (ctx->recovery_required)
     return BLOCK_IO_ERR_TIMEOUT;
   if (!ahci_operation_begin(ctx))
     return ctx->recovery_required ? BLOCK_IO_ERR_TIMEOUT
                                   : BLOCK_IO_ERR_PERMANENT;
-  for (uint32_t i = 0; i < 512u; ++i)
-    ctx->io_bounce[i] = ((const uint8_t *)buffer)[i];
+  const uint32_t bytes = blocks * AHCI_SECTOR_BYTES;
+  ahci_copy_bytes(ctx->io_bounce, buffer, bytes);
   cls = ahci_exec_classified(ctx, ATA_CMD_WRITE_DMA_EXT, (uint64_t)block_no,
-                             1, ctx->io_bounce, 512u, 1);
+                             (uint16_t)blocks, ctx->io_bounce, bytes, 1);
   if (cls == BLOCK_IO_OK)
     ahci_smoke_signal_ok();
   ahci_operation_end(ctx);
   return cls;
+}
+
+static enum block_io_error_class ahci_write_block_ex(void *opaque,
+                                                     uint32_t block_no,
+                                                     const void *buffer) {
+  return ahci_write_run_ex(opaque, block_no, 1u, buffer);
 }
 
 /* Legacy 0/-1 ops, used by callers that still go through
@@ -589,13 +623,8 @@ static int ahci_port_comreset(struct ahci_port_ctx *ctx) {
 static int ahci_reset(void *opaque) {
   struct ahci_port_ctx *ctx = (struct ahci_port_ctx *)opaque;
   int rc;
-  if (!ctx || ctx->flush_quarantined)
+  if (!ctx || ctx->flush_quarantined || !mutex_trylock(&ctx->op_lock))
     return -1;
-  scheduler_preempt_disable();
-  if (__sync_lock_test_and_set(&ctx->operation_busy, 1)) {
-    scheduler_preempt_enable();
-    return -1;
-  }
   rc = ahci_port_comreset(ctx);
   ahci_operation_end(ctx);
   return rc;
@@ -609,6 +638,8 @@ static const struct block_device_ops g_ahci_block_ops = {
     .reset = ahci_reset,
     .read_run_ex = ahci_read_run_ex,
     .read_run_max = AHCI_READ_RUN_MAX,
+    .write_run_ex = ahci_write_run_ex,
+    .write_run_max = AHCI_READ_RUN_MAX,
 };
 
 static const struct block_device_ops g_ahci_block_flush_ops = {
@@ -620,7 +651,18 @@ static const struct block_device_ops g_ahci_block_flush_ops = {
     .flush_ex = ahci_flush_ex,
     .read_run_ex = ahci_read_run_ex,
     .read_run_max = AHCI_READ_RUN_MAX,
+    .write_run_ex = ahci_write_run_ex,
+    .write_run_max = AHCI_READ_RUN_MAX,
 };
+
+static void ahci_free_port_buffers(struct ahci_port_ctx *ctx) {
+  if (!ctx) return;
+  if (ctx->io_bounce) { kfree_aligned(ctx->io_bounce); ctx->io_bounce = NULL; }
+  if (ctx->identify_data) { kfree_aligned(ctx->identify_data); ctx->identify_data = NULL; }
+  if (ctx->cmd_table) { kfree_aligned(ctx->cmd_table); ctx->cmd_table = NULL; }
+  if (ctx->rfis) { kfree_aligned(ctx->rfis); ctx->rfis = NULL; }
+  if (ctx->cmd_list) { kfree_aligned(ctx->cmd_list); ctx->cmd_list = NULL; }
+}
 
 static int ahci_setup_port(struct ahci_port_ctx *ctx) {
   struct ahci_hba_port *port = NULL;
@@ -653,29 +695,10 @@ static int ahci_setup_port(struct ahci_port_ctx *ctx) {
       (struct ahci_cmd_table *)kmalloc_aligned(sizeof(struct ahci_cmd_table), 128u);
   ctx->identify_data = (uint16_t *)kmalloc_aligned(512u, 512u);
   const size_t bounce_bytes = AHCI_READ_RUN_MAX * AHCI_SECTOR_BYTES;
-  ctx->io_bounce = (uint8_t *)kmalloc_aligned(bounce_bytes, bounce_bytes);
+  ctx->io_bounce = (uint8_t *)kmalloc_aligned(bounce_bytes, 4096u);
   if (!ctx->cmd_list || !ctx->rfis || !ctx->cmd_table || !ctx->identify_data ||
       !ctx->io_bounce) {
-    if (ctx->io_bounce) {
-      kfree_aligned(ctx->io_bounce);
-      ctx->io_bounce = NULL;
-    }
-    if (ctx->identify_data) {
-      kfree_aligned(ctx->identify_data);
-      ctx->identify_data = NULL;
-    }
-    if (ctx->cmd_table) {
-      kfree_aligned(ctx->cmd_table);
-      ctx->cmd_table = NULL;
-    }
-    if (ctx->rfis) {
-      kfree_aligned(ctx->rfis);
-      ctx->rfis = NULL;
-    }
-    if (ctx->cmd_list) {
-      kfree_aligned(ctx->cmd_list);
-      ctx->cmd_list = NULL;
-    }
+    ahci_free_port_buffers(ctx);
     return -1;
   }
 
@@ -697,33 +720,14 @@ static int ahci_setup_port(struct ahci_port_ctx *ctx) {
   if (ahci_port_start(port) != 0) {
     klog(KLOG_ERROR, "[ahci] port start timeout");
     klog_hex(KLOG_ERROR, "[ahci] port.cmd=", mmio_read32(&port->cmd));
-    if (ctx->io_bounce) {
-      kfree_aligned(ctx->io_bounce);
-      ctx->io_bounce = NULL;
-    }
-    if (ctx->identify_data) {
-      kfree_aligned(ctx->identify_data);
-      ctx->identify_data = NULL;
-    }
-    if (ctx->cmd_table) {
-      kfree_aligned(ctx->cmd_table);
-      ctx->cmd_table = NULL;
-    }
-    if (ctx->rfis) {
-      kfree_aligned(ctx->rfis);
-      ctx->rfis = NULL;
-    }
-    if (ctx->cmd_list) {
-      kfree_aligned(ctx->cmd_list);
-      ctx->cmd_list = NULL;
-    }
+    ahci_free_port_buffers(ctx);
     return -1;
   }
 
   ctx->flush_command = ATA_FLUSH_NONE;
   ctx->flush_quarantined = 0;
   ctx->recovery_required = 0;
-  ctx->operation_busy = 0;
+  mutex_init(&ctx->op_lock);
   ctx->initialized = 1;
   if (ahci_identify(ctx) != 0) {
     klog(KLOG_ERROR, "[ahci] identify failed");
@@ -736,26 +740,7 @@ static int ahci_setup_port(struct ahci_port_ctx *ctx) {
     mmio_write32(&port->clbu, 0u);
     mmio_write32(&port->fb, 0u);
     mmio_write32(&port->fbu, 0u);
-    if (ctx->io_bounce) {
-      kfree_aligned(ctx->io_bounce);
-      ctx->io_bounce = NULL;
-    }
-    if (ctx->identify_data) {
-      kfree_aligned(ctx->identify_data);
-      ctx->identify_data = NULL;
-    }
-    if (ctx->cmd_table) {
-      kfree_aligned(ctx->cmd_table);
-      ctx->cmd_table = NULL;
-    }
-    if (ctx->rfis) {
-      kfree_aligned(ctx->rfis);
-      ctx->rfis = NULL;
-    }
-    if (ctx->cmd_list) {
-      kfree_aligned(ctx->cmd_list);
-      ctx->cmd_list = NULL;
-    }
+    ahci_free_port_buffers(ctx);
     return -1;
   }
 
@@ -800,6 +785,10 @@ int ahci_init(void) {
   cmd |= PCI_CMD_MEMORY_SPACE | PCI_CMD_BUS_MASTER;
   pci_config_write16(pci_dev.bus, pci_dev.device, pci_dev.function, PCI_COMMAND,
                      cmd);
+  g_ahci_pci_dev = pci_dev;
+  g_ahci_pci_valid = 1;
+  g_ahci_pci_bar5 = pci_config_read32(pci_dev.bus, pci_dev.device,
+                                      pci_dev.function, PCI_BAR5);
 
   abar = pci_read_bar64(pci_dev.bus, pci_dev.device, pci_dev.function, 5);
   if (abar == 0 || (abar & 0x1u) != 0u) {
@@ -846,6 +835,49 @@ int ahci_init(void) {
     return -1;
   }
 
+  return 0;
+}
+
+int ahci_resume(void) {
+  if (!g_ahci_hba || g_ahci_count <= 0) {
+    return 0;
+  }
+  if (g_ahci_pci_valid) {
+    if (g_ahci_pci_bar5 != 0u) {
+      pci_config_write32(g_ahci_pci_dev.bus, g_ahci_pci_dev.device,
+                         g_ahci_pci_dev.function, PCI_BAR5, g_ahci_pci_bar5);
+    }
+    uint16_t cmd = pci_config_read16(g_ahci_pci_dev.bus, g_ahci_pci_dev.device,
+                                     g_ahci_pci_dev.function, PCI_COMMAND);
+    cmd |= PCI_CMD_MEMORY_SPACE | PCI_CMD_BUS_MASTER;
+    pci_config_write16(g_ahci_pci_dev.bus, g_ahci_pci_dev.device,
+                       g_ahci_pci_dev.function, PCI_COMMAND, cmd);
+  }
+  mmio_write32(&g_ahci_hba->ghc, mmio_read32(&g_ahci_hba->ghc) | AHCI_GHC_AE);
+  for (int i = 0; i < g_ahci_count; ++i) {
+    struct ahci_port_ctx *ctx = &g_ahci_ports[i];
+    if (!ctx->initialized || !ctx->port) continue;
+    struct ahci_hba_port *port = ctx->port;
+    if (ahci_port_stop(port) != 0) {
+      ctx->recovery_required = 1;
+      continue;
+    }
+    mmio_write32(&port->clb, (uint32_t)(uintptr_t)ctx->cmd_list);
+    mmio_write32(&port->clbu, (uint32_t)((uint64_t)(uintptr_t)ctx->cmd_list >> 32));
+    mmio_write32(&port->fb, (uint32_t)(uintptr_t)ctx->rfis);
+    mmio_write32(&port->fbu, (uint32_t)((uint64_t)(uintptr_t)ctx->rfis >> 32));
+    mmio_write32(&port->ie, 0u);
+    mmio_write32(&port->is, 0xFFFFFFFFu);
+    mmio_write32(&port->serr, 0xFFFFFFFFu);
+    ahci_slot_allocator_reset(&ctx->slot_alloc);
+    if (ahci_port_start(port) != 0) {
+      ctx->recovery_required = 1;
+    } else if (!ahci_port_present(port)) {
+      (void)ahci_port_comreset(ctx);
+    } else {
+      ctx->recovery_required = 0;
+    }
+  }
   return 0;
 }
 

@@ -52,6 +52,7 @@ def main() -> None:
     parser.add_argument("--full-profile", action="store_true")
     parser.add_argument("--armed-file", type=Path)
     parser.add_argument("--install-iso", action="store_true")
+    parser.add_argument("--target-size-mib", type=int, default=2048)
     parser.add_argument("--install-full", action="store_true")
     parser.add_argument("--second-boot", action="store_true")
     parser.add_argument("--exercise-promotion", action="store_true")
@@ -66,7 +67,9 @@ def main() -> None:
         console.connect()
         if args.install_iso:
             complete_iso_install(console, 45, "us", "admin", password,
-                                 expected_eligible_targets=1, target_size_mib=2048, splash_enabled=True)
+                                 expected_eligible_targets=1,
+                                 target_size_mib=args.target_size_mib,
+                                 splash_enabled=True)
             # The parent collects this single value in memory for the unlock prompt.
             print(extract_recovery_key(console.text()))
             return
@@ -77,7 +80,7 @@ def main() -> None:
                 require_interactive=True, splash_enabled=True, volume_key=volume_key or None,
             )
             if args.install_full:
-                if outcome != "rebooted" or not module_install_completed(console.text()):
+                if outcome != "rebooted" or not module_install_completed(console.text(), require_model=True):
                     raise RuntimeError("Full setup did not complete the module installation")
                 # Gen2 may drop COM1 at reset or keep the pipe through the
                 # next boot. Wait for either boundary before detaching.
@@ -130,7 +133,7 @@ def main() -> None:
             run_cmd(console, "do-sync", 25, expect=["buffers synced", "buffers and logs synced"])
         run_cmd(console, "print-file hv-check", 25, expect=marker)
         commands = ["runtime-native show", "net-status", "net-dump-runtime",
-                    "recovery-storage", "info"]
+                    "recovery-storage", "perf-fs", "info"]
         if args.exercise_promotion:
             commands.extend(("runtime-native step", "net-refresh", "net-status", "net-dump-runtime"))
         for cmd in commands:

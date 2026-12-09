@@ -1,6 +1,7 @@
 #include "internal/http_internal.h"
 
 struct http_pool_entry g_http_pool[HTTP_POOL_MAX];
+static uint32_t g_http_pool_seq = 0u;
 
 struct http_pool_entry *http_pool_find(const char *host,
                                        uint16_t port, int use_tls) {
@@ -17,6 +18,7 @@ void http_pool_remove(struct http_pool_entry *e) {
   if (!e || !e->active) return;
   if (e->tls) { tls_close(e->tls); tls_free(e->tls); e->tls = NULL; }
   if (e->socket_fd >= 0) { socket_close(e->socket_fd); e->socket_fd = -1; }
+  e->last_used_seq = 0u;
   e->active = 0;
 }
 
@@ -27,14 +29,21 @@ void http_pool_store(const char *host, uint16_t port, int use_tls,
     if (!g_http_pool[i].active) { slot = &g_http_pool[i]; break; }
   }
   if (!slot) {
-    http_pool_remove(&g_http_pool[0]);
-    slot = &g_http_pool[0];
+    struct http_pool_entry *oldest = &g_http_pool[0];
+    for (int i = 1; i < HTTP_POOL_MAX; i++) {
+      if ((int32_t)(g_http_pool[i].last_used_seq - oldest->last_used_seq) < 0) {
+        oldest = &g_http_pool[i];
+      }
+    }
+    http_pool_remove(oldest);
+    slot = oldest;
   }
   http_strcpy(slot->host, host, sizeof(slot->host));
   slot->port     = port;
   slot->use_tls  = (uint8_t)use_tls;
   slot->socket_fd = socket_fd;
   slot->tls      = tls;
+  slot->last_used_seq = ++g_http_pool_seq;
   slot->active   = 1;
 }
 
@@ -42,6 +51,7 @@ void http_transport_reset(struct http_transport *transport) {
   if (!transport) return;
   transport->socket_fd = -1;
   transport->use_tls = 0;
+  transport->reused = 0u;
   transport->tls = NULL;
 }
 
@@ -54,11 +64,17 @@ int http_transport_connect(struct http_transport *transport,
   http_transport_reset(transport);
 
   if (http_request_wants_keepalive(req)) {
-    struct http_pool_entry *pooled = http_pool_find(req->host, req->port,
-                                                    req->use_tls);
-    if (pooled) {
+    for (;;) {
+      struct http_pool_entry *pooled = http_pool_find(req->host, req->port,
+                                                      req->use_tls);
+      if (!pooled) break;
+      if (!socket_tcp_is_idle_established(pooled->socket_fd)) {
+        http_pool_remove(pooled);
+        continue;
+      }
       transport->socket_fd = pooled->socket_fd;
       transport->use_tls   = pooled->use_tls;
+      transport->reused    = 1u;
       transport->tls       = pooled->tls;
       pooled->socket_fd = -1;
       pooled->tls       = NULL;

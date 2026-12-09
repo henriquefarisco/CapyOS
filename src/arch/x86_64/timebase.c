@@ -428,3 +428,33 @@ void x64_timebase_wait_us(uint64_t microseconds) {
   (void)microseconds;
 #endif
 }
+
+uint64_t x64_timebase_now_us(void) {
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+  uint64_t now = 0;
+  uint64_t delta = 0;
+  uint64_t hz = x64_timebase_hz();
+  if (hz == 0ULL) return 0ULL;
+  now = rdtsc_local();
+  if (now <= g_timebase.tsc_start) return 0ULL;
+  delta = now - g_timebase.tsc_start;
+  return (delta / hz) * 1000000ULL + ((delta % hz) * 1000000ULL) / hz;
+#else
+  return 0ULL;
+#endif
+}
+
+uint64_t x64_timebase_now_ns(void) {
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+  uint64_t now = 0;
+  uint64_t delta = 0;
+  uint64_t hz = x64_timebase_hz();
+  if (hz == 0ULL) return 0ULL;
+  now = rdtsc_local();
+  if (now <= g_timebase.tsc_start) return 0ULL;
+  delta = now - g_timebase.tsc_start;
+  return (delta / hz) * 1000000000ULL + ((delta % hz) * 1000000000ULL) / hz;
+#else
+  return 0ULL;
+#endif
+}

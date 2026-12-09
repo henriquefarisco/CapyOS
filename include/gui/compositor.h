@@ -156,6 +156,9 @@ struct compositor_stats {
    * dirty rect. Always 0 in full-present mode because the
    * full-frame copy already overwrote the cursor area. */
   uint64_t cursor_erases_partial;
+  uint64_t last_frame_delta_us;
+  uint64_t max_frame_delta_us;
+  uint64_t frame_stalls_over_50ms;
 };
 
 void compositor_init(uint32_t *framebuffer, uint32_t width, uint32_t height,
@@ -191,6 +194,7 @@ struct gui_window *compositor_get_window(uint32_t window_id);
 struct gui_window *compositor_find_window_by_title(const char *title);
 int compositor_window_exists(uint32_t window_id);
 void compositor_stats_get(struct compositor_stats *out);
+void compositor_latency_reset(void);
 void compositor_screen_size(uint32_t *out_w, uint32_t *out_h);
 void compositor_set_wallpaper(uint32_t color);
 void compositor_apply_theme(const char *theme, uint32_t screen_w, uint32_t screen_h);

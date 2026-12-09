@@ -104,6 +104,7 @@ int socket_getsockopt(int fd, int level, int optname, void *optval,
 int socket_shutdown(int fd, int how);
 void socket_stats_get(struct socket_stats *out);
 int socket_poll_ready(int fd, int events, uint32_t timeout_ms);
+int socket_tcp_is_idle_established(int fd);
 void socket_receive_packet(uint8_t protocol, uint32_t src_ip, uint16_t src_port,
                            uint16_t dst_port, const uint8_t *data, size_t len);
 

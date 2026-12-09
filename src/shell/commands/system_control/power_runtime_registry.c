@@ -1,4 +1,6 @@
 #include "drivers/acpi/acpi_tables.h"
+#include "drivers/acpi/acpi_power_devices.h"
+#include "drivers/acpi/acpi_s3.h"
 #include "internal/system_control_internal.h"
 #include "core/runtime_version.h"
 #include "auth/privilege.h"
@@ -6,6 +8,49 @@
 #include "services/capyai.h"
 #endif
 #include "services/capyai_system_actions.h"
+
+static void power_print_u64(uint64_t value);
+
+static void power_print_hex16(uint16_t value) {
+  static const char hex[] = "0123456789ABCDEF";
+  char out[7];
+  out[0] = '0';
+  out[1] = 'x';
+  out[2] = hex[(value >> 12) & 0xFu];
+  out[3] = hex[(value >> 8) & 0xFu];
+  out[4] = hex[(value >> 4) & 0xFu];
+  out[5] = hex[value & 0xFu];
+  out[6] = '\0';
+  shell_print(out);
+}
+
+static void power_print_decikelvin(uint32_t dk) {
+  if (dk >= 2732u) {
+    uint32_t dc = dk - 2732u;
+    power_print_u64(dc / 10u);
+    shell_print(".");
+    power_print_u64(dc % 10u);
+  } else {
+    uint32_t dc = 2732u - dk;
+    shell_print("-");
+    power_print_u64(dc / 10u);
+    shell_print(".");
+    power_print_u64(dc % 10u);
+  }
+  shell_print(" C");
+}
+
+static void power_print_bat_metric(uint32_t v, const char *unit) {
+  if (v == ACPI_BATTERY_UNKNOWN) {
+    shell_print("unknown");
+  } else {
+    power_print_u64(v);
+    if (unit && unit[0]) {
+      shell_print(" ");
+      shell_print(unit);
+    }
+  }
+}
 
 static int cmd_power_status(struct shell_context *ctx, int argc, char **argv) {
   (void)ctx; (void)argv;
@@ -23,8 +68,122 @@ static int cmd_power_status(struct shell_context *ctx, int argc, char **argv) {
                                       "PM timer: unsupported or absent\n");
   shell_print(info.reset_port ? "ACPI reset: SystemIO available\n" :
                                "ACPI reset: unsupported or absent\n");
-  shell_print("Battery/thermal: unavailable (AML provider pending)\n"
-              "Suspend S3: unavailable (resume path pending)\n");
+
+  struct acpi_power_telemetry t;
+  if (acpi_power_telemetry_snapshot(&t) != 0 || !t.aml_ready) {
+    shell_print("AML provider: unavailable\n"
+                "EC: unavailable\n"
+                "AC adapter: unavailable\n"
+                "Battery: unavailable\n"
+                "Thermal: unavailable\n");
+  } else {
+    shell_print("AML provider: ready (DSDT + ");
+    power_print_u64(t.ssdt_count);
+    shell_print(" SSDT)\n");
+
+    if (t.ec_present) {
+      shell_print("EC: ready (");
+      shell_print(t.ec_source == ACPI_EC_SOURCE_ECDT ? "ECDT" : "PNP0C09");
+      shell_print(" data=");
+      power_print_hex16(t.ec_data_port);
+      shell_print(" cmd=");
+      power_print_hex16(t.ec_cmd_port);
+      shell_print(")\n");
+    } else {
+      shell_print("EC: unavailable (no ACPI PNP0C09/ECDT)\n");
+    }
+
+    if (t.ac.present && t.ac.online_valid) {
+      shell_print("AC adapter: ");
+      shell_print(t.ac.online ? "online\n" : "offline\n");
+    } else if (t.ac.present) {
+      shell_print("AC adapter: present (status unavailable)\n");
+    } else {
+      shell_print("AC adapter: unavailable\n");
+    }
+
+    if (t.battery_count == 0u) {
+      shell_print("Battery: unavailable (no ACPI battery device)\n");
+    } else {
+      for (uint8_t i = 0u; i < t.battery_count; ++i) {
+        const struct acpi_battery_info *b = &t.batteries[i];
+        const char *cap_unit = b->power_unit_ma ? "mAh" : "mWh";
+        const char *rate_unit = b->power_unit_ma ? "mA" : "mW";
+        shell_print("Battery ");
+        power_print_u64(i);
+        shell_print(": ");
+        if (!b->present) {
+          shell_print("not present\n");
+          continue;
+        }
+        if (!b->status_valid) {
+          shell_print("present (status unavailable)\n");
+          continue;
+        }
+        if (b->percent <= 100u) {
+          power_print_u64(b->percent);
+          shell_print("%");
+        } else {
+          shell_print("unknown%");
+        }
+        shell_print(" (");
+        if (b->state & ACPI_BAT_STATE_CRITICAL) shell_print("critical");
+        else if (b->state & ACPI_BAT_STATE_CHARGING) shell_print("charging");
+        else if (b->state & ACPI_BAT_STATE_DISCHARGING) shell_print("discharging");
+        else shell_print("idle");
+        shell_print(", rem ");
+        power_print_bat_metric(b->remaining_capacity, cap_unit);
+        shell_print(" / full ");
+        uint32_t full = b->last_full_capacity != ACPI_BATTERY_UNKNOWN
+                            ? b->last_full_capacity
+                            : b->design_capacity;
+        power_print_bat_metric(full, cap_unit);
+        shell_print(", rate ");
+        power_print_bat_metric(b->present_rate, rate_unit);
+        shell_print(", ");
+        power_print_bat_metric(b->present_voltage, "mV");
+        shell_print(")\n");
+      }
+      char badge[24];
+      if (acpi_power_format_tray_badge(&t, badge, sizeof(badge)) > 0) {
+        shell_print("Tray battery badge: ");
+        shell_print(badge);
+        shell_newline();
+      }
+    }
+
+    if (t.thermal_count == 0u) {
+      shell_print("Thermal: unavailable (no ACPI thermal zone)\n");
+    } else {
+      for (uint8_t i = 0u; i < t.thermal_count; ++i) {
+        const struct acpi_thermal_info *tz = &t.thermal[i];
+        shell_print("Thermal ");
+        power_print_u64(i);
+        shell_print(": ");
+        power_print_decikelvin(tz->temp_dk);
+        if (tz->crit_valid) {
+          shell_print(" (crit ");
+          power_print_decikelvin(tz->crit_dk);
+          shell_print(")");
+        }
+        shell_newline();
+      }
+    }
+  }
+  {
+    struct acpi_s3_status s3;
+    if (acpi_s3_get_status(&s3) == 0 && s3.supported) {
+      shell_print("Suspend S3: ready (SLP_TYPa=");
+      power_print_hex16(s3.slp_typa);
+      shell_print(", resumes=");
+      power_print_u64(s3.resume_count);
+      shell_print(")\n");
+    } else {
+      shell_print("Suspend S3: unavailable (");
+      shell_print(s3.reason ? s3.reason : "unsupported");
+      shell_print(")\n");
+    }
+  }
   return 0;
 }
 
@@ -235,6 +394,43 @@ static int cmd_power_schedule_cancel(struct shell_context *ctx, int argc,
     return -1;
   }
   shell_print_ok("Reinicio agendado cancelado.");
+  return 0;
+}
+
+static int cmd_power_suspend(struct shell_context *ctx, int argc,
+                             char **argv) {
+  const char *language = shell_current_language();
+  if (shell_help_requested(argc, argv)) {
+    shell_print(localization_select(
+        language,
+        "Uso: power-suspend\nSuspende o sistema para ACPI S3 (Suspend-to-RAM) apos sincronizar buffers.",
+        "Usage: power-suspend\nSuspends the system to ACPI S3 (Suspend-to-RAM) after syncing buffers.",
+        "Uso: power-suspend\nSuspende el sistema a ACPI S3 (Suspend-to-RAM) tras sincronizar buffers."));
+    shell_newline();
+    return 0;
+  }
+  if (argc != 1) {
+    shell_print("Usage: power-suspend\n");
+    return -1;
+  }
+  if (require_power_admin(ctx, "power-suspend") != 0) return -1;
+  struct acpi_s3_status s3;
+  if (acpi_s3_get_status(&s3) != 0 || !s3.supported) {
+    shell_print_error(s3.reason ? s3.reason : "Suspend S3 unavailable");
+    return -1;
+  }
+  sync_and_flush();
+  if (acpi_s3_suspend() != 0) {
+    shell_print_error(localization_select(
+        language, "Falha ao suspender/retomar via ACPI S3.",
+        "Failed to suspend/resume via ACPI S3.",
+        "Fallo al suspender/reanudar via ACPI S3."));
+    return -1;
+  }
+  (void)acpi_s3_get_status(&s3);
+  shell_print("[ok] Resumed from ACPI S3 (resumes=");
+  power_print_u64(s3.resume_count);
+  shell_print(")\n");
   return 0;
 }
 
@@ -536,7 +732,7 @@ static int cmd_runtime_native(struct shell_context *ctx, int argc, char **argv) 
 #endif
 }
 
-static struct shell_command g_system_control_commands[45];
+static struct shell_command g_system_control_commands[46];
 static int g_system_control_commands_initialized = 0;
 
 static void init_system_control_commands(void) {
@@ -633,6 +829,8 @@ static void init_system_control_commands(void) {
   g_system_control_commands[43].handler = cmd_power_schedule_cancel;
   g_system_control_commands[44].name = "power-status";
   g_system_control_commands[44].handler = cmd_power_status;
+  g_system_control_commands[45].name = "power-suspend";
+  g_system_control_commands[45].handler = cmd_power_suspend;
   g_system_control_commands_initialized = 1;
 }
 
@@ -640,7 +838,7 @@ const struct shell_command *shell_commands_system_control(size_t *count) {
   /* keep the count in sync with the array size declared above. */
   init_system_control_commands();
   if (count) {
-    *count = 45;
+    *count = 46;
   }
   return g_system_control_commands;
 }

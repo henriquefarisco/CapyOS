@@ -26,6 +26,8 @@ uint64_t x64_timebase_ticks_100hz(void);
 uint64_t x64_timebase_hz(void);
 const char *x64_timebase_source(void);
 void x64_timebase_wait_us(uint64_t microseconds);
+uint64_t x64_timebase_now_us(void);
+uint64_t x64_timebase_now_ns(void);
 uint64_t x64_timebase_apic_bus_hz(void);
 
 #endif /* ARCH_X86_64_TIMEBASE_H */

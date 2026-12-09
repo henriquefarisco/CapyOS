@@ -180,6 +180,46 @@ int run_acpi_tables_tests(void) {
   descriptor[3] = 1; handoff.rsdp = descriptor[1];
   acpi_set_boot_context(&handoff);
   CHECK(acpi_power_snapshot(&info) == -1 && entered == left);
+
+  /* SSDT + ECDT discovery & fail-closed validation */
+  fixture(1, 4096);
+  /* Expand XSDT at 256 to 3 entries: FACP(512), SSDT(2048), ECDT(3072) */
+  header(256, "XSDT", 36 + 24);
+  put64(memory + 292, base + 512);
+  put64(memory + 300, base + 2048);
+  put64(memory + 308, base + 3072);
+  sum(memory + 256, 60, 9);
+  header(2048, "SSDT", 40);
+  memory[2048 + 36] = 0xA3u; /* Noop */
+  sum(memory + 2048, 40, 9);
+  /* ECDT: 36 header + 12 EC_CTRL (0x66) + 12 EC_DATA (0x62) + 4 UID + 1 GPE + "\_SB.EC0\0" (9) = 74 */
+  header(3072, "ECDT", 74);
+  memory[3072 + 36] = 1; memory[3072 + 37] = 8; memory[3072 + 39] = 1;
+  put64(memory + 3072 + 40, 0x66);
+  memory[3072 + 48] = 1; memory[3072 + 49] = 8; memory[3072 + 51] = 1;
+  put64(memory + 3072 + 52, 0x62);
+  put32(memory + 3072 + 60, 1);
+  memory[3072 + 64] = 0x17;
+  memcpy(memory + 3072 + 65, "\\_SB.EC0", 9);
+  sum(memory + 3072, 74, 9);
+  CHECK(acpi_tables_discover(base, map, NULL, &info) == 0);
+  CHECK(info.ssdt_count == 1 && info.ssdts[0].address == base + 2048 &&
+        info.ssdts[0].length == 40);
+  CHECK(info.ecdt.present == 1 && info.ecdt.command_port == 0x66 &&
+        info.ecdt.data_port == 0x62 && info.ecdt.gpe == 0x17 &&
+        strcmp(info.ecdt.ec_id, "\\_SB.EC0") == 0);
+
+  /* Corrupt SSDT checksum must be rejected without invalidating FADT/DSDT */
+  memory[2048 + 9] ^= 1;
+  CHECK(acpi_tables_discover(base, map, NULL, &info) == 0);
+  CHECK(info.ssdt_count == 0 && info.ssdt_rejected == 1);
+
+  /* ECDT without NUL terminator or non-SystemIO must be ignored safely */
+  memory[3072 + 73] = 'X';
+  sum(memory + 3072, 74, 9);
+  CHECK(acpi_tables_discover(base, map, NULL, &info) == 0);
+  CHECK(info.ecdt.present == 0);
+
   printf("[acpi-tables] %d checks, %d failures\n", checks, failures);
   return failures;
 }

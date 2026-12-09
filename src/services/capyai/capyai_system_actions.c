@@ -35,6 +35,7 @@ static struct capyai_system_action_runtime g_apps = {
 static struct capyai_power_runtime g_power = {
     .lock = SPINLOCK_INIT,
 };
+static char g_active_target_path[192];
 
 static int local_equal(const char *a, const char *b) {
   size_t i = 0u;
@@ -130,8 +131,9 @@ int capyai_system_apps_install(
   return CAPYAI_SYSTEM_ACTION_OK;
 }
 
-int capyai_system_app_submit(uint32_t action, const char *app_id,
-                             uint64_t *out_ticket) {
+int capyai_system_app_submit_target(uint32_t action, const char *app_id,
+                                    const char *target_path,
+                                    uint64_t *out_ticket) {
   uint64_t flags;
   uint64_t ticket;
   int index;
@@ -162,9 +164,16 @@ int capyai_system_app_submit(uint32_t action, const char *app_id,
   g_apps.request.state = CAPYAI_SYSTEM_REQUEST_QUEUED;
   g_apps.request.result = CAPYAI_SYSTEM_ACTION_ERR_BUSY;
   local_copy(g_apps.request.app_id, sizeof(g_apps.request.app_id), app_id);
+  local_copy(g_apps.request.target_path, sizeof(g_apps.request.target_path),
+             target_path ? target_path : "");
   *out_ticket = ticket;
   spin_unlock_irqrestore(&g_apps.lock, flags);
   return CAPYAI_SYSTEM_ACTION_OK;
+}
+
+int capyai_system_app_submit(uint32_t action, const char *app_id,
+                             uint64_t *out_ticket) {
+  return capyai_system_app_submit_target(action, app_id, NULL, out_ticket);
 }
 
 int capyai_system_action_snapshot(struct capyai_system_action_snapshot *out) {
@@ -208,20 +217,32 @@ int capyai_system_app_wait(uint64_t ticket, uint32_t timeout_ticks) {
   }
 }
 
-int capyai_system_app_request(uint32_t action, const char *app_id,
-                              uint32_t timeout_ticks) {
+int capyai_system_app_request_target(uint32_t action, const char *app_id,
+                                     const char *target_path,
+                                     uint32_t timeout_ticks) {
   uint64_t ticket = 0u;
-  int rc = capyai_system_app_submit(action, app_id, &ticket);
+  int rc = capyai_system_app_submit_target(action, app_id, target_path, &ticket);
   if (rc != CAPYAI_SYSTEM_ACTION_OK) return rc;
   return capyai_system_app_wait(ticket, timeout_ticks);
 }
 
-int capyai_system_app_execute_foreground(uint32_t action,
-                                         const char *app_id) {
+int capyai_system_app_request(uint32_t action, const char *app_id,
+                              uint32_t timeout_ticks) {
+  return capyai_system_app_request_target(action, app_id, NULL, timeout_ticks);
+}
+
+const char *capyai_system_current_target_path(void) {
+  return g_active_target_path;
+}
+
+int capyai_system_app_execute_foreground_target(uint32_t action,
+                                                const char *app_id,
+                                                const char *target_path) {
   struct capyai_system_app_binding binding;
   capyai_system_app_fn callback;
   uint64_t flags;
   int index;
+  int rc;
   apps_init();
   if (action != CAPYAI_SYSTEM_APP_OPEN &&
       action != CAPYAI_SYSTEM_APP_CLOSE) {
@@ -238,13 +259,22 @@ int capyai_system_app_execute_foreground(uint32_t action,
   callback = action == CAPYAI_SYSTEM_APP_OPEN ? binding.open : binding.close;
   spin_unlock_irqrestore(&g_apps.lock, flags);
   if (!callback) return CAPYAI_SYSTEM_ACTION_ERR_NOT_REGISTERED;
-  return callback(binding.ctx) == 0 ? CAPYAI_SYSTEM_ACTION_OK
-                                    : CAPYAI_SYSTEM_ACTION_ERR_FAILED;
+  local_copy(g_active_target_path, sizeof(g_active_target_path),
+             target_path ? target_path : "");
+  rc = callback(binding.ctx);
+  g_active_target_path[0] = '\0';
+  return rc == 0 ? CAPYAI_SYSTEM_ACTION_OK : CAPYAI_SYSTEM_ACTION_ERR_FAILED;
+}
+
+int capyai_system_app_execute_foreground(uint32_t action,
+                                         const char *app_id) {
+  return capyai_system_app_execute_foreground_target(action, app_id, NULL);
 }
 
 int capyai_system_actions_pump(void) {
   struct capyai_system_app_binding binding;
   capyai_system_app_fn callback;
+  char target[192];
   uint64_t ticket;
   uint64_t flags;
   int index;
@@ -266,11 +296,14 @@ int capyai_system_actions_pump(void) {
   callback = g_apps.request.action == CAPYAI_SYSTEM_APP_OPEN
                  ? binding.open
                  : binding.close;
+  local_copy(target, sizeof(target), g_apps.request.target_path);
   ticket = g_apps.request.ticket;
   g_apps.request.state = CAPYAI_SYSTEM_REQUEST_RUNNING;
   spin_unlock_irqrestore(&g_apps.lock, flags);
 
+  local_copy(g_active_target_path, sizeof(g_active_target_path), target);
   rc = callback ? callback(binding.ctx) : CAPYAI_SYSTEM_ACTION_ERR_NOT_REGISTERED;
+  g_active_target_path[0] = '\0';
 
   spin_lock_irqsave(&g_apps.lock, &flags);
   if (g_apps.request.ticket == ticket &&
@@ -286,6 +319,7 @@ int capyai_system_actions_pump(void) {
 void capyai_system_actions_reset_for_tests(void) {
   local_zero(&g_apps, sizeof(g_apps));
   local_zero(&g_power, sizeof(g_power));
+  g_active_target_path[0] = '\0';
 }
 
 static int power_transition_work(void *ctx) {

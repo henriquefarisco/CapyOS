@@ -21,6 +21,11 @@ const char *capyfs_journal_recovery_cause_label(uint8_t cause);
 void capyfs_journal_install_root_secret(const uint8_t *secret, uint32_t len);
 void capyfs_journal_clear_root_secret(void);
 int  capyfs_journal_root_secret_installed(void);
+void capyfs_journal_set_recovery_cause(uint8_t cause);
+int  capyfs_journal_derive_domain_key(const char *domain,
+                                      const uint8_t *context,
+                                      uint32_t context_len,
+                                      uint8_t out_key[32]);
 
 /* Mount hook. Pass `super_bytes`/`super_len` for the volume superblock so
  * the integration layer can derive a per-volume HMAC key when a root secret

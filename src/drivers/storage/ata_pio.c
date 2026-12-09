@@ -5,7 +5,7 @@
 #include "drivers/video/vga.h"
 #include "drivers/storage/ata_status.h"
 #include "fs/block.h"
-#include "kernel/scheduler.h"
+#include "kernel/spinlock.h"
 #include <stdint.h>
 
 #define ATA_CMD_READ_SECTORS 0x20
@@ -17,6 +17,7 @@
  * drivers/storage/ata_status.h (shared with tests/drivers/test_ata_status.c). */
 
 #define ATA_POLL_MAX 2000000u
+#define ATA_RUN_MAX_SECTORS 32u
 #define ATA_RETRY_COUNT 3
 #define ATA_RESET_DELAY 5000u
 
@@ -46,7 +47,24 @@ struct ata_ctx {
 };
 
 static uint8_t g_ata_channel_quarantined[2];
-static volatile int g_ata_channel_busy[2];
+static struct mutex g_ata_channel_mutex[2];
+static int g_ata_mutex_inited = 0;
+
+static void ata_ensure_mutexes(void) {
+  if (!g_ata_mutex_inited) {
+    mutex_init(&g_ata_channel_mutex[0]);
+    mutex_init(&g_ata_channel_mutex[1]);
+    g_ata_mutex_inited = 1;
+  }
+}
+
+static inline void ata_wait_poll_pause(uint32_t spin) {
+  if (spin >= 16u && (spin & 7u) == 0u) {
+    block_device_yield();
+  } else {
+    __asm__ volatile("pause" ::: "memory");
+  }
+}
 
 static uint32_t ata_channel_index(uint16_t io) {
   return io == 0x1F0u ? 0u : 1u;
@@ -164,6 +182,7 @@ static int ata_wait_ready(uint16_t io) {
       }
       return 0;
     }
+    ata_wait_poll_pause(i);
   }
   ata_log_status("timeout aguardando ATA pronto", io, inb(REG_STATUS(io)));
   return -1;
@@ -184,8 +203,10 @@ static int ata_wait_drq(uint16_t io) {
     if (st == 0xFF) {
       return -1;
     }
-    if (ata_status_busy(st))
+    if (ata_status_busy(st)) {
+      ata_wait_poll_pause(i);
       continue;
+    }
     if (ata_status_is_fatal(st)) {
       ata_log_status("erro aguardando DRQ (DF/ERR)", io, st);
       return -1;
@@ -193,6 +214,7 @@ static int ata_wait_drq(uint16_t io) {
     if (ata_status_drq_ready(st)) {
       return 0;
     }
+    ata_wait_poll_pause(i);
   }
   ata_log_status("timeout aguardando DRQ", io, inb(REG_STATUS(io)));
   return -1;
@@ -259,52 +281,68 @@ ata_identify_retry(uint16_t io, uint8_t drive_sel, uint16_t *buf) {
   return ATA_IDENTIFY_FAILED;
 }
 
-static int ata_pio_read_sector_ctx(const struct ata_ctx *ctx, uint32_t lba,
-                                   void *buffer) {
+static int ata_pio_read_run_ctx(const struct ata_ctx *ctx, uint32_t lba,
+                                uint32_t count, void *buffer) {
   uint16_t io = ctx->io_base;
-  if (g_ata_channel_quarantined[ata_channel_index(io)] ||
+  if (!count || count > ATA_RUN_MAX_SECTORS || !buffer ||
+      g_ata_channel_quarantined[ata_channel_index(io)] ||
       ata_wait_ready(io) != 0)
     return -1;
   outb(REG_DRIVE(io), (uint8_t)(ctx->drive_sel | ((lba >> 24) & 0x0F)));
-  outb(REG_SECCNT(io), 1);
-  outb(REG_LBA0(io), (uint8_t)(lba & 0xFF));
-  outb(REG_LBA1(io), (uint8_t)((lba >> 8) & 0xFF));
-  outb(REG_LBA2(io), (uint8_t)((lba >> 16) & 0xFF));
+  outb(REG_SECCNT(io), (uint8_t)(count & 0xFFu));
+  outb(REG_LBA0(io), (uint8_t)(lba & 0xFFu));
+  outb(REG_LBA1(io), (uint8_t)((lba >> 8) & 0xFFu));
+  outb(REG_LBA2(io), (uint8_t)((lba >> 16) & 0xFFu));
   outb(REG_CMD(io), ATA_CMD_READ_SECTORS);
   ata_io_delay(io);
-  if (ata_wait_drq(io) != 0)
-    return -1;
   uint16_t *dst = (uint16_t *)buffer;
-  for (int i = 0; i < 256; ++i) {
-    dst[i] = inw(REG_DATA(io));
+  for (uint32_t s = 0u; s < count; ++s) {
+    if (ata_wait_drq(io) != 0)
+      return -1;
+    for (int i = 0; i < 256; ++i) {
+      dst[s * 256u + (uint32_t)i] = inw(REG_DATA(io));
+    }
+    if ((s + 1u) < count) ata_wait_400ns(io);
   }
+  return 0;
+}
+
+static int ata_pio_read_sector_ctx(const struct ata_ctx *ctx, uint32_t lba,
+                                   void *buffer) {
+  return ata_pio_read_run_ctx(ctx, lba, 1u, buffer);
+}
+
+static int ata_pio_write_run_ctx(const struct ata_ctx *ctx, uint32_t lba,
+                                 uint32_t count, const void *buffer) {
+  uint16_t io = ctx->io_base;
+  if (!count || count > ATA_RUN_MAX_SECTORS || !buffer ||
+      g_ata_channel_quarantined[ata_channel_index(io)] ||
+      ata_wait_ready(io) != 0)
+    return -1;
+  outb(REG_DRIVE(io), (uint8_t)(ctx->drive_sel | ((lba >> 24) & 0x0F)));
+  outb(REG_SECCNT(io), (uint8_t)(count & 0xFFu));
+  outb(REG_LBA0(io), (uint8_t)(lba & 0xFFu));
+  outb(REG_LBA1(io), (uint8_t)((lba >> 8) & 0xFFu));
+  outb(REG_LBA2(io), (uint8_t)((lba >> 16) & 0xFFu));
+  outb(REG_CMD(io), ATA_CMD_WRITE_SECTORS);
+  ata_io_delay(io);
+  const uint16_t *src = (const uint16_t *)buffer;
+  for (uint32_t s = 0u; s < count; ++s) {
+    if (ata_wait_drq(io) != 0)
+      return -1;
+    for (int i = 0; i < 256; ++i) {
+      outw(REG_DATA(io), src[s * 256u + (uint32_t)i]);
+    }
+    ata_io_delay(io);
+  }
+  if (ata_wait_ready(io) != 0)
+    return -1;
   return 0;
 }
 
 static int ata_pio_write_sector_ctx(const struct ata_ctx *ctx, uint32_t lba,
                                     const void *buffer) {
-  uint16_t io = ctx->io_base;
-  if (g_ata_channel_quarantined[ata_channel_index(io)] ||
-      ata_wait_ready(io) != 0)
-    return -1;
-  outb(REG_DRIVE(io), (uint8_t)(ctx->drive_sel | ((lba >> 24) & 0x0F)));
-  outb(REG_SECCNT(io), 1);
-  outb(REG_LBA0(io), (uint8_t)(lba & 0xFF));
-  outb(REG_LBA1(io), (uint8_t)((lba >> 8) & 0xFF));
-  outb(REG_LBA2(io), (uint8_t)((lba >> 16) & 0xFF));
-  outb(REG_CMD(io), ATA_CMD_WRITE_SECTORS);
-  ata_io_delay(io);
-  if (ata_wait_drq(io) != 0)
-    return -1;
-  const uint16_t *src = (const uint16_t *)buffer;
-  for (int i = 0; i < 256; ++i) {
-    outw(REG_DATA(io), src[i]);
-  }
-  ata_io_delay(io);
-  // Wait for device to finish the write
-  if (ata_wait_ready(io) != 0)
-    return -1;
-  return 0;
+  return ata_pio_write_run_ctx(ctx, lba, 1u, buffer);
 }
 
 // Expose as 512B block device
@@ -339,26 +377,25 @@ static enum block_io_error_class ata_flush_command_ex(void *opaque) {
         ata_flush_poll_class(inb(REG_STATUS(io)), 0);
     if (cls != BLOCK_IO_ERR_TRANSIENT)
       return cls;
+    ata_wait_poll_pause(i);
   }
   g_ata_channel_quarantined[channel] = 1u;
   return ata_flush_poll_class(inb(REG_STATUS(io)), 1);
 }
 
 static void ata_channel_end(uint32_t channel) {
-  __sync_lock_release(&g_ata_channel_busy[channel]);
-  scheduler_preempt_enable();
+  mutex_unlock(&g_ata_channel_mutex[channel]);
 }
 
 static int ata_channel_begin(const struct ata_ctx *ctx) {
   uint32_t channel;
   if (!ctx)
     return 0;
+  ata_ensure_mutexes();
   channel = ata_channel_index(ctx->io_base);
   if (g_ata_channel_quarantined[channel])
     return 0;
-  scheduler_preempt_disable();
-  while (__sync_lock_test_and_set(&g_ata_channel_busy[channel], 1))
-    __asm__ volatile("pause" ::: "memory");
+  mutex_lock(&g_ata_channel_mutex[channel]);
   if (g_ata_channel_quarantined[channel]) {
     ata_channel_end(channel);
     return 0;
@@ -399,15 +436,44 @@ static int ata_write_block(void *ctx, uint32_t block_no, const void *buffer) {
   return rc;
 }
 
+static enum block_io_error_class ata_read_run_ex(void *ctx, uint32_t first,
+                                                   uint32_t count, void *buffer) {
+  const struct ata_ctx *ata = (const struct ata_ctx *)ctx;
+  if (!ata_channel_begin(ata))
+    return BLOCK_IO_ERR_PERMANENT;
+  int rc = ata_pio_read_run_ctx(ata, first, count, buffer);
+  ata_channel_end(ata_channel_index(ata->io_base));
+  return rc == 0 ? BLOCK_IO_OK : BLOCK_IO_ERR_PERMANENT;
+}
+
+static enum block_io_error_class ata_write_run_ex(void *ctx, uint32_t first,
+                                                    uint32_t count,
+                                                    const void *buffer) {
+  const struct ata_ctx *ata = (const struct ata_ctx *)ctx;
+  if (!ata_channel_begin(ata))
+    return BLOCK_IO_ERR_PERMANENT;
+  int rc = ata_pio_write_run_ctx(ata, first, count, buffer);
+  ata_channel_end(ata_channel_index(ata->io_base));
+  return rc == 0 ? BLOCK_IO_OK : BLOCK_IO_ERR_PERMANENT;
+}
+
 static const struct block_device_ops ata_ops = {
     .read_block = ata_read_block,
     .write_block = ata_write_block,
+    .read_run_ex = ata_read_run_ex,
+    .read_run_max = ATA_RUN_MAX_SECTORS,
+    .write_run_ex = ata_write_run_ex,
+    .write_run_max = ATA_RUN_MAX_SECTORS,
 };
 
 static const struct block_device_ops ata_flush_ops = {
     .read_block = ata_read_block,
     .write_block = ata_write_block,
     .flush_ex = ata_flush_ex,
+    .read_run_ex = ata_read_run_ex,
+    .read_run_max = ATA_RUN_MAX_SECTORS,
+    .write_run_ex = ata_write_run_ex,
+    .write_run_max = ATA_RUN_MAX_SECTORS,
 };
 
 #define MAX_ATA_DEV 4
@@ -486,8 +552,8 @@ void ata_init(void) {
   g_ata_count = 0;
   g_ata_channel_quarantined[0] = 0u;
   g_ata_channel_quarantined[1] = 0u;
-  g_ata_channel_busy[0] = 0;
-  g_ata_channel_busy[1] = 0;
+  g_ata_mutex_inited = 0;
+  ata_ensure_mutexes();
 
   for (int ch = 0; ch < 2 && g_ata_count < MAX_ATA_DEV; ++ch) {
     uint16_t io = g_channels[ch];

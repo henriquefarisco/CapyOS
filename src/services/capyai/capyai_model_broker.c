@@ -10,6 +10,8 @@
 #include "kernel/task.h"
 #include "kernel/user_task_init.h"
 #include "memory/kmem.h"
+#include "memory/pmm.h"
+#include "memory/vmm.h"
 #include "services/capyai_model_store.h"
 
 #include <string.h>
@@ -36,25 +38,38 @@ static void trace_worker(const char *point, uint32_t value)
 #endif
 
 #define MODEL_TIMEOUT_TICKS 12000u
-#define MODEL_MAX_WAIT_YIELDS 500000u
+#define MODEL_WARMUP_TIMEOUT_TICKS 30000u
+#define MODEL_MAX_WAIT_YIELDS 2000000u
 #define MODEL_MAX_MESSAGES 256u
 #define MODEL_ASSET_READ_BUDGET (256u * 1024u * 1024u)
 
-extern const uint8_t _binary_capyai_model_elf_start[];
-extern const uint8_t _binary_capyai_model_elf_end[];
+
 
 struct broker {
     struct capyai_fg_store_reader store;
     uint8_t *transfer;
     uint32_t pid;
+    uint32_t task_pid;
     int request_pipe;
     int result_pipe;
     uint64_t started;
+    uint64_t timeout_ticks;
     unsigned waits;
+    uint32_t serial;
+    uint32_t generation;
 };
 
 _Static_assert(CAPYAI_FG_RANK_SIZE == CAPY_FG_MODEL_LABELS, "Worker rank size differs from selector");
 static unsigned char broker_active;
+static uint32_t window_generation;
+static uint32_t next_generation;
+static struct broker warm;
+static struct capyai_fg_runtime_stats fg_stats;
+
+static int cancelled(const struct broker *b)
+{
+    return b->generation && b->generation != __atomic_load_n(&window_generation, __ATOMIC_ACQUIRE);
+}
 
 /* The native scheduler uses one run queue and syscall entry already clears
  * IF. Use the same discipline for pipe and process operations here. */
@@ -72,13 +87,43 @@ static void irq_restore(uint64_t flags)
 
 static int wait_for_worker(struct broker *broker)
 {
-    if (pit_ticks() - broker->started >= MODEL_TIMEOUT_TICKS ||
+    struct task *wt = broker->task_pid ? task_by_pid(broker->task_pid) : NULL;
+    if (!wt || wt->state == TASK_STATE_ZOMBIE ||
+        wt->state == TASK_STATE_DEAD || wt->state == TASK_STATE_UNUSED) {
+        trace_worker("exited state", wt ? (uint32_t)wt->state : 99u);
+        return -1;
+    }
+    const uint64_t limit = broker->timeout_ticks ? broker->timeout_ticks : MODEL_TIMEOUT_TICKS;
+    if (cancelled(broker) || pit_ticks() - broker->started >= limit ||
         ++broker->waits >= MODEL_MAX_WAIT_YIELDS) {
         trace_worker("timeout ticks", (uint32_t)(pit_ticks() - broker->started));
         trace_worker("timeout waits", broker->waits);
         return -1;
     }
+    if (wt->state == TASK_STATE_SLEEPING) {
+        if (scheduler_can_sleep_current()) {
+            task_sleep(1u);
+        } else {
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+            uint64_t rflags = 0;
+            __asm__ volatile("pushfq; popq %0" : "=r"(rflags));
+            const uint64_t tick = pit_ticks();
+            while (pit_ticks() == tick && !cancelled(broker)) {
+                __asm__ volatile("sti; hlt" ::: "memory");
+            }
+            if (!(rflags & 0x200u)) __asm__ volatile("cli" ::: "memory");
+#else
+            task_yield();
+#endif
+        }
+        return 0;
+    }
+    struct task *cur = task_current();
+    enum task_priority saved_pri = cur ? cur->priority : TASK_PRIORITY_NORMAL;
+    int lowered = cur && cur->priority > wt->priority;
+    if (lowered) cur->priority = wt->priority;
     task_yield();
+    if (lowered) cur->priority = saved_pri;
     return 0;
 }
 
@@ -117,20 +162,32 @@ static int receive_bytes(struct broker *broker, void *output, size_t bytes)
     return 0;
 }
 
-static int launch_worker(struct broker *broker)
+static int launch_worker(struct broker *broker, const uint8_t *elf, size_t elf_bytes)
 {
     int request[2], result[2];
+    const size_t cache_bytes = CAPY_FG_MODEL_BYTES - CAPY_FG_LAYER_DATA_OFFSET;
+    struct pmm_stats memory;
+    pmm_stats_get(&memory);
+    /* Leave room for the worker ELF, kernel and existing desktop applications. */
+    if (memory.free_bytes < cache_bytes + 128u * 1024u * 1024u) {
+        trace_worker("low free mib", (uint32_t)(memory.free_bytes / (1024u * 1024u)));
+        return -1;
+    }
     const uint64_t flags = irq_disable_save();
     struct process *p = process_create_root("capyai-model", UINT32_MAX, UINT32_MAX);
     if (!p) {
         trace_worker("create failed", 0);
         goto fail;
     }
-    const size_t elf_bytes = (uintptr_t)_binary_capyai_model_elf_end -
-                             (uintptr_t)_binary_capyai_model_elf_start;
-    const int loaded = elf_load_into_process(p, _binary_capyai_model_elf_start, elf_bytes);
+    const int loaded = elf_load_into_process(p, elf, elf_bytes);
     if (loaded != 0 || !p->main_thread || !p->main_thread->kernel_stack) {
         trace_worker("load failed", (uint32_t)(-loaded));
+        goto fail_process;
+    }
+    if (vmm_register_anon_region(p->address_space, CAPYAI_FG_CACHE_VADDR,
+            (cache_bytes + VMM_PAGE_SIZE - 1u) / VMM_PAGE_SIZE,
+            VMM_PAGE_USER | VMM_PAGE_WRITE | VMM_PAGE_NX) != 0) {
+        trace_worker("anon region failed", 0);
         goto fail_process;
     }
     if (pipe_create(request) != 0) {
@@ -153,7 +210,10 @@ static int launch_worker(struct broker *broker)
     };
     p->pipe_only = 1;
     p->state = PROC_STATE_RUNNING;
+    p->main_thread->priority = TASK_PRIORITY_LOW;
+    task_set_cpu_quota(p->main_thread, 7u, 10u);
     broker->pid = p->pid;
+    broker->task_pid = p->main_thread->pid;
     broker->request_pipe = request[0];
     broker->result_pipe = result[0];
     user_task_arm_for_first_dispatch(p->main_thread, p->main_thread->context.rip,
@@ -177,6 +237,54 @@ static void close_worker(struct broker *broker)
     pipe_close_read(broker->result_pipe);
     (void)process_kill(broker->pid, 15);
     irq_restore(flags);
+}
+
+static void discard_worker(void)
+{
+    if (!warm.pid) return;
+    close_worker(&warm);
+    kfree(warm.store.buffer);
+    memset(&warm, 0, sizeof(warm));
+}
+
+void capyai_fg_window_opened(void)
+{
+    struct pmm_stats mem;
+    pmm_stats_get(&mem);
+    if (!++next_generation) ++next_generation;
+    __atomic_store_n(&fg_stats.pre_open_free_bytes, mem.free_bytes, __ATOMIC_RELEASE);
+    __atomic_store_n(&fg_stats.worker_running, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&fg_stats.warm_loaded, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&window_generation, next_generation, __ATOMIC_RELEASE);
+}
+
+void capyai_fg_window_closed(void)
+{
+    struct pmm_stats mem;
+    __atomic_store_n(&window_generation, 0, __ATOMIC_RELEASE);
+    if (!__atomic_test_and_set(&broker_active, __ATOMIC_ACQUIRE)) {
+        discard_worker();
+        pmm_stats_get(&mem);
+        fg_stats.post_close_free_bytes = mem.free_bytes;
+        fg_stats.worker_running = 0u;
+        fg_stats.warm_loaded = 0u;
+        __atomic_clear(&broker_active, __ATOMIC_RELEASE);
+    }
+}
+
+void capyai_fg_stats_get(struct capyai_fg_runtime_stats *out)
+{
+    if (!out) return;
+    *out = fg_stats;
+}
+
+int capyai_fg_available(void)
+{
+    struct session_context *previous = session_active();
+    session_set_active(NULL);
+    const int ready = capyai_fg_store_ready();
+    session_set_active(previous);
+    return ready;
 }
 
 static int serve_asset(struct broker *broker, const struct capyai_fg_wire_frame *event)
@@ -218,7 +326,7 @@ static int worker_exchange(struct broker *broker, const char *text, size_t bytes
                            const int16_t *bins, uint32_t flags, uint8_t *rank)
 {
     const struct capyai_fg_wire_frame request = {
-        CAPYAI_FG_WIRE_VERSION, CAPYAI_FG_WIRE_REQUEST, 1, 0, 0, (uint32_t)bytes, flags,
+        CAPYAI_FG_WIRE_VERSION, CAPYAI_FG_WIRE_REQUEST, ++broker->serial, 0, 0, (uint32_t)bytes, flags,
     };
     if (send_bytes(broker, &request, sizeof(request)) != 0 ||
         send_bytes(broker, bins, CAPYAI_FG_LEXICAL_BINS * sizeof(*bins)) != 0 ||
@@ -260,6 +368,99 @@ static int worker_exchange(struct broker *broker, const char *text, size_t bytes
     return -1;
 }
 
+static int worker_warmup_exchange(struct broker *broker)
+{
+    const struct capyai_fg_wire_frame request = {
+        CAPYAI_FG_WIRE_VERSION, CAPYAI_FG_WIRE_WARMUP, ++broker->serial, 0, 0, 0, 0,
+    };
+    if (send_bytes(broker, &request, sizeof(request)) != 0)
+        return -1;
+    size_t budget = MODEL_ASSET_READ_BUDGET;
+    for (unsigned i = 0; i < MODEL_MAX_MESSAGES; ++i) {
+        struct capyai_fg_wire_frame event;
+        if (receive_bytes(broker, &event, sizeof(event)) != 0)
+            return -1;
+        if (event.version != CAPYAI_FG_WIRE_VERSION ||
+            event.request_id != request.request_id || event.flags)
+            return -1;
+        trace_worker("warmup frame", i);
+        if (event.kind == CAPYAI_FG_WIRE_WARMUP_OK) {
+            if (event.component || event.offset || event.bytes) return -1;
+            return 0;
+        }
+        if (event.kind != CAPYAI_FG_WIRE_ASSET_READ || event.bytes > budget)
+            return -1;
+        if (serve_asset(broker, &event) != 0) return -1;
+        budget -= event.bytes;
+    }
+    return -1;
+}
+
+static void ensure_worker_launched(uint32_t generation)
+{
+    if (warm.pid) return;
+    const size_t capacity = capyai_fg_store_buffer_bytes();
+    uint8_t *buffer = kalloc(capacity + PIPE_BUF_SIZE);
+    if (!buffer) {
+        trace_worker("kalloc failed", 0);
+        return;
+    }
+    struct session_context *previous = session_active();
+    session_set_active(NULL);
+    const int open = capyai_fg_store_open(&warm.store, buffer, capacity);
+    size_t elf_bytes = 0;
+    const int runtime = open ? -1 : capyai_fg_read_worker(buffer, capacity, &elf_bytes);
+    session_set_active(previous);
+    if (open) trace_worker("store open failed", 0);
+    else if (runtime) trace_worker("read worker failed", 0);
+    if (runtime == 0 && launch_worker(&warm, buffer, elf_bytes) == 0) {
+        warm.transfer = buffer + capacity;
+        warm.generation = generation;
+        fg_stats.worker_running = 1u;
+    } else {
+        kfree(buffer);
+        memset(&warm, 0, sizeof(warm));
+    }
+}
+
+int capyai_fg_warmup(void)
+{
+    uint32_t generation;
+    int rc = -1;
+    if (!task_current()) return -1;
+    if (__atomic_test_and_set(&broker_active, __ATOMIC_ACQUIRE)) return -1;
+    generation = __atomic_load_n(&window_generation, __ATOMIC_ACQUIRE);
+    if (!generation) {
+        __atomic_clear(&broker_active, __ATOMIC_RELEASE);
+        return 0;
+    }
+    if (warm.pid && warm.generation != generation) discard_worker();
+    ensure_worker_launched(generation);
+    if (warm.pid && !cancelled(&warm)) {
+        const uint64_t t0 = pit_ticks();
+        warm.started = t0;
+        warm.timeout_ticks = MODEL_WARMUP_TIMEOUT_TICKS;
+        warm.waits = 0;
+        rc = worker_warmup_exchange(&warm);
+        if (rc == 0) {
+            struct pmm_stats mem;
+            pmm_stats_get(&mem);
+            fg_stats.warmup_ticks = pit_ticks() - t0;
+            fg_stats.warm_free_bytes = mem.free_bytes;
+            fg_stats.warm_loaded = 1u;
+        }
+    }
+    uint64_t irq = irq_disable_save();
+    if (rc || !generation || cancelled(&warm)) {
+        discard_worker();
+        fg_stats.worker_running = 0u;
+        fg_stats.warm_loaded = 0u;
+    }
+    __atomic_clear(&broker_active, __ATOMIC_RELEASE);
+    irq_restore(irq);
+    return rc;
+}
+
 int capyai_fg_infer(const char *text, size_t bytes, const int16_t *bins,
                     uint32_t flags, uint8_t rank[CAPYAI_FG_RANK_SIZE])
 {
@@ -268,24 +469,35 @@ int capyai_fg_infer(const char *text, size_t bytes, const int16_t *bins,
         return -1;
     if (__atomic_test_and_set(&broker_active, __ATOMIC_ACQUIRE))
         return -1;
-    const size_t capacity = capyai_fg_store_buffer_bytes();
-    uint8_t *buffer = kalloc(capacity + PIPE_BUF_SIZE);
+    const uint32_t generation = __atomic_load_n(&window_generation, __ATOMIC_ACQUIRE);
+    if (warm.pid && warm.generation != generation) discard_worker();
     int rc = -1;
-    if (buffer) {
-        struct broker broker = {.transfer = buffer + capacity, .started = pit_ticks()};
-        struct session_context *previous = session_active();
-        session_set_active(NULL);
-        const int open = capyai_fg_store_open(&broker.store, buffer, capacity);
-        session_set_active(previous);
-        if (open != 0) trace_worker("store unavailable", 0);
-        if (open == 0 && launch_worker(&broker) == 0) {
-            rc = worker_exchange(&broker, text, bytes, bins, flags, rank);
-            close_worker(&broker);
+    ensure_worker_launched(generation);
+    if (warm.pid && !cancelled(&warm)) {
+        const uint64_t t0 = pit_ticks();
+        warm.started = t0;
+        warm.timeout_ticks = fg_stats.warm_loaded ? MODEL_TIMEOUT_TICKS
+                                                  : MODEL_WARMUP_TIMEOUT_TICKS;
+        warm.waits = 0;
+        rc = worker_exchange(&warm, text, bytes, bins, flags, rank);
+        if (rc == 0) {
+            fg_stats.last_infer_ticks = pit_ticks() - t0;
+            fg_stats.infer_count++;
+            if (!fg_stats.warm_loaded) {
+                struct pmm_stats mem;
+                pmm_stats_get(&mem);
+                fg_stats.warm_free_bytes = mem.free_bytes;
+                fg_stats.warm_loaded = 1u;
+            }
         }
-        kfree(buffer);
-    } else {
-        trace_worker("allocation failed", 0);
+    }
+    uint64_t irq = irq_disable_save();
+    if (rc || !generation || cancelled(&warm)) {
+        discard_worker();
+        fg_stats.worker_running = 0u;
+        fg_stats.warm_loaded = 0u;
     }
     __atomic_clear(&broker_active, __ATOMIC_RELEASE);
+    irq_restore(irq);
     return rc;
 }

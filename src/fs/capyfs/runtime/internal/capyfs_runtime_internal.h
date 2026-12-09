@@ -124,6 +124,11 @@ void capyfs_free_block(struct capyfs_mount *mnt, uint32_t block);
 int capyfs_get_data_block(struct capyfs_mount *mnt, struct capy_inode_disk *inode_disk,
                           uint32_t logical_block, int allocate,
                           uint32_t *out_block, int *inode_dirty);
+int capyfs_get_data_block_ex(struct capyfs_mount *mnt,
+                             struct capy_inode_disk *inode_disk,
+                             uint32_t logical_block, int allocate,
+                             int skip_zero, uint32_t *out_block,
+                             int *inode_dirty);
 void capyfs_free_data_blocks(struct capyfs_mount *mnt,
                              struct capy_inode_disk *inode_disk);
 

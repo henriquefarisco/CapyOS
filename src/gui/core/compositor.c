@@ -619,6 +619,12 @@ void compositor_stats_get(struct compositor_stats *out) {
   if (out) *out = comp_stats;
 }
 
+void compositor_latency_reset(void) {
+  comp_stats.last_frame_delta_us = 0;
+  comp_stats.max_frame_delta_us = 0;
+  comp_stats.frame_stalls_over_50ms = 0;
+}
+
 void compositor_screen_size(uint32_t *out_w, uint32_t *out_h) {
   if (out_w) *out_w = comp_width;
   if (out_h) *out_h = comp_height;

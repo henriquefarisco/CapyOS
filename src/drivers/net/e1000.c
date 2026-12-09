@@ -45,8 +45,9 @@
 #define E1000_TX_STATUS_DD (1u << 0)
 #define E1000_RX_STATUS_DD (1u << 0)
 
-#define E1000_TX_DESC_COUNT 16u
-#define E1000_RX_DESC_COUNT 32u
+#define E1000_TX_DESC_COUNT 64u
+#define E1000_RX_DESC_COUNT 256u
+#define E1000_RX_RDT_BATCH 16u
 #define E1000_TX_BUF_SIZE 2048u
 #define E1000_RX_BUF_SIZE 2048u
 
@@ -73,6 +74,8 @@ struct e1000_state {
   volatile uint8_t *mmio;
   uint16_t tx_tail;
   uint16_t rx_next;
+  uint16_t rx_last_rdt;
+  uint16_t rx_pending_rdt;
   uint8_t ready;
 };
 
@@ -101,18 +104,11 @@ static inline void mmio_flush(void) {
 }
 
 static void mem_zero(void *dst, uint32_t len) {
-  uint8_t *p = (uint8_t *)dst;
-  for (uint32_t i = 0; i < len; ++i) {
-    p[i] = 0;
-  }
+  if (dst && len) __builtin_memset(dst, 0, len);
 }
 
 static void mem_copy(void *dst, const void *src, uint32_t len) {
-  uint8_t *d = (uint8_t *)dst;
-  const uint8_t *s = (const uint8_t *)src;
-  for (uint32_t i = 0; i < len; ++i) {
-    d[i] = s[i];
-  }
+  if (dst && src && len) __builtin_memcpy(dst, src, len);
 }
 
 static void io_relax_delay(uint32_t loops) {
@@ -223,6 +219,8 @@ static void e1000_setup_rings(void) {
 
   g_e1000.tx_tail = 0;
   g_e1000.rx_next = 0;
+  g_e1000.rx_last_rdt = (uint16_t)(E1000_RX_DESC_COUNT - 1u);
+  g_e1000.rx_pending_rdt = 0;
 }
 
 int e1000_init(uint64_t bar0, uint8_t mac_out[6]) {
@@ -235,11 +233,6 @@ int e1000_init(uint64_t bar0, uint8_t mac_out[6]) {
   }
   g_e1000.mmio = (volatile uint8_t *)(uintptr_t)(bar0 & ~0xFull);
 
-  /* Firmware and hypervisors normally preload RAR0 with the assigned station
-   * address. Preserve it before the global reset: some virtual E1000 models
-   * do not reload their synthetic EEPROM quickly enough for a polling-only
-   * freestanding driver, and transmitting with the probe fallback address is
-   * rejected by anti-spoofing virtual switches (notably VMware VMnet). */
   if (e1000_read_mac(hardware_mac) == 0) {
     have_hardware_mac = 1;
   }
@@ -254,9 +247,6 @@ int e1000_init(uint64_t bar0, uint8_t mac_out[6]) {
     return -2;
   }
 
-  /* Give EEPROM auto-read a bounded settling interval, then prefer the
-   * hypervisor/firmware identity captured before reset. If it was not yet
-   * available, accept the post-reset RAR0 identity instead. */
   io_relax_delay(E1000_EEPROM_RELOAD_DELAY);
   if (!have_hardware_mac && e1000_read_mac(hardware_mac) == 0) {
     have_hardware_mac = 1;
@@ -296,9 +286,12 @@ int e1000_send_frame(const uint8_t *frame, uint16_t len) {
   }
 
   uint16_t idx = g_e1000.tx_tail;
-  struct e1000_tx_desc *desc = &g_tx_desc[idx];
-  if ((desc->status & E1000_TX_STATUS_DD) == 0u) {
-    return -1;
+  volatile struct e1000_tx_desc *desc = &g_tx_desc[idx];
+  for (uint32_t spin = 0u; (desc->status & E1000_TX_STATUS_DD) == 0u; ++spin) {
+    if (spin >= 200000u) {
+      return -1;
+    }
+    __asm__ volatile("pause");
   }
 
   mem_copy(&g_tx_buf[idx][0], frame, len);
@@ -312,15 +305,7 @@ int e1000_send_frame(const uint8_t *frame, uint16_t len) {
 
   g_e1000.tx_tail = (uint16_t)((idx + 1u) % E1000_TX_DESC_COUNT);
   mmio_write32(E1000_REG_TDT, g_e1000.tx_tail);
-  mmio_flush();
-
-  for (uint32_t spin = 0; spin < 200000u; ++spin) {
-    if (desc->status & E1000_TX_STATUS_DD) {
-      return 0;
-    }
-    __asm__ volatile("pause");
-  }
-  return -1;
+  return 0;
 }
 
 int e1000_poll_frame(uint8_t *out_frame, uint16_t out_cap, uint16_t *out_len) {
@@ -328,8 +313,12 @@ int e1000_poll_frame(uint8_t *out_frame, uint16_t out_cap, uint16_t *out_len) {
     return -1;
   }
 
-  struct e1000_rx_desc *desc = &g_rx_desc[g_e1000.rx_next];
+  volatile struct e1000_rx_desc *desc = &g_rx_desc[g_e1000.rx_next];
   if ((desc->status & E1000_RX_STATUS_DD) == 0u) {
+    if (g_e1000.rx_pending_rdt > 0u) {
+      mmio_write32(E1000_REG_RDT, g_e1000.rx_last_rdt);
+      g_e1000.rx_pending_rdt = 0u;
+    }
     return 0;
   }
 
@@ -341,8 +330,12 @@ int e1000_poll_frame(uint8_t *out_frame, uint16_t out_cap, uint16_t *out_len) {
   *out_len = len;
 
   desc->status = 0;
-  mmio_write32(E1000_REG_RDT, g_e1000.rx_next);
-  mmio_flush();
+  g_e1000.rx_last_rdt = g_e1000.rx_next;
   g_e1000.rx_next = (uint16_t)((g_e1000.rx_next + 1u) % E1000_RX_DESC_COUNT);
+  g_e1000.rx_pending_rdt++;
+  if (g_e1000.rx_pending_rdt >= E1000_RX_RDT_BATCH) {
+    mmio_write32(E1000_REG_RDT, g_e1000.rx_last_rdt);
+    g_e1000.rx_pending_rdt = 0u;
+  }
   return 1;
 }

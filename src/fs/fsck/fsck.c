@@ -1,4 +1,5 @@
 #include "fs/fsck.h"
+#include "fs/capyfs_v3.h"
 #include "fs/fsck_geometry.h"
 #include "memory/kmem.h"
 #include <stddef.h>
@@ -110,6 +111,11 @@ int fsck_check(struct block_device *dev, struct fsck_result *result) {
   }
 
   struct capy_super *sb = (struct capy_super *)buf;
+  if (sb->magic == CAPYFS_V3_MAGIC ||
+      (sb->magic != CAPYFS_MAGIC && capyfs_v3_probe_super(dev, NULL) == 0)) {
+    kfree(buf);
+    return fsck_v3_check(dev, result);
+  }
   if (sb->magic != CAPYFS_MAGIC) {
     fsck_add_error(result, FSCK_ERR_BAD_MAGIC, 0, 0, sb->magic);
     result->clean = 0;
@@ -260,6 +266,11 @@ int fsck_repair(struct block_device *dev, struct fsck_result *result) {
   if (fsck_read_block(dev, 0, buf) != 0) { kfree(buf); return -1; }
   const struct capy_super super = *(const struct capy_super *)buf;
   const struct capy_super *sb = &super;
+  if (sb->magic == CAPYFS_V3_MAGIC ||
+      (sb->magic != CAPYFS_MAGIC && capyfs_v3_probe_super(dev, NULL) == 0)) {
+    kfree(buf);
+    return fsck_v3_repair(dev, result);
+  }
 
   /* Fail closed before rebuilding bitmaps: refuse to act on a bad
    * magic or implausible/overflow-prone geometry (same protection as

@@ -1,54 +1,13 @@
-/*
- * Ground the trained selector's ranks in the user's message. The rank only
- * chooses a compiled action. Targets and payloads come from the request or
- * the current session, and existing plan/dispatch checks still authorize it.
- */
-#include "services/capyai.h"
-#include "services/capyai_model_worker.h"
-#include "capy_functiongemma_lexical.h"
+/* Ground FunctionGemma 32-label selector ranks into typed CapyOS tools.
+ * No label alone grants authority; arguments and safety gates come from the
+ * parsed request and existing policy verifier. */
+#include "internal/capyai_model_route_internal.h"
 #include "memory/kmem.h"
 #include "security/blake2b.h"
 #include "string.h"
 
-enum route {
-    APPEND, APPEND_COPY, APPEND_LAST, ASK_CONTENT, ASK_PATH, ASK_TASK,
-    COPY_APPEND, CREATE_APPEND, CREATE, LIST, REPLY, OPEN, READ, READ_LAST,
-    RESUME, STATUS,
-};
-_Static_assert(STATUS + 1 == CAPYAI_FG_RANK_SIZE, "Selector labels differ");
-
-enum feature {
-    CUE_OUTSIDE = 1u << 11,
-    CUE_CONVERSATION = 1u << 12,
-    CUE_RESUME = 1u << 13,
-    CUE_STATUS = 1u << 14,
-    CUE_LIST = 1u << 15,
-    CUE_READ = 1u << 16,
-    CUE_CREATE = 1u << 17,
-    CUE_APPEND = 1u << 18,
-    CUE_COPY = 1u << 19,
-    CUE_SEQUENCE = 1u << 20,
-};
-
-struct span {
-    const char *start;
-    size_t size;
-};
-
-struct request_args {
-    struct span file[2];
-    struct span quote[2];
-    struct span directory;
-    const char *app;
-    const char *reply;
-    char syntax[CAPY_AI_STR_MAX];
-    unsigned files;
-    unsigned quotes;
-    int unclosed_quote;
-    int negated;
-    int task_request;
-    int legacy_file_operation;
-};
+_Static_assert(FG_ROUTE_STATUS + 1 == CAPYAI_FG_RANK_SIZE,
+               "Selector labels differ");
 
 static uint32_t hash_gram(const uint8_t *gram, size_t length)
 {
@@ -58,294 +17,413 @@ static uint32_t hash_gram(const uint8_t *gram, size_t length)
            (uint32_t)digest[2] << 16 | (uint32_t)digest[3] << 24;
 }
 
-static int word_byte(unsigned char byte)
-{
-    return byte >= 0x80 || (byte >= 'a' && byte <= 'z') ||
-           (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '_';
-}
-
-static int path_byte(unsigned char byte)
-{
-    return word_byte(byte) || byte == '-' || byte == '.' || byte == '/' || byte == '\\';
-}
-
-static int same_span(struct span left, struct span right)
-{
-    return left.size == right.size && memcmp(left.start, right.start, left.size) == 0;
-}
-
-static int note_name(struct span span)
-{
-    if (span.size < 5 || span.size >= CAPY_AI_STR_MAX || span.start[0] == '.' ||
-        span.start[0] == '/' || span.start[0] == '-')
-        return 0;
-    const char *end = span.start + span.size - 4;
-    if (!(end[0] == '.' && (end[1] == 't' || end[1] == 'T') &&
-          (end[2] == 'x' || end[2] == 'X') && (end[3] == 't' || end[3] == 'T')))
-        return 0;
-    for (size_t i = 0; i < span.size; ++i) {
-        const unsigned char c = span.start[i];
-        if (c == '\\' || c >= 0x80 ||
-            (c == '/' && (span.start[i + 1] == '/' || span.start[i + 1] == '.')))
-            return 0;
-    }
-    return 1;
-}
-
-static const char *quote_end(const char *start, const char *end, size_t *size)
-{
-    if (*start == '"') { *size = 1; return "\""; }
-    if (end - start >= 2 && memcmp(start, "«", 2) == 0) { *size = 2; return "»"; }
-    if (end - start >= 3 && memcmp(start, "“", 3) == 0) { *size = 3; return "”"; }
-    return NULL;
-}
-
-static void collect_arguments(const char *text, size_t bytes, struct request_args *args)
-{
-    const char *end = text + bytes;
-    memcpy(args->syntax, text, bytes);
-    for (const char *p = text; p < end;) {
-        size_t delimiter;
-        const char *close = quote_end(p, end, &delimiter);
-        if (close) {
-            const char *begin = p + delimiter;
-            const char *q = begin;
-            while (end - q >= (ptrdiff_t)delimiter && memcmp(q, close, delimiter) != 0)
-                ++q;
-            if (end - q < (ptrdiff_t)delimiter) {
-                args->unclosed_quote = 1;
-                return;
-            }
-            const struct span quote = {begin, (size_t)(q - begin)};
-            if (quote.size && (!args->quotes || !same_span(quote, args->quote[0])) &&
-                (args->quotes < 2 || !same_span(quote, args->quote[1]))) {
-                if (args->quotes < 2) args->quote[args->quotes] = quote;
-                ++args->quotes;
-            }
-            memset(args->syntax + (p - text), ' ', (size_t)(q + delimiter - p));
-            p = q + delimiter;
-            continue;
-        }
-        if (!path_byte(*p)) { ++p; continue; }
-        const char *start = p++;
-        while (p < end && path_byte(*p) && !quote_end(p, end, &delimiter)) ++p;
-        struct span token = {start, (size_t)(p - start)};
-        while (token.size && start[token.size - 1] == '.') --token.size;
-        if (note_name(token)) {
-            if (args->files < 2) args->file[args->files] = token;
-            ++args->files;
-        } else if (token.size > 6 && token.size < CAPY_AI_STR_MAX &&
-                   memcmp(token.start, "pasta_", 6) == 0) {
-            args->directory = token;
-        }
-    }
-}
-
-static int contains_words(const char *text, size_t bytes, const char *phrase)
-{
-    size_t size = strlen(phrase);
-    for (size_t i = 0; i + size <= bytes; ++i) {
-        if ((!i || text[i - 1] == ' ') && (i + size == bytes || text[i + size] == ' ') &&
-            memcmp(text + i, phrase, size) == 0)
-            return 1;
-    }
-    return 0;
-}
-
-static const char *short_reply(const char *text, size_t bytes)
-{
-    static const char *const greetings[] = {"oi", "ola", "bom dia", "boa tarde", "boa noite"};
-    for (size_t i = 0; i < sizeof(greetings) / sizeof(greetings[0]); ++i) {
-        if (same_span((struct span){text, bytes},
-                      (struct span){greetings[i], strlen(greetings[i])}))
-            return "Oi! Como posso ajudar no CapyOS?";
-    }
-    return NULL;
-}
-
-static void app_or_directory(const struct capy_fg_lexical_workspace *work, struct request_args *args)
-{
-    const char *text = (const char *)work->compact;
-    const size_t bytes = work->compact_bytes;
-    if (!args->files && !args->quotes)
-        args->reply = short_reply(text, bytes);
-    args->negated = contains_words(text, bytes, "nao") || contains_words(text, bytes, "nunca") ||
-                    contains_words(text, bytes, "do not") || contains_words(text, bytes, "never");
-    args->task_request = contains_words(text, bytes, "tarefa") || contains_words(text, bytes, "pendencia") ||
-                         contains_words(text, bytes, "atividade") || contains_words(text, bytes, "task");
-    args->legacy_file_operation = contains_words(text, bytes, "mova") || contains_words(text, bytes, "mover") ||
-                                  contains_words(text, bytes, "renomeie") || contains_words(text, bytes, "renomear") ||
-                                  contains_words(text, bytes, "move") || contains_words(text, bytes, "rename");
-    if (contains_words(text, bytes, "pasta atual") || contains_words(text, bytes, "diretorio atual") ||
-        contains_words(text, bytes, "esta pasta") || contains_words(text, bytes, "current folder") ||
-        contains_words(text, bytes, "current directory"))
-        args->directory = (struct span){".", 1};
-    const int editor = contains_words(text, bytes, "editor");
-    const int calculator = contains_words(text, bytes, "calculadora") || contains_words(text, bytes, "calculator");
-    const int files = contains_words(text, bytes, "gerenciador de arquivos") || contains_words(text, bytes, "file manager");
-    if (editor + calculator + files == 1 &&
-        (contains_words(text, bytes, "abra") || contains_words(text, bytes, "abrir") ||
-         contains_words(text, bytes, "open") || contains_words(text, bytes, "na tela")))
-        args->app = editor ? "editor" : calculator ? "calculator" : "files";
-}
-
-static void copy_span(char *out, struct span span)
-{
-    if (span.size) memcpy(out, span.start, span.size);
-    out[span.size] = '\0';
-}
-
-static void propose(struct capy_ai_output *out, const char *action, const char *command,
-                     enum capy_ai_risk risk, struct span target)
-{
-    copy_span(out->action, (struct span){action, strlen(action)});
-    copy_span(out->command, (struct span){command, strlen(command)});
-    copy_span(out->path, target);
-    out->risk = risk;
-}
-
-static int answer(struct capyai_plan *plan, const char *text, enum capyai_decision decision)
+static int answer(struct capyai_plan *plan, const char *text,
+                  enum capyai_decision decision)
 {
     plan->decision = decision;
-    copy_span(plan->reason, (struct span){text, strlen(text)});
+    fg_copy_span(plan->reason, sizeof(plan->reason),
+                 (struct fg_span){text, strlen(text)});
     return 1;
 }
 
-static int last_file_reply(struct capyai_plan *plan, struct span last)
+static int last_file_reply(struct capyai_plan *plan, struct fg_span last)
 {
-    static const char prefix[] = "O último arquivo em que trabalhei foi ";
+    static const char prefix[] = "O ultimo arquivo em que trabalhei foi ";
     const size_t room = sizeof(plan->reason) - sizeof(prefix);
     if (!last.size || last.size > room)
-        return answer(plan, "Ainda não trabalhei em nenhum arquivo nesta conversa.", CAPYAI_DECISION_REPLY);
-    memcpy(plan->reason, prefix, sizeof(prefix) - 1);
-    copy_span(plan->reason + sizeof(prefix) - 1, last);
+        return answer(plan, "Ainda nao trabalhei em nenhum arquivo nesta conversa.",
+                      CAPYAI_DECISION_REPLY);
+    memcpy(plan->reason, prefix, sizeof(prefix) - 1u);
+    fg_copy_span(plan->reason + sizeof(prefix) - 1u,
+                 sizeof(plan->reason) - (sizeof(prefix) - 1u), last);
     plan->decision = CAPYAI_DECISION_REPLY;
     return 1;
 }
 
-static int bind_rank(enum route label, const struct request_args *args, uint32_t flags,
-                     struct span last, struct capyai_plan *plan)
+static struct fg_span active_text_payload(const struct fg_request_args *args)
 {
-    const struct span file = args->file[0];
-    const struct span quote = args->quote[0];
-    struct capy_ai_output *out = &plan->out;
+    if (args->quotes >= 1u) return args->quote[0];
+    return args->unquoted_text;
+}
+
+static int bind_file_and_dir_rank(enum fg_route label,
+                                  const struct fg_request_args *args,
+                                  uint32_t flags, struct fg_span last,
+                                  struct capy_ai_output *out)
+{
+    const struct fg_span file = args->file[0];
+    const struct fg_span text = active_text_payload(args);
     switch (label) {
-    case READ:
-    case READ_LAST:
-        if (!(flags & CUE_READ) || args->files > 1 ||
-            !(label == READ ? file.size : (!args->files && last.size))) return 0;
-        propose(out, "file_read", "print-file", CAPY_AI_RISK_READ_ONLY, label == READ ? file : last);
+    case FG_ROUTE_CREATE_DIR:
+    case FG_ROUTE_DELETE_DIR:
+        if (args->directory_operation != label || !args->directory.size) return 0;
+        fg_propose(out, label == FG_ROUTE_CREATE_DIR ? "dir_create" : "dir_delete",
+                   label == FG_ROUTE_CREATE_DIR ? "mkdir" : "kill-dir",
+                   CAPY_AI_RISK_WRITE_FILE, args->directory);
         return 1;
-    case APPEND:
-    case APPEND_LAST:
-        if (!(flags & CUE_APPEND) || (flags & (CUE_CREATE | CUE_COPY | CUE_SEQUENCE)) ||
-            args->files > 1 || args->quotes != 1 || quote.size >= sizeof(out->content) ||
-            !(label == APPEND ? file.size : (!args->files && last.size))) return 0;
-        propose(out, "file_edit_text", "file-edit", CAPY_AI_RISK_WRITE_FILE, label == APPEND ? file : last);
-        copy_span(out->content, quote);
+    case FG_ROUTE_READ:
+    case FG_ROUTE_READ_LAST:
+        if (!(flags & FG_CUE_READ) || (flags & (FG_CUE_CREATE | FG_CUE_APPEND)) ||
+            args->edit_cue || args->files > 1 ||
+            !(label == FG_ROUTE_READ ? file.size : (!args->files && last.size)))
+            return 0;
+        fg_propose(out, "file_read", "print-file", CAPY_AI_RISK_READ_ONLY,
+                   label == FG_ROUTE_READ ? file : last);
         return 1;
-    case CREATE:
-    case CREATE_APPEND:
-        if (!(flags & CUE_CREATE) || (flags & CUE_COPY) || args->files != 1) return 0;
-        if (label == CREATE ? (args->quotes != 1 || quote.size >= sizeof(out->content))
-                            : (args->quotes != 2 || !(flags & CUE_APPEND) ||
-                               quote.size + args->quote[1].size + 1 >= sizeof(out->content))) return 0;
-        propose(out, "file_create", "touch", CAPY_AI_RISK_WRITE_FILE, file);
-        copy_span(out->content, quote);
-        if (label == CREATE_APPEND) {
-            out->content[quote.size] = '\n';
-            copy_span(out->content + quote.size + 1, args->quote[1]);
+    case FG_ROUTE_APPEND:
+    case FG_ROUTE_APPEND_LAST:
+    case FG_ROUTE_APPEND_COPY:
+        if (!((flags & FG_CUE_APPEND) || args->edit_cue) ||
+            (flags & (FG_CUE_CREATE | FG_CUE_COPY | FG_CUE_SEQUENCE)) ||
+            args->files > 1 || !text.size || text.size >= sizeof(out->content) ||
+            !(label == FG_ROUTE_APPEND ? file.size : (!args->files && last.size)))
+            return 0;
+        fg_propose(out, "file_edit_text", "file-edit", CAPY_AI_RISK_WRITE_FILE,
+                   label == FG_ROUTE_APPEND ? file : last);
+        fg_copy_span(out->content, sizeof(out->content), text);
+        return 1;
+    case FG_ROUTE_CREATE:
+    case FG_ROUTE_CREATE_APPEND:
+        if (!(flags & FG_CUE_CREATE) || (flags & FG_CUE_COPY) || args->files != 1)
+            return 0;
+        if (label == FG_ROUTE_CREATE_APPEND) {
+            if (args->quotes != 2 || !(flags & FG_CUE_APPEND) ||
+                args->quote[0].size + args->quote[1].size + 1u >= sizeof(out->content))
+                return 0;
+            fg_propose(out, "file_create", "touch", CAPY_AI_RISK_WRITE_FILE, file);
+            fg_copy_span(out->content, sizeof(out->content), args->quote[0]);
+            out->content[args->quote[0].size] = '\n';
+            fg_copy_span(out->content + args->quote[0].size + 1u,
+                         sizeof(out->content) - args->quote[0].size - 1u,
+                         args->quote[1]);
+            return 1;
         }
+        if (args->quotes > 1 || text.size >= sizeof(out->content)) return 0;
+        fg_propose(out, "file_create", "touch", CAPY_AI_RISK_WRITE_FILE, file);
+        if (text.size) fg_copy_span(out->content, sizeof(out->content), text);
         return 1;
-    case LIST:
-        if (!(flags & CUE_LIST) || !args->directory.size) return 0;
-        propose(out, "shell_command", "list", CAPY_AI_RISK_READ_ONLY, args->directory);
+    case FG_ROUTE_COPY_FILE:
+        if (!(flags & FG_CUE_COPY) || (flags & FG_CUE_APPEND) ||
+            args->files != 2 || args->file[1].size >= sizeof(out->content))
+            return 0;
+        fg_propose(out, "file_copy", "clone", CAPY_AI_RISK_WRITE_FILE, file);
+        fg_copy_span(out->content, sizeof(out->content), args->file[1]);
         return 1;
-    case OPEN:
-        if (!args->app) return 0;
-        propose(out, "app_open", "app-open", CAPY_AI_RISK_READ_ONLY,
-                (struct span){args->app, strlen(args->app)});
+    case FG_ROUTE_MOVE_FILE:
+        if (!(flags & FG_CUE_MOVE) || args->files != 2 ||
+            args->file[1].size >= sizeof(out->content))
+            return 0;
+        fg_propose(out, "file_move", "move", CAPY_AI_RISK_WRITE_FILE, file);
+        fg_copy_span(out->content, sizeof(out->content), args->file[1]);
+        return 1;
+    case FG_ROUTE_DELETE_FILE:
+        if (!(flags & FG_CUE_DELETE) || args->files != 1 || args->directory_operation)
+            return 0;
+        fg_propose(out, "file_delete", "kill-file", CAPY_AI_RISK_WRITE_FILE, file);
+        return 1;
+    case FG_ROUTE_LIST:
+        if (!(flags & FG_CUE_LIST)) return 0;
+        fg_propose(out, "dir_list", "list", CAPY_AI_RISK_READ_ONLY,
+                   args->directory.size ? args->directory : (struct fg_span){".", 1});
         return 1;
     default:
         return 0;
     }
 }
 
-int capyai_fg_plan(const char *intent, const struct capyai_perms *perms,
-                   const struct capyai_session *session, struct capyai_plan *plan)
+static int bind_ops_rank(enum fg_route label, const struct fg_request_args *args,
+                         uint32_t flags, struct capy_ai_output *out)
 {
-    const size_t bytes = strlen(intent);
-    if (!bytes || bytes >= CAPY_AI_STR_MAX)
+    switch (label) {
+    case FG_ROUTE_OPEN:
+    case FG_ROUTE_CLOSE_APP:
+        if (!args->app || !(flags & FG_CUE_APP)) return 0;
+        fg_propose(out, label == FG_ROUTE_OPEN ? "app_open" : "app_close",
+                   label == FG_ROUTE_OPEN ? "app-open" : "app-close",
+                   label == FG_ROUTE_OPEN ? CAPY_AI_RISK_READ_ONLY
+                                          : CAPY_AI_RISK_SYSTEM_CHANGE,
+                   (struct fg_span){args->app, strlen(args->app)});
+        if (label == FG_ROUTE_OPEN && fg_cstr_eq(args->app, "editor") &&
+            args->files == 1) {
+            fg_copy_span(out->content, sizeof(out->content), args->file[0]);
+        }
+        return 1;
+    case FG_ROUTE_NET_STATUS:
+        if (!(flags & FG_CUE_SYS)) return 0;
+        fg_propose(out, "net_status", "net-status", CAPY_AI_RISK_READ_ONLY,
+                   (struct fg_span){0});
+        return 1;
+    case FG_ROUTE_PKG_LIST:
+        if (!(flags & FG_CUE_PKG) || !(flags & FG_CUE_LIST)) return 0;
+        fg_propose(out, "pkg_list", "pkg-list", CAPY_AI_RISK_READ_ONLY,
+                   (struct fg_span){0});
+        return 1;
+    case FG_ROUTE_PKG_INSTALL:
+    case FG_ROUTE_PKG_REMOVE:
+        if (!(flags & FG_CUE_PKG) || !args->pkg.size) return 0;
+        fg_propose(out, label == FG_ROUTE_PKG_INSTALL ? "pkg_install" : "pkg_remove",
+                   label == FG_ROUTE_PKG_INSTALL ? "pkg-install" : "pkg-remove",
+                   CAPY_AI_RISK_SYSTEM_CHANGE, args->pkg);
+        return 1;
+    case FG_ROUTE_POWER_REBOOT:
+    case FG_ROUTE_POWER_SHUTDOWN:
+        if (!(flags & FG_CUE_POWER)) return 0;
+        fg_propose(out, "power_control",
+                   label == FG_ROUTE_POWER_REBOOT ? "power-reboot" : "power-shutdown",
+                   CAPY_AI_RISK_SYSTEM_CHANGE, (struct fg_span){0});
+        return 1;
+    case FG_ROUTE_POWER_SCHEDULE:
+        if (!(flags & FG_CUE_POWER)) return 0;
+        if (args->cancel_cue) {
+            fg_propose(out, "power_schedule_cancel", "power-schedule-cancel",
+                       CAPY_AI_RISK_SYSTEM_CHANGE, (struct fg_span){0});
+            return 1;
+        }
+        if (args->status_cue) {
+            fg_propose(out, "power_schedule_status", "power-schedule-status",
+                       CAPY_AI_RISK_READ_ONLY, (struct fg_span){0});
+            return 1;
+        }
+        if (!args->delay.size) return 0;
+        fg_propose(out, "power_schedule", "power-schedule-reboot",
+                   CAPY_AI_RISK_SYSTEM_CHANGE, args->delay);
+        return 1;
+    case FG_ROUTE_SYSTEM_CONTROL:
+        if (!args->sys_cmd) return 0;
+        if (fg_cstr_eq(args->sys_cmd, "set-theme") ||
+            fg_cstr_eq(args->sys_cmd, "set-language") ||
+            fg_cstr_eq(args->sys_cmd, "set-keyboard")) {
+            if (!args->sys_arg.size) return 0;
+            fg_propose(out, "system_customize", args->sys_cmd,
+                       CAPY_AI_RISK_SYSTEM_CHANGE, args->sys_arg);
+            return 1;
+        }
+        fg_propose(out, "system_info", args->sys_cmd, CAPY_AI_RISK_READ_ONLY,
+                   (struct fg_span){0});
+        return 1;
+    default:
         return 0;
-    struct request_args args = {0};
-    collect_arguments(intent, bytes, &args);
-    struct span last = {0};
-    if (session) {
-        last = (struct span){session->last_file, strlen(session->last_file)};
-        if (!note_name(last)) last.size = 0;
     }
-    uint32_t context = last.size ? 1u : 0u;
-    if (args.files < 3) context |= 1u << (5 + args.files);
-    if (args.quotes < 3) context |= 1u << (8 + args.quotes);
-    struct capy_fg_lexical_workspace *workspace = kalloc(sizeof(*workspace));
-    if (!workspace)
-        return 0;
+}
+
+struct fg_route_scratch {
+    struct capy_fg_lexical_workspace ws;
     struct capy_fg_lexical_result features;
     struct capy_fg_lexical_result syntax;
-    int prepared = capy_fg_lexical_features(intent, bytes, context, hash_gram, workspace, &features);
-    if (prepared == 0)
-        prepared = capy_fg_lexical_features(args.syntax, bytes, context, hash_gram, workspace, &syntax);
-    if (prepared == 0)
-        app_or_directory(workspace, &args);
-    kfree(workspace);
-    if (prepared != 0 ||
-        (!args.negated && (args.legacy_file_operation || (syntax.flags & CUE_OUTSIDE))) ||
-        (!args.files && !args.quotes && !args.directory.size && !args.app &&
-         !(features.flags & CUE_CONVERSATION) &&
-         !(args.task_request && (features.flags & (CUE_RESUME | CUE_STATUS))) &&
-         !(last.size && (features.flags & (CUE_READ | CUE_APPEND)))))
-        return 0;
+    struct fg_request_args args;
+    struct fg_span last;
+};
 
-    memset(plan, 0, sizeof(*plan));
-    if (args.reply)
-        return answer(plan, args.reply, CAPYAI_DECISION_REPLY);
-    if (args.unclosed_quote)
-        return answer(plan, "Pode fechar as aspas do texto que você quer usar?",
-                      CAPYAI_DECISION_NEEDS_CLARIFICATION);
-    if (args.negated)
-        return answer(plan, "Certo. Mantive tudo como está.", CAPYAI_DECISION_REPLY);
-    uint8_t rank[CAPYAI_FG_RANK_SIZE];
-    if (capyai_fg_infer(intent, bytes, features.bins, features.flags, rank) != 0) {
-        /* This request was selected for grounded routing. A model failure
-         * must not turn it into a different command under the same grant. */
-        return answer(plan, "O modelo local ainda está indisponível. Tente novamente em instantes.",
-                      CAPYAI_DECISION_REPLY);
+static struct fg_route_scratch *prepare_features(
+    const char *intent, size_t bytes, const struct capyai_session *session)
+{
+    struct fg_route_scratch *sc = kalloc(sizeof(*sc));
+    if (!sc) return NULL;
+    memset(sc, 0, sizeof(*sc));
+    fg_collect_arguments(intent, bytes, &sc->args);
+    if (session) {
+        sc->last = (struct fg_span){session->last_file, strlen(session->last_file)};
+        if (!fg_note_name(sc->last)) sc->last.size = 0;
     }
+    uint32_t context = sc->last.size ? 1u : 0u;
+    if (sc->args.files < 3) context |= 1u << (5 + sc->args.files);
+    if (sc->args.quotes < 3) context |= 1u << (8 + sc->args.quotes);
+    int rc = capy_fg_lexical_features(intent, bytes, context, hash_gram,
+                                      &sc->ws, &sc->features);
+    if (rc == 0)
+        rc = capy_fg_lexical_features(sc->args.syntax, bytes, context,
+                                      hash_gram, &sc->ws, &sc->syntax);
+    if (rc == 0) fg_collect_domain_slots(intent, bytes, &sc->ws, &sc->args);
+    fg_collect_directory_operation(intent, bytes, &sc->args);
+    if (rc != 0) {
+        kfree(sc);
+        return NULL;
+    }
+    return sc;
+}
+
+static int fill_sequence_for_route(enum fg_route label,
+                                   const struct fg_request_args *args,
+                                   uint32_t flags,
+                                   struct capy_ai_output *steps,
+                                   size_t max_steps, uint32_t *out_count)
+{
+    const struct fg_span text = active_text_payload(args);
+    uint32_t count = 0u;
+    if (!steps || !out_count || max_steps < 2u) return 0;
+    if (label == FG_ROUTE_CREATE_DIR_NOTE) {
+        if (!args->directory.size || args->files != 1 || !(flags & FG_CUE_CREATE) ||
+            text.size >= sizeof(steps[1].content))
+            return 0;
+        if (max_steps < (args->app ? 3u : 2u)) return 0;
+        memset(&steps[0], 0, sizeof(steps[0]));
+        memset(&steps[1], 0, sizeof(steps[1]));
+        fg_propose(&steps[0], "dir_create", "mkdir", CAPY_AI_RISK_WRITE_FILE,
+                   args->directory);
+        fg_propose(&steps[1], "file_create", "touch", CAPY_AI_RISK_WRITE_FILE,
+                   args->file[0]);
+        if (text.size) fg_copy_span(steps[1].content, sizeof(steps[1].content), text);
+        count = 2u;
+        if (args->app) {
+            memset(&steps[2], 0, sizeof(steps[2]));
+            fg_propose(&steps[2], "app_open", "app-open", CAPY_AI_RISK_READ_ONLY,
+                       (struct fg_span){args->app, strlen(args->app)});
+            if (fg_cstr_eq(args->app, "editor"))
+                fg_copy_span(steps[2].content, sizeof(steps[2].content), args->file[0]);
+            count = 3u;
+        }
+        *out_count = count;
+        return 1;
+    }
+    if (label == FG_ROUTE_CREATE_NOTE_OPEN) {
+        if (args->files != 1 || !args->app || !(flags & FG_CUE_CREATE) ||
+            text.size >= sizeof(steps[0].content))
+            return 0;
+        memset(&steps[0], 0, sizeof(steps[0]));
+        memset(&steps[1], 0, sizeof(steps[1]));
+        fg_propose(&steps[0], "file_create", "touch", CAPY_AI_RISK_WRITE_FILE,
+                   args->file[0]);
+        if (text.size) fg_copy_span(steps[0].content, sizeof(steps[0].content), text);
+        fg_propose(&steps[1], "app_open", "app-open", CAPY_AI_RISK_READ_ONLY,
+                   (struct fg_span){args->app, strlen(args->app)});
+        if (fg_cstr_eq(args->app, "editor"))
+            fg_copy_span(steps[1].content, sizeof(steps[1].content), args->file[0]);
+        *out_count = 2u;
+        return 1;
+    }
+    if (label == FG_ROUTE_COPY_APPEND) {
+        if (args->files != 2 || !text.size || !(flags & FG_CUE_COPY) ||
+            !((flags & FG_CUE_APPEND) || args->edit_cue) ||
+            args->file[1].size >= sizeof(steps[0].content) ||
+            text.size >= sizeof(steps[1].content))
+            return 0;
+        memset(&steps[0], 0, sizeof(steps[0]));
+        memset(&steps[1], 0, sizeof(steps[1]));
+        fg_propose(&steps[0], "file_copy", "clone", CAPY_AI_RISK_WRITE_FILE,
+                   args->file[0]);
+        fg_copy_span(steps[0].content, sizeof(steps[0].content), args->file[1]);
+        fg_propose(&steps[1], "file_edit_text", "file-edit", CAPY_AI_RISK_WRITE_FILE,
+                   args->file[1]);
+        fg_copy_span(steps[1].content, sizeof(steps[1].content), text);
+        *out_count = 2u;
+        return 1;
+    }
+    return 0;
+}
+
+int capyai_fg_plan_sequence_v1(const char *intent,
+                               const struct capyai_session *session,
+                               struct capy_ai_output *steps, size_t max_steps,
+                               uint32_t *out_count)
+{
+    size_t bytes;
+    struct fg_route_scratch *sc;
+    uint8_t rank[CAPYAI_FG_RANK_SIZE];
+    int result = 0;
+    if (!intent || !steps || !out_count || max_steps < 2u) return 0;
+    *out_count = 0u;
+    bytes = strlen(intent);
+    if (!bytes || bytes >= CAPY_AI_STR_MAX) return 0;
+    sc = prepare_features(intent, bytes, session);
+    if (!sc) return 0;
+    if (!sc->args.negated && !sc->args.unclosed_quote && !sc->args.unsafe_path &&
+        capyai_fg_infer(intent, bytes, sc->features.bins, sc->features.flags, rank) == 0) {
+        for (size_t i = 0; i < sizeof(rank); ++i) {
+            if (fill_sequence_for_route((enum fg_route)rank[i], &sc->args,
+                                        sc->syntax.flags, steps, max_steps,
+                                        out_count)) {
+                result = 1;
+                break;
+            }
+        }
+    }
+    kfree(sc);
+    return result;
+}
+
+static int fg_plan_with_scratch(const char *intent, size_t bytes,
+                                const struct capyai_perms *perms,
+                                const struct capyai_session *session,
+                                struct fg_route_scratch *sc,
+                                struct capyai_plan *plan)
+{
+    uint8_t rank[CAPYAI_FG_RANK_SIZE];
+    if (sc->args.negated) {
+        memset(plan, 0, sizeof(*plan));
+        return answer(plan, "Certo. Mantive tudo como esta.", CAPYAI_DECISION_REPLY);
+    }
+    if (sc->args.unsafe_path) {
+        memset(plan, 0, sizeof(*plan));
+        return answer(plan, "Caminho invalido: uso de '..' nao e permitido.",
+                      CAPYAI_DECISION_NEEDS_CLARIFICATION);
+    }
+    if (sc->args.directory_operation && !sc->args.directory.size) {
+        memset(plan, 0, sizeof(*plan));
+        return answer(plan, "Qual e o nome da pasta?",
+                      CAPYAI_DECISION_NEEDS_CLARIFICATION);
+    }
+    memset(plan, 0, sizeof(*plan));
+    if (sc->args.reply) return answer(plan, sc->args.reply, CAPYAI_DECISION_REPLY);
+    if (sc->args.unclosed_quote)
+        return answer(plan, "Pode fechar as aspas do texto que voce quer usar?",
+                      CAPYAI_DECISION_NEEDS_CLARIFICATION);
+    if (capyai_fg_infer(intent, bytes, sc->features.bins, sc->features.flags, rank) != 0)
+        return answer(plan, "O modelo local ainda esta indisponivel. Tente novamente em instantes.",
+                      CAPYAI_DECISION_REPLY);
     for (size_t i = 0; i < sizeof(rank); ++i) {
-        const enum route label = rank[i];
+        const enum fg_route label = (enum fg_route)rank[i];
+        if (sc->args.directory_operation && label != sc->args.directory_operation)
+            return answer(plan, "Pode confirmar a operacao e o nome da pasta?",
+                          CAPYAI_DECISION_NEEDS_CLARIFICATION);
         plan->out.matched_label = rank[i];
-        if (bind_rank(label, &args, syntax.flags, last, plan)) {
+        if (bind_file_and_dir_rank(label, &sc->args, sc->syntax.flags, sc->last, &plan->out) ||
+            bind_ops_rank(label, &sc->args, sc->syntax.flags, &plan->out)) {
             capyai_plan_prediction(intent, perms, session, plan);
             return 1;
         }
-        if (label == REPLY)
-            return answer(plan, features.flags & CUE_CONVERSATION
-                         ? "Oi! Como posso ajudar no CapyOS?"
-                         : "Posso ajudar com arquivos, pastas e aplicativos do CapyOS.",
-                         CAPYAI_DECISION_REPLY);
-        if (label == ASK_CONTENT && !args.quotes && (features.flags & (CUE_CREATE | CUE_APPEND)))
-            return answer(plan, "Qual texto você quer escrever?", CAPYAI_DECISION_NEEDS_CLARIFICATION);
-        if (label == ASK_PATH && !args.files && !last.size)
-            return answer(plan, "Qual arquivo você quer usar?", CAPYAI_DECISION_NEEDS_CLARIFICATION);
-        if (label == STATUS && args.task_request && (syntax.flags & CUE_STATUS))
-            return last_file_reply(plan, last);
-        if ((label == ASK_TASK || label == RESUME || label == STATUS) && args.task_request &&
-            (features.flags & (CUE_STATUS | CUE_RESUME)))
-            return answer(plan, "Qual tarefa você quer consultar ou retomar?", CAPYAI_DECISION_NEEDS_CLARIFICATION);
-        if (label == COPY_APPEND && (features.flags & CUE_COPY))
-            return answer(plan, "Qual arquivo devo copiar e qual texto vai na cópia?",
+        if (label == FG_ROUTE_REPLY &&
+            !(sc->args.edit_cue && active_text_payload(&sc->args).size > 0u &&
+              sc->args.quotes <= 1 && sc->args.files <= 1 &&
+              (sc->args.files == 1 || sc->last.size) &&
+              !(sc->syntax.flags & (FG_CUE_CREATE | FG_CUE_COPY | FG_CUE_SEQUENCE))))
+            return answer(plan, (sc->features.flags & FG_CUE_CONVERSATION)
+                              ? "Oi! Como posso ajudar no CapyOS?"
+                              : "Posso ajudar com arquivos, pastas e aplicativos do CapyOS.",
+                          CAPYAI_DECISION_REPLY);
+        if (label == FG_ROUTE_ASK_CONTENT && !active_text_payload(&sc->args).size &&
+            (sc->features.flags & (FG_CUE_CREATE | FG_CUE_APPEND)))
+            return answer(plan, "Qual texto voce quer escrever?",
+                          CAPYAI_DECISION_NEEDS_CLARIFICATION);
+        if (label == FG_ROUTE_ASK_PATH && !sc->args.files && !sc->last.size)
+            return answer(plan, "Qual arquivo voce quer usar?",
+                          CAPYAI_DECISION_NEEDS_CLARIFICATION);
+        if (label == FG_ROUTE_STATUS && sc->args.task_request &&
+            (sc->syntax.flags & FG_CUE_STATUS))
+            return last_file_reply(plan, sc->last);
+        if ((label == FG_ROUTE_ASK_TASK || label == FG_ROUTE_RESUME ||
+             label == FG_ROUTE_STATUS) && sc->args.task_request &&
+            (sc->features.flags & (FG_CUE_STATUS | FG_CUE_RESUME)))
+            return answer(plan, "Qual tarefa voce quer consultar ou retomar?",
+                          CAPYAI_DECISION_NEEDS_CLARIFICATION);
+        if (label == FG_ROUTE_COPY_APPEND && (sc->features.flags & FG_CUE_COPY))
+            return answer(plan, "Qual arquivo devo copiar e qual texto vai na copia?",
                           CAPYAI_DECISION_NEEDS_CLARIFICATION);
     }
     return answer(plan, "Pode me dizer o que fazer e indicar o arquivo ou aplicativo?",
                   CAPYAI_DECISION_NEEDS_CLARIFICATION);
+}
+
+int capyai_fg_plan(const char *intent, const struct capyai_perms *perms,
+                   const struct capyai_session *session,
+                   struct capyai_plan *plan)
+{
+    const size_t bytes = intent ? strlen(intent) : 0u;
+    struct fg_route_scratch *sc;
+    int result;
+    if (!bytes || bytes >= CAPY_AI_STR_MAX || !plan) return 0;
+    sc = prepare_features(intent, bytes, session);
+    if (!sc) return 0;
+    result = fg_plan_with_scratch(intent, bytes, perms, session, sc, plan);
+    kfree(sc);
+    return result;
 }

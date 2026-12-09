@@ -1,5 +1,5 @@
 meta:
-  generated: 2026-12-02
+  generated: 2026-12-09
   maintainer: Henrique
   product: CapyOS
   execution_track: UEFI/GPT/x86_64
@@ -1026,11 +1026,14 @@ channels:
         date: 2024-02-18
         summary: "Primeira build beta com suporte a multiplos usuarios"
   stable:
-    current: 0.12.1
-    extended: 0.12.1+20261202
+    current: 0.13.0
+    extended: 0.13.0+20261209
     stability: production
-    current_summary: "0.12.1+20261202 corrige o travamento no boot durante a entrega do FunctionGemma e reduz o tempo em que o download pode bloquear o acesso ao disco."
+    current_summary: "0.13.0+20261209 entrega CapyFS v3 (CPY3 64-bit, extents B+ Merkle, reflink CoW, fsck streaming em RAM constante e migracao v2->v3), CapyAI 0.3.1 (FunctionGemma v2 selector-full-v2 + TaskPlan v1 + worker sob demanda), CapyUI 2.28.0 (TaskPlan v1, badge de bateria no tray, responsividade de cursor/I/O) e Etapa 11B/11C/11D (avaliador AML ACPI, EC, bateria/AC/thermal e Suspend-to-RAM/Resume ACPI S3 com restauracao AHCI)."
     history:
+      - version: 0.12.1+20261202
+        date: 2026-12-02
+        summary: "Corrige o travamento no boot durante a entrega do FunctionGemma e reduz o tempo em que o download pode bloquear o acesso ao disco."
       - version: 0.12.0+20261202
         date: 2026-12-02
         summary: "Integra o FunctionGemma 270M completo a CapyIA com selecao de acoes em portugues, inferencia isolada e entrega verificada dos pesos."

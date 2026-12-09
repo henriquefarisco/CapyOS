@@ -147,23 +147,25 @@ int vmm_handle_page_fault(uint64_t fault_addr, uint64_t error_code) {
   struct vmm_address_space *as = vmm_current_address_space();
   if (!as) return -1;
 
+  uint64_t prev_cr3 = vmm_enter_kernel_tables();
+  int rc = -1;
+
   /* M4 phase 7c: present-page write fault is the CoW arm. Dispatch
    * to the CoW handler before falling into the demand-paging path,
    * which only services not-present (P=0) faults. */
   if (error_code & 0x1u /* P=1 */) {
     if (error_code & 0x2u /* W=1 */) {
-      return vmm_handle_cow_fault(as, fault_addr);
+      rc = vmm_handle_cow_fault(as, fault_addr);
     }
-    /* Present + non-write fault is not recoverable today. */
-    return -1;
+    goto out;
   }
 
   /* P=0 path: demand paging via anonymous-region registry. */
   struct vmm_anon_region *region = vmm_anon_region_find(as, fault_addr);
-  if (!region) return -1;
+  if (!region) goto out;
 
   uint64_t phys = pmm_alloc_page();
-  if (!phys) return -1;
+  if (!phys) goto out;
 
   /* Zero-fill via the kernel's identity-mapped (or low-memory direct)
    * view of physical RAM. The same pattern is used by
@@ -174,7 +176,12 @@ int vmm_handle_page_fault(uint64_t fault_addr, uint64_t error_code) {
   uint64_t page_aligned_virt = fault_addr & ~((uint64_t)VMM_PAGE_SIZE - 1);
   if (vmm_map_page(as, page_aligned_virt, phys, region->flags) != 0) {
     pmm_free_page(phys);
-    return -1;
+    goto out;
   }
-  return 0;
+  rc = 0;
+
+out:
+  vmm_leave_kernel_tables(prev_cr3);
+  if (rc == 0) invlpg(fault_addr);
+  return rc;
 }

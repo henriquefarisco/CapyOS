@@ -105,3 +105,24 @@ int nvme_build_rw_cmd(struct nvme_sqe *cmd, uint8_t opcode, uint32_t nsid,
   cmd->cdw12 = (block_count - 1u) & 0xFFFFu;
   return 0;
 }
+
+int nvme_build_rw_run_cmd(struct nvme_sqe *cmd, uint8_t opcode, uint32_t nsid,
+                          uint64_t lba, uint32_t block_count, uint64_t prp1,
+                          uint64_t prp2) {
+  if (cmd == NULL || prp1 == 0u || nsid == 0u || block_count == 0u ||
+      block_count > 65536u) {
+    return -1;
+  }
+  if (opcode != NVME_CMD_READ && opcode != NVME_CMD_WRITE) {
+    return -1;
+  }
+  nvme_zero_sqe(cmd);
+  cmd->opcode = opcode;
+  cmd->nsid = nsid;
+  cmd->prp1 = prp1;
+  cmd->prp2 = prp2;
+  cmd->cdw10 = (uint32_t)(lba & 0xFFFFFFFFu);
+  cmd->cdw11 = (uint32_t)((lba >> 32) & 0xFFFFFFFFu);
+  cmd->cdw12 = (block_count - 1u) & 0xFFFFu;
+  return 0;
+}

@@ -42,7 +42,7 @@ struct vfs_metadata {
 
 struct vfs_stat {
     uint32_t ino;
-    uint32_t size;
+    uint64_t size;
     uint32_t uid;
     uint32_t gid;
     uint16_t mode;
@@ -70,13 +70,16 @@ struct file_ops {
                   struct inode *dst_dir, const char *dst_name);
     int (*stat)(struct inode *inode, struct vfs_stat *out);
     int (*set_metadata)(struct inode *inode, const struct vfs_metadata *meta);
+    int (*truncate)(struct inode *inode, uint64_t new_size);
+    int (*fsync)(struct file *file);
+    int (*clone_range)(struct inode *src, struct inode *dst);
 };
 
 struct inode {
     struct super_block *sb;
     uint32_t ino;
     uint16_t mode;
-    uint32_t size;
+    uint64_t size;
     uint32_t uid;
     uint32_t gid;
     uint16_t perm;
@@ -95,7 +98,7 @@ struct dentry {
 
 struct file {
     struct dentry *dentry;
-    uint32_t position;
+    uint64_t position;
     uint32_t flags;
 };
 
@@ -115,6 +118,10 @@ struct file *vfs_open(const char *path, uint32_t flags);
 int vfs_close(struct file *file);
 long vfs_read(struct file *file, void *buffer, size_t size);
 long vfs_write(struct file *file, const void *buffer, size_t size);
+int vfs_seek(struct file *file, uint64_t position);
+int vfs_truncate(const char *path, uint64_t size);
+int vfs_fsync(struct file *file);
+int vfs_clonefile(const char *src_path, const char *dst_path);
 int vfs_listdir(const char *path, vfs_iter_cb cb, void *ctx);
 int vfs_unlink(const char *path);
 int vfs_rmdir(const char *path);
@@ -124,5 +131,15 @@ int vfs_stat_path(const char *path, struct vfs_stat *out);
 int vfs_set_metadata(const char *path, const struct vfs_metadata *meta);
 int vfs_last_error(void);
 const char *vfs_error_string(int error);
+
+#ifdef UNIT_TEST
+static inline void vfs_io_lock(void) {}
+static inline void vfs_io_unlock(void) {}
+static inline int vfs_io_is_contended(void) { return 0; }
+#else
+void vfs_io_lock(void);
+void vfs_io_unlock(void);
+int vfs_io_is_contended(void);
+#endif
 
 #endif

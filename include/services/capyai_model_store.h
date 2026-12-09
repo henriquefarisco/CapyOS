@@ -25,14 +25,50 @@ enum capyai_fg_stage_result {
     CAPYAI_FG_STAGE_CAPACITY = -6,
 };
 
+enum capyai_fg_stage_phase {
+    CAPYAI_FG_PHASE_CHECK = 0,
+    CAPYAI_FG_PHASE_DOWNLOAD,
+    CAPYAI_FG_PHASE_VERIFY,
+    CAPYAI_FG_PHASE_WRITE,
+    CAPYAI_FG_PHASE_SEAL,
+};
+
+typedef void (*capyai_fg_progress_fn)(size_t verified, size_t total, void *ctx);
+typedef void (*capyai_fg_detail_progress_fn)(
+    size_t part, size_t total_parts, enum capyai_fg_stage_phase phase,
+    size_t cur_bytes, size_t total_bytes, void *ctx);
+
+int capyai_fg_store_stage_progress(capyai_fg_fetch_fn fetch, void *ctx, void *buffer,
+                                   size_t bytes, capyai_fg_progress_fn progress,
+                                   void *progress_ctx);
+int capyai_fg_store_stage_observed(capyai_fg_fetch_fn fetch, void *ctx, void *buffer,
+                                   size_t bytes, capyai_fg_progress_fn progress,
+                                   capyai_fg_detail_progress_fn detail,
+                                   void *progress_ctx);
 size_t capyai_fg_store_buffer_bytes(void);
-/* Requires a system principal. Checks the durable marker and pack geometry. */
+/* Requires a system principal. Checks the durable marker, pack geometry and
+ * installed worker metadata. The broker verifies the ELF bytes before launch. */
 int capyai_fg_store_ready(void);
+int capyai_fg_read_worker(void *buffer, size_t capacity, size_t *size);
+
+/* Pure policy check over /system/install/profile.ini text: returns 1 only when
+ * the user selected a FULL install (or CUSTOM explicitly including CapyAI),
+ * and 0 for BASIC, missing, or malformed profiles. */
+int capyai_fg_delivery_profile_allows(const char *profile_text,
+                                      size_t profile_len);
 
 #ifdef CAPYOS_FUNCTIONGEMMA_DELIVERY
-/* Queue delivery from the trusted build's origin when persistent setup and
- * network configuration are ready. The poll itself performs no transfer. */
+/* Legacy poll entry point kept as an intentional no-op: AI model provisioning
+ * now finishes synchronously before login/desktop so no background post-boot
+ * AI download runs. */
 void capyai_fg_delivery_poll(void);
+/* Returns 1 when an installed profile requires FunctionGemma and the local
+ * store is not yet ready/sealed. */
+int capyai_fg_delivery_needs_prelogin_stage(void);
+int capyai_fg_install_model(capyai_fg_progress_fn progress, void *ctx);
+int capyai_fg_install_model_observed(capyai_fg_progress_fn progress,
+                                     capyai_fg_detail_progress_fn detail,
+                                     void *ctx);
 #endif
 
 /* Use only from a trusted system task on a mounted persistent root. A failed

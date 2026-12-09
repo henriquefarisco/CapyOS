@@ -12,20 +12,23 @@
 #include "arch/x86_64/kernel_main_internal.h"
 #include "arch/x86_64/kernel_runtime_control.h"
 #include "core/system_init.h"
+#include "fs/vfs.h"
 #include "kernel/log/klog.h"
 #include "kernel/log/klog_persist.h"
+#include "kernel/scheduler.h"
+#include "kernel/task.h"
+#include "kernel/worker.h"
 #include "net/stack.h"
 #include "services/service_manager.h"
 #include "services/update_agent.h"
-#ifdef CAPYOS_FUNCTIONGEMMA_DELIVERY
-#include "services/capyai_model_store.h"
-#endif
 
 /* ── network service ─────────────────────────────────────────────────── */
 
 static uint32_t g_networkd_dhcp_failures = 0;
 static uint64_t g_networkd_dhcp_next_tick = 0;
 static int g_networkd_dhcp_last_error = 0;
+static int g_networkd_dhcp_pool = -1;
+static unsigned char g_networkd_dhcp_busy = 0;
 
 static int kernel_network_mode_is_dhcp(void) {
   const char *mode = g_shell_settings.network_mode;
@@ -49,6 +52,27 @@ static uint32_t kernel_networkd_dhcp_backoff_ticks(void) {
   return 12u << shift;
 }
 
+static void kernel_networkd_dhcp_worker(void *ctx) {
+  (void)ctx;
+  struct task *self = task_current();
+  if (self) {
+    self->priority = TASK_PRIORITY_LOW;
+  }
+  uint64_t now = kernel_networkd_tick();
+  if (net_stack_dhcp_acquire(2500u) == 0) {
+    g_networkd_dhcp_failures = 0;
+    g_networkd_dhcp_next_tick = 0;
+    g_networkd_dhcp_last_error = 0;
+    klog(KLOG_INFO, "[net] networkd: DHCP lease acquired.");
+  } else {
+    g_networkd_dhcp_failures++;
+    g_networkd_dhcp_last_error = -1;
+    g_networkd_dhcp_next_tick = now + kernel_networkd_dhcp_backoff_ticks();
+    klog(KLOG_WARN, "[net] networkd: DHCP retry failed; backing off.");
+  }
+  __atomic_clear(&g_networkd_dhcp_busy, __ATOMIC_RELEASE);
+}
+
 static void kernel_networkd_maybe_dhcp(const struct net_stack_status *status) {
   uint64_t now = kernel_networkd_tick();
 
@@ -64,6 +88,24 @@ static void kernel_networkd_maybe_dhcp(const struct net_stack_status *status) {
   }
   if (status->dhcp_lease_acquired || now < g_networkd_dhcp_next_tick) {
     return;
+  }
+  if (__atomic_load_n(&g_networkd_dhcp_busy, __ATOMIC_ACQUIRE)) {
+    return;
+  }
+
+  if (scheduler_running() && task_current() != NULL) {
+    if (__atomic_test_and_set(&g_networkd_dhcp_busy, __ATOMIC_ACQUIRE)) {
+      return;
+    }
+    if (g_networkd_dhcp_pool < 0) {
+      g_networkd_dhcp_pool = worker_pool_create("networkd-dhcp", 1u);
+    }
+    if (g_networkd_dhcp_pool >= 0 &&
+        worker_pool_submit((uint32_t)g_networkd_dhcp_pool,
+                           kernel_networkd_dhcp_worker, NULL) == 0) {
+      return;
+    }
+    __atomic_clear(&g_networkd_dhcp_busy, __ATOMIC_RELEASE);
   }
 
   if (net_stack_dhcp_acquire(2500u) == 0) {
@@ -130,10 +172,6 @@ int kernel_service_poll_networkd(void *ctx) {
     kernel_networkd_maybe_dhcp(&net_status);
   }
   kernel_update_network_service_status();
-#ifdef CAPYOS_FUNCTIONGEMMA_DELIVERY
-  if (g_shell_persistent_storage && !g_shell_recovery_ram_fallback)
-    capyai_fg_delivery_poll();
-#endif
   return 0;
 }
 
@@ -155,6 +193,9 @@ int kernel_service_poll_logger(void *ctx) {
   int rc = 0;
 
   (void)ctx;
+  if (vfs_io_is_contended()) {
+    return 0;
+  }
   rc = klog_persist_flush_default();
   kernel_update_logger_service_status(rc);
   return rc;
@@ -188,6 +229,9 @@ void kernel_update_update_agent_service_status(int rc) {
 int kernel_service_poll_update_agent(void *ctx) {
   int rc = 0;
   (void)ctx;
+  if (vfs_io_is_contended()) {
+    return 0;
+  }
   rc = update_agent_poll();
   kernel_update_update_agent_service_status(rc);
   return rc;

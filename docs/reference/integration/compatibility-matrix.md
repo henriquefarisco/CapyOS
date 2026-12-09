@@ -1,5 +1,24 @@
 # Cross-repo compatibility matrix
 
+**Release candidata 0.13.0+20261209 (2026-12-09):** atualiza os pins de
+produção para `CapyUI v2.28.0` (`org.capyos.ui.desktop-session` e
+`org.capyos.ui.widget-core` com ABIs `capy-ui-desktop-session v1` e
+`capy-ui-widget v2.22` preservadas) e `CapyAI v0.3.1` (`selector-full-v2`,
+`delivery-manifest` e melhorias em `capy_ai_slots.c` preservando `capy-ai-core`
+major `0`), além de entregar CapyFS v3 (`CPY3` com árvore Merkle e migração
+`v2 -> v3`) e Etapa 11B/11C/11D (AML ACPI, EC, bateria/AC/thermal no tray e
+ACPI S3 Suspend-to-RAM/Resume com restauração PCI BAR5/AHCI em QEMU/OVMF).
+O token `capyos-base-v3` (época `1`, revisão `2`, snapshot `modules-capyos-base-v3-r2`)
+conserva os payloads assinados `CapyUI 2.27.0` e `CapyAI 0.2.2` em `capypkg`
+até publicação/assinatura offline de `r3`, enquanto os builds `CapyOS`
+0.13.0+20261209 consomem `CapyUI v2.28.0` e `CapyAI v0.3.1` diretamente via
+`release_siblings.env` (e os pacotes atualizados `CapyUI v2.28.0` e
+`CapyAI v0.3.1` estão publicados em seus respectivos repositórios). Os demais
+repositórios irmãos (`CapyAgent v0.1.0`, `CapyBrowser v0.6.8`, `CapyCodecs v0.1.1`,
+`CapyLang v0.1.13`, `CapyBenchmark v0.0.12`) preservam suas tags e ABIs.
+[Notas 0.13.0+20261209](../../releases/capyos-0.13.0+20261209.md) |
+[Evidência 11D S3](../../operations/etapa11d-acpi-s3-suspend-20261209.md).
+
 **Release candidata 0.12.1+20261202 (2026-12-02):** corrige o impasse no acesso ao
 disco durante a entrega verificada dos pesos e limita cada transferencia
 protegida a um bloco CapyFS. Vale o mesmo catalogo CapyAI e a mesma ABI.

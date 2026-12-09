@@ -62,6 +62,10 @@ struct task {
   uint32_t gid;
   uint64_t cpu_time_ns;
   uint64_t wake_tick;
+  uint64_t cpu_window_start;
+  uint32_t cpu_quota_ticks;
+  uint32_t cpu_window_ticks;
+  uint32_t cpu_used_ticks;
   int exit_code;
   uint32_t quantum_remaining;
   struct task *next;
@@ -90,6 +94,8 @@ void task_sleep(uint64_t ticks);
 void task_wake(struct task *t);
 void task_block(struct task *t, void *channel);
 void task_unblock_channel(void *channel);
+void task_set_cpu_quota(struct task *t, uint32_t quota_ticks,
+                        uint32_t window_ticks);
 struct task *task_at_index(size_t index);
 size_t task_count(void);
 void task_list(void (*print)(const char *));

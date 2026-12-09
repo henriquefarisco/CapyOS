@@ -74,15 +74,19 @@ static int cap_action_is_delete(const char *action) {
 static int cap_action_writes_last_file(const char *action) {
     /* actions that operate on / update the session's implicit last file */
     return cap_streq(action, "file_edit_text") || cap_streq(action, "file_create") ||
-           cap_streq(action, "file_move") || cap_streq(action, "dir_names_to_file") ||
+           cap_streq(action, "file_move") || cap_streq(action, "file_copy") ||
+           cap_streq(action, "dir_names_to_file") ||
            cap_streq(action, "dir_count_to_file");
 }
 
 static int cap_action_requires_path(const char *action) {
     return cap_streq(action, "dir_create") || cap_streq(action, "file_create") ||
            cap_streq(action, "file_edit_text") || cap_streq(action, "file_move") ||
+           cap_streq(action, "file_copy") ||
            cap_streq(action, "file_read") || cap_streq(action, "file_delete") ||
            cap_streq(action, "dir_delete") || cap_streq(action, "dir_find") ||
+           cap_streq(action, "pkg_install") || cap_streq(action, "pkg_remove") ||
+           cap_streq(action, "system_customize") ||
            cap_streq(action, "app_open") || cap_streq(action, "app_close") ||
            cap_streq(action, "power_schedule");
 }
@@ -92,6 +96,100 @@ static void cap_mark_slot_clarification(struct capy_ai_output *out,
     if (!out) return;
     out->needs_clarification = 1;
     cap_copy(out->clarifying_question, sizeof(out->clarifying_question), question);
+}
+
+static int cap_is_word_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_';
+}
+
+static int cap_contains_word_ci(const char *hay, const char *word) {
+    size_t hn = cap_slen(hay);
+    size_t wn = cap_slen(word);
+    size_t i, j;
+    if (wn == 0u || hn < wn) return 0;
+    for (i = 0u; i + wn <= hn; ++i) {
+        if (i > 0u && cap_is_word_char(hay[i - 1u])) continue;
+        if (i + wn < hn && cap_is_word_char(hay[i + wn])) continue;
+        for (j = 0u; j < wn; ++j) {
+            if (cap_lower(hay[i + j]) != cap_lower(word[j])) break;
+        }
+        if (j == wn) return 1;
+    }
+    return 0;
+}
+
+static void cap_disambiguate_file_vs_dir(const char *intent,
+                                         struct capy_ai_output *out) {
+    static const char *const dir_words[] = {
+        "pasta", "diretorio", "folder", "directory", "carpeta", "directorio",
+        NULL};
+    static const char *const file_words[] = {
+        "arquivo", "file", "archivo", "txt", "texto", NULL};
+    static const char *const text_exts[] = {
+        ".txt", ".md", ".log", ".csv", ".json", ".ini", ".conf", NULL};
+    int has_dir = 0, has_file = 0;
+    size_t i;
+    if (!intent || !out) return;
+    if (!cap_streq(out->action, "dir_delete") &&
+        !cap_streq(out->action, "dir_create")) {
+        return;
+    }
+    for (i = 0u; dir_words[i]; ++i) {
+        if (cap_contains_word_ci(intent, dir_words[i])) {
+            has_dir = 1;
+            break;
+        }
+    }
+    if (has_dir) return;
+    for (i = 0u; file_words[i]; ++i) {
+        if (cap_contains_word_ci(intent, file_words[i])) {
+            has_file = 1;
+            break;
+        }
+    }
+    for (i = 0u; !has_file && text_exts[i]; ++i) {
+        if (cap_icontains(intent, text_exts[i])) has_file = 1;
+    }
+    if (!has_file) return;
+    if (cap_streq(out->action, "dir_delete")) {
+        cap_copy(out->action, sizeof(out->action), "file_delete");
+        cap_copy(out->command, sizeof(out->command), "kill-file");
+    } else if (cap_streq(out->action, "dir_create")) {
+        cap_copy(out->action, sizeof(out->action), "file_create");
+        cap_copy(out->command, sizeof(out->command), "touch");
+    }
+}
+
+static void cap_ensure_default_txt_extension(const char *intent,
+                                             struct capy_ai_output *out) {
+    size_t len, base = 0u, i;
+    int apply = 0;
+    if (!out || out->path[0] == '\0') return;
+    if (cap_streq(out->action, "file_create") ||
+        cap_streq(out->action, "file_edit_text")) {
+        apply = 1;
+    } else if (cap_streq(out->action, "file_delete") &&
+               (cap_icontains(intent, "txt") || cap_icontains(intent, "texto"))) {
+        apply = 1;
+    }
+    if (!apply) return;
+    len = cap_slen(out->path);
+    if (len == 0u || out->path[len - 1u] == '/' || out->path[len - 1u] == '\\')
+        return;
+    for (i = 0u; i < len; ++i) {
+        if (out->path[i] == '/' || out->path[i] == '\\') base = i + 1u;
+    }
+    if (base >= len) return;
+    for (i = base; i < len; ++i) {
+        if (out->path[i] == '.') return;
+    }
+    if (len + 4u >= sizeof(out->path)) return;
+    out->path[len] = '.';
+    out->path[len + 1u] = 't';
+    out->path[len + 2u] = 'x';
+    out->path[len + 3u] = 't';
+    out->path[len + 4u] = '\0';
 }
 
 /* ---- planning --------------------------------------------------------- */
@@ -121,7 +219,9 @@ int capyai_plan(const char *model_text, size_t model_len,
 
     /* capy-ai-core v1: extract argument slots (target name/path + content) from
      * the raw intent so the executor can run the function with real arguments. */
+    cap_disambiguate_file_vs_dir(intent, &plan->out);
     capy_ai_fill_slots(intent, &plan->out);
+    cap_ensure_default_txt_extension(intent, &plan->out);
     capyai_plan_prediction(intent, perms, session, plan);
     return 0;
 }
@@ -168,7 +268,8 @@ void capyai_plan_prediction(const char *intent, const struct capyai_perms *perms
                plan->out.content[0] == '\0') {
         cap_mark_slot_clarification(&plan->out,
                                     "Qual texto devo adicionar ao arquivo?");
-    } else if (cap_streq(plan->out.action, "file_move") &&
+    } else if ((cap_streq(plan->out.action, "file_move") ||
+                cap_streq(plan->out.action, "file_copy")) &&
                plan->out.content[0] == '\0') {
         cap_mark_slot_clarification(&plan->out,
                                     "Qual e o caminho de destino?");
@@ -190,12 +291,17 @@ void capyai_plan_prediction(const char *intent, const struct capyai_perms *perms
         return;
     }
 
-    /* Delete actions need the dedicated delete permission on top of the risk
-     * gate (they map to the "deletar" button). */
-    if (cap_action_is_delete(plan->out.action) && !p->allow_delete) {
-        plan->decision = CAPYAI_DECISION_BLOCKED_RISK;
-        cap_copy(plan->reason, sizeof(plan->reason),
-                 "Requer permissao de deletar (--allow-delete / botao Deletar).");
+    /* Delete actions map directly to the dedicated delete permission gate
+     * (--allow-delete / botao Deletar). */
+    if (cap_action_is_delete(plan->out.action)) {
+        if (p->allow_delete) {
+            plan->decision = CAPYAI_DECISION_ALLOWED;
+            cap_copy(plan->reason, sizeof(plan->reason), "Exclusao liberada.");
+        } else {
+            plan->decision = CAPYAI_DECISION_BLOCKED_RISK;
+            cap_copy(plan->reason, sizeof(plan->reason),
+                     "Requer permissao de deletar (--allow-delete / botao Deletar).");
+        }
         return;
     }
 

@@ -17,6 +17,12 @@ _Static_assert(CAPYAI_FG_LEXICAL_BINS + CAPYAI_FG_LEXICAL_FLAGS == CAPY_FG_LEXIC
 static _Alignas(16) uint8_t workspace[12 * 1024 * 1024];
 static uint8_t tokenizer[CAPY_FG_TOKENIZER_BYTES];
 static uint8_t selector[CAPY_FG_SELECTOR_BYTES];
+#define LAYER_CACHE_BYTES (CAPY_FG_MODEL_BYTES - CAPY_FG_LAYER_DATA_OFFSET)
+#ifdef UNIT_TEST
+static uint8_t layer_weights[LAYER_CACHE_BYTES];
+#else
+#define layer_weights ((uint8_t *)(uintptr_t)CAPYAI_FG_CACHE_VADDR)
+#endif
 static int assets_loaded;
 
 static int read_full(void *out, size_t bytes)
@@ -64,6 +70,12 @@ static int read_component(uint32_t id, enum capyai_fg_component component,
 static int read_weights(void *context, uint32_t offset, void *out, size_t bytes)
 {
     const uint32_t id = *(const uint32_t *)context;
+    if (offset >= CAPY_FG_LAYER_DATA_OFFSET) {
+        if (!assets_loaded || offset > CAPY_FG_MODEL_BYTES || bytes > CAPY_FG_MODEL_BYTES - offset)
+            return -1;
+        __builtin_memcpy(out, layer_weights + (offset - CAPY_FG_LAYER_DATA_OFFSET), bytes);
+        return 0;
+    }
     return read_component(id, CAPYAI_FG_WEIGHTS, offset, out, bytes);
 }
 
@@ -71,8 +83,15 @@ static int load_assets(uint32_t id)
 {
     if (assets_loaded)
         return 0;
+#ifndef UNIT_TEST
+    /* The pipe syscall validates present user pages before copying. */
+    for (size_t page = 0; page < LAYER_CACHE_BYTES; page += 4096)
+        ((volatile uint8_t *)layer_weights)[page] = 0;
+#endif
     if (read_component(id, CAPYAI_FG_TOKENIZER, 0, tokenizer, sizeof(tokenizer)) != 0 ||
-        read_component(id, CAPYAI_FG_SELECTOR, 0, selector, sizeof(selector)) != 0)
+        read_component(id, CAPYAI_FG_SELECTOR, 0, selector, sizeof(selector)) != 0 ||
+        read_component(id, CAPYAI_FG_WEIGHTS, CAPY_FG_LAYER_DATA_OFFSET,
+                       layer_weights, LAYER_CACHE_BYTES) != 0)
         return -1;
     assets_loaded = 1;
     return 0;
@@ -128,9 +147,24 @@ int main(void)
         int rc = read_full(&request, sizeof(request));
         if (rc != 0)
             return rc == 1 ? 0 : 1;
-        if (request.version != CAPYAI_FG_WIRE_VERSION || request.kind != CAPYAI_FG_WIRE_REQUEST ||
+        if (request.version != CAPYAI_FG_WIRE_VERSION ||
+            request.component != 0 || request.offset != 0)
+            return 1;
+        if (request.kind == CAPYAI_FG_WIRE_WARMUP) {
+            if (request.bytes != 0 || request.flags != 0)
+                return 1;
+            rc = load_assets(request.request_id);
+            const struct capyai_fg_wire_frame reply = {
+                CAPYAI_FG_WIRE_VERSION,
+                rc == 0 ? CAPYAI_FG_WIRE_WARMUP_OK : CAPYAI_FG_WIRE_REJECTED,
+                request.request_id, 0, 0, 0, 0,
+            };
+            if (write_full(&reply, sizeof(reply)) != 0)
+                return 1;
+            continue;
+        }
+        if (request.kind != CAPYAI_FG_WIRE_REQUEST ||
             request.bytes == 0 || request.bytes > CAPY_FG_TEXT_MAX ||
-            request.component != 0 || request.offset != 0 ||
             request.flags >> CAPYAI_FG_LEXICAL_FLAGS)
             return 1;
         int16_t bins[CAPYAI_FG_LEXICAL_BINS];

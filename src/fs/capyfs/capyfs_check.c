@@ -1,4 +1,5 @@
 #include "fs/capyfs.h"
+#include "fs/capyfs_v3.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -76,9 +77,7 @@ static int validate_layout(const struct capy_super *super) {
     inode_bitmap_blocks =
         (super->inode_count + bits_per_block - 1u) / bits_per_block;
     inode_table_blocks =
-        (super->inode_count * (uint32_t)sizeof(struct capy_inode_disk) +
-         CAPYFS_BLOCK_SIZE - 1u) /
-        CAPYFS_BLOCK_SIZE;
+        capyfs_inode_table_blocks(super->inode_count, CAPYFS_BLOCK_SIZE);
 
     if (super->bmap_start != 1u) {
         return -1;
@@ -89,8 +88,12 @@ static int validate_layout(const struct capy_super *super) {
     if (super->inode_start != super->imap_start + inode_bitmap_blocks) {
         return -1;
     }
-    if (super->data_start != super->inode_start + inode_table_blocks) {
-        return -1;
+    {
+        uint32_t meta_end = super->inode_start + inode_table_blocks;
+        if (super->data_start != meta_end &&
+            super->data_start != meta_end + CAPYFS_JOURNAL_RESERVED_BLOCKS) {
+            return -1;
+        }
     }
     if (super->data_start >= super->block_count) {
         return -1;
@@ -324,6 +327,11 @@ int capyfs_check(struct block_device *dev, struct capyfs_check_report *out) {
     }
 
     report.super = *(const struct capy_super *)block0;
+    if (report.super.magic == CAPYFS_V3_MAGIC ||
+        (report.super.magic != CAPYFS_MAGIC &&
+         capyfs_v3_probe_super(dev, NULL) == 0)) {
+        return capyfs_v3_check_quick(dev, out);
+    }
     if (report.super.magic != CAPYFS_MAGIC ||
         report.super.block_size != CAPYFS_BLOCK_SIZE ||
         report.super.version != CAPYFS_VERSION) {

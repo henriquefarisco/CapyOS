@@ -1,5 +1,9 @@
 #include "internal/system_info_internal.h"
 
+#include "fs/capyfs_v3.h"
+#ifndef CAPYOS_PROFILE_CORE_ONLY
+#include "gui/compositor.h"
+#endif
 #include "kernel/process_iter.h"
 #include "kernel/task_iter.h"
 
@@ -112,11 +116,18 @@ int cmd_perf_net(struct shell_context *ctx, int argc, char **argv) {
 
 int cmd_perf_fs(struct shell_context *ctx, int argc, char **argv) {
     struct buffer_cache_stats stats;
+    struct super_block *root = vfs_root();
+    struct capy_super_v3 sb3;
     (void)ctx;
     if (shell_help_requested(argc, argv)) {
-        shell_print("Usage: perf-fs\nShows filesystem buffer-cache counters.\n");
+        shell_print("Usage: perf-fs [--reset-latency]\nShows filesystem, CapyFS v3 and compositor latency counters.\n");
         return 0;
     }
+#ifndef CAPYOS_PROFILE_CORE_ONLY
+    if (argc > 1 && shell_string_equal(argv[1], "--reset-latency")) {
+        compositor_latency_reset();
+    }
+#endif
     buffer_cache_stats_get(&stats);
     shell_print("Filesystem performance:\n");
     shell_print("  buffer_cache valid=");
@@ -147,6 +158,36 @@ int cmd_perf_fs(struct shell_context *ctx, int argc, char **argv) {
     shell_print(" writeback_passes=");
     perf_print_u64(stats.writeback_passes);
     shell_newline();
+    if (root && root->bdev && capyfs_v3_probe_super(root->bdev, &sb3) == 0) {
+        shell_print("  capyfs_v3 txg=");
+        perf_print_u64(sb3.txg);
+        shell_print(" ag_count=");
+        shell_print_number(sb3.ag_count);
+        shell_print(" inodes=");
+        perf_print_u64(sb3.inodes_used);
+        shell_print("/");
+        perf_print_u64(sb3.inode_capacity);
+        shell_print(" blocks_used=");
+        perf_print_u64(sb3.blocks_used);
+        shell_print("/");
+        perf_print_u64(sb3.block_count);
+        shell_newline();
+    }
+#ifndef CAPYOS_PROFILE_CORE_ONLY
+    {
+        struct compositor_stats cs;
+        compositor_stats_get(&cs);
+        shell_print("  compositor frames=");
+        perf_print_u64(cs.frames_rendered);
+        shell_print(" last_frame_delta_us=");
+        perf_print_u64(cs.last_frame_delta_us);
+        shell_print(" max_frame_delta_us=");
+        perf_print_u64(cs.max_frame_delta_us);
+        shell_print(" stalls_over_50ms=");
+        perf_print_u64(cs.frame_stalls_over_50ms);
+        shell_newline();
+    }
+#endif
     return 0;
 }
 

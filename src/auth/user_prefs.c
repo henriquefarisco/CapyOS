@@ -66,6 +66,9 @@ void user_preferences_set_defaults(struct user_preferences *prefs) {
     return;
   }
   cstring_copy(prefs->language, sizeof(prefs->language), "pt-BR");
+  prefs->capyai_allow_write = 0u;
+  prefs->capyai_allow_delete = 0u;
+  prefs->capyai_allow_system = 0u;
 }
 
 const char *user_preferences_language(const struct user_preferences *prefs) {
@@ -143,6 +146,7 @@ static int write_text_file(const char *path, const char *text,
   if (meta) {
     (void)vfs_set_metadata(path, meta);
   }
+  (void)vfs_truncate(path, 0u);
   {
     struct file *f = vfs_open(path, VFS_OPEN_WRITE);
     size_t len = cstring_length(text);
@@ -166,13 +170,32 @@ static void sync_root_device(void) {
   }
 }
 
+static int parse_bool_flag(const char *value, uint8_t *out) {
+  if (!value || !out) return 0;
+  if (strings_equal(value, "1") || strings_equal(value, "true") ||
+      strings_equal(value, "yes")) {
+    *out = 1u;
+    return 1;
+  }
+  if (strings_equal(value, "0") || strings_equal(value, "false") ||
+      strings_equal(value, "no")) {
+    *out = 0u;
+    return 1;
+  }
+  return 0;
+}
+
 static int apply_pref_line(struct user_preferences *prefs, const char *line,
                            size_t len) {
   size_t eq = 0;
-  char key[24];
+  char key[32];
   char value[32];
   if (!prefs || !line) {
     return 0;
+  }
+  while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ' ||
+                     line[len - 1] == '\t')) {
+    --len;
   }
   while (eq < len && line[eq] != '=') {
     ++eq;
@@ -202,6 +225,12 @@ static int apply_pref_line(struct user_preferences *prefs, const char *line,
       cstring_copy(prefs->language, sizeof(prefs->language), normalized);
       return 1;
     }
+  } else if (strings_equal(key, "capyai_allow_write")) {
+    return parse_bool_flag(value, &prefs->capyai_allow_write);
+  } else if (strings_equal(key, "capyai_allow_delete")) {
+    return parse_bool_flag(value, &prefs->capyai_allow_delete);
+  } else if (strings_equal(key, "capyai_allow_system")) {
+    return parse_bool_flag(value, &prefs->capyai_allow_system);
   }
   return 0;
 }
@@ -267,7 +296,7 @@ int user_prefs_save(const struct user_record *user,
   char config_dir[USER_PREFS_PATH_MAX];
   char app_dir[USER_PREFS_PATH_MAX];
   char path[USER_PREFS_PATH_MAX];
-  char buffer[64];
+  char buffer[160];
   struct vfs_metadata dir_meta;
   struct vfs_metadata file_meta;
   const char *language = NULL;
@@ -298,6 +327,12 @@ int user_prefs_save(const struct user_record *user,
   buffer[0] = '\0';
   buffer_append(buffer, sizeof(buffer), "language=");
   buffer_append(buffer, sizeof(buffer), language);
+  buffer_append(buffer, sizeof(buffer), "\ncapyai_allow_write=");
+  buffer_append(buffer, sizeof(buffer), prefs->capyai_allow_write ? "1" : "0");
+  buffer_append(buffer, sizeof(buffer), "\ncapyai_allow_delete=");
+  buffer_append(buffer, sizeof(buffer), prefs->capyai_allow_delete ? "1" : "0");
+  buffer_append(buffer, sizeof(buffer), "\ncapyai_allow_system=");
+  buffer_append(buffer, sizeof(buffer), prefs->capyai_allow_system ? "1" : "0");
   buffer_append(buffer, sizeof(buffer), "\n");
 
   if (write_text_file(path, buffer, &file_meta) != 0) {
@@ -317,5 +352,21 @@ int user_prefs_save_language(const struct user_record *user,
   user_preferences_set_defaults(&prefs);
   (void)user_prefs_load(user, &prefs);
   cstring_copy(prefs.language, sizeof(prefs.language), normalized);
+  return user_prefs_save(user, &prefs);
+}
+
+int user_prefs_save_capyai_perms(const struct user_record *user,
+                                 int allow_write,
+                                 int allow_delete,
+                                 int allow_system) {
+  struct user_preferences prefs;
+  if (!user) {
+    return -1;
+  }
+  user_preferences_set_defaults(&prefs);
+  (void)user_prefs_load(user, &prefs);
+  prefs.capyai_allow_write = allow_write ? 1u : 0u;
+  prefs.capyai_allow_delete = allow_delete ? 1u : 0u;
+  prefs.capyai_allow_system = allow_system ? 1u : 0u;
   return user_prefs_save(user, &prefs);
 }

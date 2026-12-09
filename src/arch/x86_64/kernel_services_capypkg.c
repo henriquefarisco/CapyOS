@@ -22,6 +22,9 @@
 #include "core/system_init.h"
 #include "fs/vfs.h"
 #include "kernel/log/klog.h"
+#include "kernel/scheduler.h"
+#include "kernel/task.h"
+#include "kernel/worker.h"
 #include "net/http.h"
 #include "net/stack.h"
 #include "services/capypkg.h"
@@ -458,6 +461,8 @@ static int g_capypkg_bootstrap_logged_idle = 0;
 static int g_capypkg_bootstrap_logged_waiting_net = 0;
 static uint64_t g_capypkg_bootstrap_retry_after_tick = 0u;
 static uint32_t g_capypkg_bootstrap_failure_count = 0u;
+static int g_capypkg_bootstrap_pool = -1;
+static unsigned char g_capypkg_bootstrap_busy = 0u;
 
 static uint32_t kernel_capypkg_bootstrap_backoff_ticks(void) {
   uint32_t shift = g_capypkg_bootstrap_failure_count > 3u
@@ -494,29 +499,8 @@ static int kernel_capypkg_network_is_usable(void) {
                                  dhcp, &prepared);
 }
 
-static void kernel_capypkg_maybe_bootstrap(void) {
+static void kernel_capypkg_run_bootstrap_step(void) {
   uint64_t now_ticks = pit_ticks();
-
-  if (g_capypkg_bootstrap_retry_after_tick != 0u &&
-      now_ticks < g_capypkg_bootstrap_retry_after_tick) {
-    return;
-  }
-  if (!kernel_capypkg_network_is_usable()) {
-    /* A failed DHCP attempt can outlast the service polling interval.
-     * Start the retry delay after the attempt returns. */
-    g_capypkg_bootstrap_retry_after_tick =
-        pit_ticks() + kernel_capypkg_bootstrap_backoff_ticks();
-    if (!g_capypkg_bootstrap_logged_waiting_net) {
-      klog(KLOG_INFO,
-           "[audit] [capypkg] bootstrap deferred: network not ready");
-      g_capypkg_bootstrap_logged_waiting_net = 1;
-    }
-    return;
-  }
-  /* Network came up since last poll; allow the "waiting" line to fire
-   * again if connectivity is lost later. */
-  g_capypkg_bootstrap_logged_waiting_net = 0;
-
   int installed = 0;
   int failed = 0;
   int rc = capypkg_bootstrap_run(0, &installed, &failed);
@@ -548,6 +532,60 @@ static void kernel_capypkg_maybe_bootstrap(void) {
    * profile.ini without rebooting; the bootstrap function emitted the
    * audit entry for this attempt. */
   g_capypkg_bootstrap_logged_idle = 1;
+}
+
+static void kernel_capypkg_bootstrap_worker(void *ctx) {
+  struct task *self = task_current();
+  (void)ctx;
+  if (self) {
+    self->priority = TASK_PRIORITY_LOW;
+    task_set_cpu_quota(self, 7u, 10u);
+  }
+  kernel_capypkg_run_bootstrap_step();
+  __atomic_clear(&g_capypkg_bootstrap_busy, __ATOMIC_RELEASE);
+}
+
+static void kernel_capypkg_maybe_bootstrap(void) {
+  uint64_t now_ticks = pit_ticks();
+
+  if (__atomic_load_n(&g_capypkg_bootstrap_busy, __ATOMIC_ACQUIRE)) {
+    return;
+  }
+  if (g_capypkg_bootstrap_retry_after_tick != 0u &&
+      now_ticks < g_capypkg_bootstrap_retry_after_tick) {
+    return;
+  }
+  if (!kernel_capypkg_network_is_usable()) {
+    /* A failed DHCP attempt can outlast the service polling interval.
+     * Start the retry delay after the attempt returns. */
+    g_capypkg_bootstrap_retry_after_tick =
+        pit_ticks() + kernel_capypkg_bootstrap_backoff_ticks();
+    if (!g_capypkg_bootstrap_logged_waiting_net) {
+      klog(KLOG_INFO,
+           "[audit] [capypkg] bootstrap deferred: network not ready");
+      g_capypkg_bootstrap_logged_waiting_net = 1;
+    }
+    return;
+  }
+  /* Network came up since last poll; allow the "waiting" line to fire
+   * again if connectivity is lost later. */
+  g_capypkg_bootstrap_logged_waiting_net = 0;
+
+  if (scheduler_running() && task_current() != NULL) {
+    if (__atomic_test_and_set(&g_capypkg_bootstrap_busy, __ATOMIC_ACQUIRE)) {
+      return;
+    }
+    if (g_capypkg_bootstrap_pool < 0) {
+      g_capypkg_bootstrap_pool = worker_pool_create("capypkg-boot", 1u);
+    }
+    if (g_capypkg_bootstrap_pool >= 0 &&
+        worker_pool_submit((uint32_t)g_capypkg_bootstrap_pool,
+                           kernel_capypkg_bootstrap_worker, NULL) == 0) {
+      return;
+    }
+    __atomic_clear(&g_capypkg_bootstrap_busy, __ATOMIC_RELEASE);
+  }
+  kernel_capypkg_run_bootstrap_step();
 }
 
 int kernel_service_poll_capypkg(void *ctx) {

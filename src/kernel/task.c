@@ -79,6 +79,10 @@ struct task *task_create(const char *name, task_entry_fn entry, void *arg,
   t->gid = 0;
   t->cpu_time_ns = 0;
   t->wake_tick = 0;
+  t->cpu_window_start = 0;
+  t->cpu_quota_ticks = 0;
+  t->cpu_window_ticks = 0;
+  t->cpu_used_ticks = 0;
   t->exit_code = 0;
   /* M4 phase 8a: every task gets a fresh quantum so the very first
    * preemptive tick after schedule(t) does not immediately context-switch
@@ -259,6 +263,15 @@ void task_unblock_channel(void *channel) {
       task_table[i].wait_channel = NULL;
     }
   }
+}
+
+void task_set_cpu_quota(struct task *t, uint32_t quota_ticks,
+                        uint32_t window_ticks) {
+  if (!t) return;
+  t->cpu_quota_ticks = quota_ticks;
+  t->cpu_window_ticks = window_ticks;
+  t->cpu_used_ticks = 0u;
+  t->cpu_window_start = 0u;
 }
 
 size_t task_count(void) {

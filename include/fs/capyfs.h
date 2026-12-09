@@ -11,6 +11,8 @@
 #define CAPYFS_VERSION 2
 #define CAPYFS_BLOCK_SIZE 4096
 #define CAPYFS_NAME_MAX 32
+#define CAPYFS_JOURNAL_RESERVED_BLOCKS 32u
+#define CAPYFS_JOURNAL_MIN_FREE_BLOCKS 16u
 /* In an opted-in regular inode, the last indirect entry addresses a
  * double-indirect tree instead of one data block. */
 #define CAPYFS_INODE_BULK 0x424cu
@@ -39,6 +41,13 @@ struct capy_inode_disk {
     uint32_t direct[12];
     uint32_t indirect;
 } __attribute__((packed));
+
+static inline uint32_t capyfs_inode_table_blocks(uint32_t inode_count,
+                                                 uint32_t block_size) {
+    uint32_t per_block = block_size / (uint32_t)sizeof(struct capy_inode_disk);
+    if (per_block == 0u) return 0u;
+    return (inode_count + per_block - 1u) / per_block;
+}
 
 struct capy_dirent_disk {
     uint32_t ino;
@@ -73,6 +82,7 @@ int mount_capyfs(struct block_device *dev, struct super_block *sb);
  * addressing. Normal files retain the legacy v2 layout. */
 int capyfs_enable_bulk_file(struct file *file);
 int capyfs_is_bulk_file(const struct file *file);
+int capyfs_bulk_free_blocks(const struct file *file, uint64_t *available);
 int capyfs_format(struct block_device *dev,
                   uint32_t inode_count,
                   uint32_t block_count,

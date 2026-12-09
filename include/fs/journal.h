@@ -9,7 +9,7 @@
 #define JOURNAL_VERSION 1
 #define JOURNAL_VERSION_AUTH 2
 #define JOURNAL_MAX_BLOCKS 256
-#define JOURNAL_ENTRY_MAX_BLOCKS 16
+#define JOURNAL_ENTRY_MAX_BLOCKS 48
 #define JOURNAL_HMAC_TAG_SIZE 16
 #define JOURNAL_HMAC_KEY_MAX 32
 
@@ -91,6 +91,9 @@ int journal_set_hmac_key(struct journal *j, const uint8_t *key,
 int journal_is_authenticated(const struct journal *j);
 int journal_replay(struct journal *j);
 int journal_checkpoint(struct journal *j);
+/* Same as journal_checkpoint(), for callers that already issued a device flush
+ * barrier immediately beforehand with no intervening writes. */
+int journal_checkpoint_flushed(struct journal *j);
 
 int journal_begin(struct journal *j, struct journal_transaction *txn);
 int journal_log_block(struct journal_transaction *txn, uint64_t target_block,

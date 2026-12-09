@@ -12,7 +12,9 @@ CAPYOS x64 smoke test for installed-disk flow:
 from __future__ import annotations
 
 import argparse
+import re
 import sys
+import time
 from pathlib import Path
 
 from smoke_x64_common import (
@@ -100,6 +102,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--verbose", action="store_true", help="Print live serial output")
     parser.add_argument("--check-acpi-power", action="store_true",
                         help="Require ACPI discovery/timer and power-status on both boots")
+    parser.add_argument("--check-acpi-battery", action="store_true",
+                        help="Require live AML battery, AC, and thermal readout on both boots")
+    parser.add_argument("--acpi-table", action="append", type=Path, default=[],
+                        help="Extra ACPI table passed to QEMU via -acpitable")
     parser.add_argument("--artifact-dir", type=Path, default=Path("build"),
                         help="Directory with boot/uefi_loader.efi, capyos64.bin and manifest.bin")
     parser.add_argument("--cpu-model", help="Explicit QEMU CPU model; emulation is not physical certification")
@@ -122,15 +128,48 @@ def check_acpi_power(session, timeout: float) -> None:
     if any(marker in captured for marker in ("KERNEL PANIC", "#PF", "#GP")):
         raise RuntimeError("fault during ACPI boot")
     mark = session.marker()
-    run_cmd(session, "power-status", timeout, expect="Suspend S3: unavailable")
+    run_cmd(session, "power-status", timeout, expect="Suspend S3:")
     output = session.text_since(mark)
     for expected in ("ACPI: XSDT validated", "PM1 control: SystemIO available",
-                     "3579545 Hz", "Battery/thermal: unavailable",
-                     "resume path pending"):
+                     "3579545 Hz", "AML provider: ready",
+                     "Battery: unavailable", "Thermal: unavailable",
+                     "Suspend S3:"):
         if expected not in output:
             raise RuntimeError(f"power-status missing {expected!r}")
+    if ("Suspend S3: ready" not in output and
+            "Suspend S3: unavailable" not in output):
+        raise RuntimeError("power-status missing Suspend S3 state")
     run_cmd(session, "power-status invalid", timeout, expect="Usage: power-status")
     print("[ok] ACPI power-status and unsupported capabilities verified")
+
+
+def check_acpi_battery(session, timeout: float) -> None:
+    captured = session.text()
+    if "[smoke] acpi-power ready" not in captured or "[acpi] aml provider: ready" not in captured:
+        raise RuntimeError("ACPI AML provider did not pass the boot probe")
+    if any(marker in captured for marker in ("KERNEL PANIC", "#PF", "#GP")):
+        raise RuntimeError("fault during ACPI battery boot")
+
+    readings: list[str] = []
+    for sample in range(2):
+        if sample > 0:
+            time.sleep(1.5)
+        mark = session.marker()
+        run_cmd(session, "power-status", timeout, expect="Suspend S3:")
+        output = session.text_since(mark)
+        for expected in ("ACPI: XSDT validated", "AML provider: ready",
+                         "AC adapter: online", "Battery 0:",
+                         "Tray battery badge: bat:",
+                         "Thermal 0: 38.0 C (crit 100.0 C)"):
+            if expected not in output:
+                raise RuntimeError(f"power-status missing {expected!r}")
+        match = re.search(r"Battery 0:\s*([^\r\n]+)", output)
+        if not match:
+            raise RuntimeError("missing Battery 0 telemetry line")
+        readings.append(match.group(1).strip())
+    if readings[0] == readings[1]:
+        raise RuntimeError(f"battery telemetry did not advance across live samples: {readings[0]!r}")
+    print(f"[ok] ACPI live AML battery/AC/thermal verified: {readings[0]} -> {readings[1]}")
 
 
 def check_native_nvme(session) -> None:
@@ -165,6 +204,7 @@ def run_boot1(
         cpu_model=parsed.cpu_model,
         cpu_cores=parsed.cpu_cores,
         cpu_threads=parsed.cpu_threads,
+        acpi_tables=tuple(parsed.acpi_table),
     )
     try:
         maybe_run_first_boot_setup(
@@ -183,7 +223,7 @@ def run_boot1(
         )
         if parsed.require_native_nvme:
             check_native_nvme(session)
-        if parsed.require_shell or parsed.boot_perf_only or parsed.check_acpi_power:
+        if parsed.require_shell or parsed.boot_perf_only or parsed.check_acpi_power or parsed.check_acpi_battery:
             mode = ensure_shell_after_login(
                 session=session,
                 timeout=parsed.step_timeout,
@@ -200,6 +240,8 @@ def run_boot1(
         if mode == "shell":
             if parsed.check_acpi_power:
                 check_acpi_power(session, parsed.step_timeout)
+            if parsed.check_acpi_battery:
+                check_acpi_battery(session, parsed.step_timeout)
             smoke_first_boot(
                 session=session,
                 timeout=parsed.step_timeout,
@@ -237,6 +279,7 @@ def run_boot2(
         cpu_model=parsed.cpu_model,
         cpu_cores=parsed.cpu_cores,
         cpu_threads=parsed.cpu_threads,
+        acpi_tables=tuple(parsed.acpi_table),
     )
     try:
         mk = session.marker()
@@ -254,7 +297,7 @@ def run_boot2(
         )
         if parsed.require_native_nvme:
             check_native_nvme(session)
-        if parsed.require_shell or parsed.check_acpi_power:
+        if parsed.require_shell or parsed.check_acpi_power or parsed.check_acpi_battery:
             mode = ensure_shell_after_login(
                 session=session,
                 timeout=parsed.step_timeout,
@@ -263,6 +306,8 @@ def run_boot2(
         if mode == "shell":
             if parsed.check_acpi_power:
                 check_acpi_power(session, parsed.step_timeout)
+            if parsed.check_acpi_battery:
+                check_acpi_battery(session, parsed.step_timeout)
             smoke_second_boot(
                 session=session,
                 timeout=parsed.step_timeout,

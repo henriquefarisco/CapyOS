@@ -36,6 +36,7 @@
 #include "drivers/hyperv/hyperv.h"
 #include "drivers/acpi/acpi.h"
 #include "drivers/acpi/acpi_tables.h"
+#include "drivers/acpi/acpi_power_devices.h"
 #include "drivers/input/keyboard.h"
 #include "drivers/input/keyboard_layout.h"
 #include "drivers/rtc/rtc.h"
@@ -425,6 +426,32 @@ void kernel_boot_stage_network_and_policy(struct boot_warnings *warnings) {
   kernel_schedule_background_boot_work(shell_runtime_rc == 0);
 }
 
+static void acpi_buf_append_str(char *buf, size_t cap, size_t *len,
+                                const char *s) {
+  if (!buf || !len || !s) return;
+  while (*s && *len + 1u < cap) {
+    buf[(*len)++] = *s++;
+  }
+  buf[*len] = '\0';
+}
+
+static void acpi_buf_append_u32(char *buf, size_t cap, size_t *len, uint32_t v) {
+  char rev[16];
+  size_t n = 0u;
+  if (v == 0u) {
+    acpi_buf_append_str(buf, cap, len, "0");
+    return;
+  }
+  while (v > 0u && n < sizeof(rev)) {
+    rev[n++] = (char)('0' + (v % 10u));
+    v /= 10u;
+  }
+  while (n > 0u && *len + 1u < cap) {
+    buf[(*len)++] = rev[--n];
+  }
+  buf[*len] = '\0';
+}
+
 void kernel_boot_probe_acpi_power(void) {
   struct acpi_power_info power_info;
   if (acpi_power_snapshot(&power_info) == 0) {
@@ -441,6 +468,29 @@ void kernel_boot_probe_acpi_power(void) {
           com1_puts("[smoke] acpi-power ready\r\n");
           break;
         }
+      }
+    }
+    struct acpi_power_telemetry telemetry;
+    if (acpi_power_telemetry_snapshot(&telemetry) == 0) {
+      klog(KLOG_INFO, "[acpi] aml provider: ready");
+      com1_puts("[acpi] aml provider: ready\r\n");
+      if (telemetry.battery_count > 0u && telemetry.batteries[0].present &&
+          telemetry.batteries[0].status_valid) {
+        char line[96];
+        size_t len = 0u;
+        acpi_buf_append_str(line, sizeof(line), &len, "[acpi] battery 0: ");
+        if (telemetry.batteries[0].percent <= 100u) {
+          acpi_buf_append_u32(line, sizeof(line), &len, telemetry.batteries[0].percent);
+          acpi_buf_append_str(line, sizeof(line), &len, "%");
+        } else {
+          acpi_buf_append_str(line, sizeof(line), &len, "unknown");
+        }
+        klog(KLOG_INFO, line);
+        com1_puts(line);
+        com1_puts("\r\n");
+      } else {
+        klog(KLOG_INFO, "[acpi] battery: unavailable");
+        com1_puts("[acpi] battery: unavailable\r\n");
       }
     }
   } else {

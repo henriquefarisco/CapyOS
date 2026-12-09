@@ -21,6 +21,7 @@
 #include "drivers/timer/pit.h"
 #include "drivers/usb/usb_core.h"
 #include "drivers/usb/usb_hid.h"
+#include "fs/vfs.h"
 #include "kernel/log/klog.h"
 #include "services/service_manager.h"
 #include "services/service_runner.h"
@@ -30,6 +31,9 @@
 
 int kernel_work_recovery_snapshot(void *ctx) {
   (void)ctx;
+  if (vfs_io_is_contended()) {
+    return 0;
+  }
   return kernel_persist_recovery_report();
 }
 
@@ -141,6 +145,9 @@ int kernel_work_update_agent_warmup(void *ctx) {
   int rc = 0;
 
   (void)ctx;
+  if (vfs_io_is_contended()) {
+    return 0;
+  }
   if (!g_shell_fs_ready) {
     (void)service_manager_set_state(SYSTEM_SERVICE_UPDATE_AGENT,
                                     SYSTEM_SERVICE_STATE_STOPPED, 0,

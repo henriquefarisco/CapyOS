@@ -22,5 +22,6 @@ int x64_platform_tables_active(void);
 int x64_platform_tables_prepare_bridge(void);
 int x64_platform_tables_bridge_active(void);
 const char *x64_platform_tables_status(void);
+void x64_interrupts_resume_pic(void);
 
 #endif /* ARCH_X86_64_INTERRUPTS_H */
