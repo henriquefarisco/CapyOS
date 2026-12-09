@@ -122,7 +122,7 @@ void *kalloc(size_t size) {
       }
 
       curr->is_free = 0;
-      ptr = (void *)((uint8_t *)curr + sizeof(struct header));
+      ptr = (void *)(curr + 1);
       zero_size = curr->size;
       break;
     }
@@ -175,8 +175,7 @@ void kfree(void *ptr) {
     while (curr && curr->next) {
       if (curr->is_free && curr->next->is_free) {
         /* Check physical adjacency */
-        if ((uint8_t *)curr + sizeof(struct header) + curr->size ==
-            (uint8_t *)curr->next) {
+        if ((uint8_t *)(curr + 1) + curr->size == (uint8_t *)curr->next) {
           curr->size += sizeof(struct header) + curr->next->size;
           curr->next = curr->next->next;
           continue;

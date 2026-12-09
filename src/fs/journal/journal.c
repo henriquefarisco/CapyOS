@@ -703,8 +703,7 @@ int journal_commit(struct journal_transaction *txn) {
     journal_compute_hmac(j, txn->sequence, txn->ref_count, txn->refs,
                          payload, payload_len, tag);
     hdr->flags |= JOURNAL_ENTRY_FLAG_HMAC;
-    journal_copy_bytes(buf + sizeof(struct journal_entry_header), tag,
-                       JOURNAL_HMAC_TAG_SIZE);
+    journal_copy_bytes((uint8_t *)(hdr + 1), tag, JOURNAL_HMAC_TAG_SIZE);
   }
 
   hdr->checksum = 0u;

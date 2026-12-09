@@ -140,7 +140,8 @@ static uint8_t map_aml_views(struct acpi_aml_table_view *views, uint8_t max_view
   const uint8_t *dsdt =
       map_firmware(NULL, g_power.dsdt_address, g_power.dsdt_length);
   if (!dsdt) return 0u;
-  views[0].data = dsdt + sizeof(struct acpi_header);
+  views[0].data =
+      (const uint8_t *)((uintptr_t)dsdt + sizeof(struct acpi_header));
   views[0].length = g_power.dsdt_length - (uint32_t)sizeof(struct acpi_header);
   uint8_t count = 1u;
   for (uint8_t i = 0u; i < g_power.ssdt_count && count < max_views; ++i) {
@@ -148,7 +149,8 @@ static uint8_t map_aml_views(struct acpi_aml_table_view *views, uint8_t max_view
     if (slen <= sizeof(struct acpi_header)) continue;
     const uint8_t *ssdt = map_firmware(NULL, g_power.ssdts[i].address, slen);
     if (!ssdt) continue;
-    views[count].data = ssdt + sizeof(struct acpi_header);
+    views[count].data =
+        (const uint8_t *)((uintptr_t)ssdt + sizeof(struct acpi_header));
     views[count].length = slen - (uint32_t)sizeof(struct acpi_header);
     count++;
   }
