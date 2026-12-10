@@ -203,10 +203,29 @@ static int native_create(struct shell_context *ctx,
     struct vfs_stat stat;
     struct file *file;
     size_t content_size = shell_cstring_length(call->content);
-    if (shell_resolve_path(ctx, call->path, path, sizeof(path)) != 0 ||
-        !native_path_in_home(ctx, path) || !native_text_path(path) ||
-        shell_path_is_file(path) ||
-        shell_path_is_dir(path)) return -1;
+    if (shell_resolve_path(ctx, call->path, path, sizeof(path)) != 0) {
+        native_detail(detail, detail_size, "falha de arquivo: ", "caminho invalido");
+        return -1;
+    }
+    if (!native_path_in_home(ctx, path)) {
+        native_detail(detail, detail_size, "falha de arquivo: ",
+                      "caminho fora da pasta do usuario");
+        return -1;
+    }
+    if (!native_text_path(path)) {
+        native_detail(detail, detail_size, "falha de arquivo: ",
+                      "extensao nao suportada (use .txt, .md, .log, .csv, .json, .ini ou .conf)");
+        return -1;
+    }
+    if (shell_path_is_file(path)) {
+        native_detail(detail, detail_size, "falha de arquivo: ", "arquivo ja existe");
+        return -1;
+    }
+    if (shell_path_is_dir(path)) {
+        native_detail(detail, detail_size, "falha de arquivo: ",
+                      "caminho aponta para um diretorio");
+        return -1;
+    }
     shell_trim_trailing_slash(path);
     shell_fill_metadata(ctx, VFS_MODE_FILE, &meta);
     if (native_create_temp(ctx, path, "new", &meta, temporary,
@@ -247,11 +266,30 @@ static int native_edit(struct shell_context *ctx,
     size_t content_size = shell_cstring_length(call->content);
     size_t separator_size = 0u;
     if (content_size == 0u ||
-        shell_resolve_path(ctx, call->path, path, sizeof(path)) != 0 ||
-        !native_path_in_home(ctx, path) || !native_text_path(path) ||
-        !shell_path_is_file(path) ||
-        vfs_stat_path(path, &before) != 0 ||
-        before.size > CAPYAI_NATIVE_TEXT_LIMIT) return -1;
+        shell_resolve_path(ctx, call->path, path, sizeof(path)) != 0) {
+        native_detail(detail, detail_size, "falha de arquivo: ", "caminho invalido");
+        return -1;
+    }
+    if (!native_path_in_home(ctx, path)) {
+        native_detail(detail, detail_size, "falha de arquivo: ",
+                      "caminho fora da pasta do usuario");
+        return -1;
+    }
+    if (!native_text_path(path)) {
+        native_detail(detail, detail_size, "falha de arquivo: ",
+                      "extensao nao suportada (use .txt, .md, .log, .csv, .json, .ini ou .conf)");
+        return -1;
+    }
+    if (!shell_path_is_file(path) || vfs_stat_path(path, &before) != 0) {
+        native_detail(detail, detail_size, "falha de arquivo: ",
+                      "arquivo nao encontrado");
+        return -1;
+    }
+    if (before.size > CAPYAI_NATIVE_TEXT_LIMIT) {
+        native_detail(detail, detail_size, "falha de arquivo: ",
+                      "arquivo excede o limite de texto");
+        return -1;
+    }
 
     if (before.size > 0u) {
         struct file *reader = shell_open_file_read(path);
@@ -324,39 +362,42 @@ static int native_edit(struct shell_context *ctx,
     return 0;
 }
 
+static int native_resolve_destination(struct shell_context *ctx,
+                                      const char *source, const char *raw_dst,
+                                      char *dst, size_t dst_size) {
+    char combined[SHELL_PATH_BUFFER];
+    size_t raw_size = shell_cstring_length(raw_dst);
+    int explicit_dir = raw_size > 0u && raw_dst[raw_size - 1u] == '/';
+    if (shell_resolve_path(ctx, raw_dst, dst, dst_size) != 0) return -1;
+    shell_trim_trailing_slash(dst);
+    if (!native_path_in_home(ctx, dst)) return -1;
+    if (shell_path_is_dir(dst)) {
+        size_t dsz = shell_cstring_length(dst);
+        size_t bsz = shell_cstring_length(shell_basename(source));
+        if (dsz + 1u + bsz >= CAPYAI_PATH_MAX) return -1;
+        if (shell_join_path(dst, shell_basename(source), combined,
+                            sizeof(combined)) != 0) return -1;
+        native_copy(dst, dst_size, combined);
+    } else if (explicit_dir) {
+        return -1;
+    }
+    return 0;
+}
+
 static int native_move(struct shell_context *ctx,
                        const struct capy_ai_output *call,
                        char *detail, size_t detail_size) {
     char source[SHELL_PATH_BUFFER];
     char destination[SHELL_PATH_BUFFER];
-    char combined[SHELL_PATH_BUFFER];
     struct vfs_stat before, stat;
-    int explicit_directory = 0;
-    if (shell_resolve_path(ctx, call->path, source, sizeof(source)) != 0 ||
-        shell_resolve_path(ctx, call->content, destination,
-                           sizeof(destination)) != 0) return -1;
-    {
-        size_t raw_size = shell_cstring_length(call->content);
-        explicit_directory = raw_size > 0u &&
-                             call->content[raw_size - 1u] == '/';
-    }
+    if (shell_resolve_path(ctx, call->path, source, sizeof(source)) != 0)
+        return -1;
     shell_trim_trailing_slash(source);
-    shell_trim_trailing_slash(destination);
-    if (!native_path_in_home(ctx, source) ||
-        !native_path_in_home(ctx, destination) ||
-        !shell_path_is_file(source) || vfs_stat_path(source, &before) != 0)
+    if (!native_path_in_home(ctx, source) || !shell_path_is_file(source) ||
+        vfs_stat_path(source, &before) != 0 ||
+        native_resolve_destination(ctx, source, call->content, destination,
+                                   sizeof(destination)) != 0)
         return -1;
-    if (shell_path_is_dir(destination)) {
-        size_t destination_size = shell_cstring_length(destination);
-        size_t basename_size = shell_cstring_length(shell_basename(source));
-        if (destination_size + 1u + basename_size >= CAPYAI_PATH_MAX) return -1;
-        if (shell_join_path(destination, shell_basename(source), combined,
-                            sizeof(combined)) != 0) return -1;
-        native_copy(destination, sizeof(destination), combined);
-    } else if (explicit_directory) {
-        /* The planner marked this as a folder, but it does not exist. */
-        return -1;
-    }
     if (shell_path_is_file(destination) || shell_path_is_dir(destination) ||
         native_streq(source, destination)) return -1;
     if (vfs_rename(source, destination) != 0) return -1;
@@ -370,6 +411,274 @@ static int native_move(struct shell_context *ctx,
     return 0;
 }
 
+static int native_copy_file(struct shell_context *ctx,
+                            const struct capy_ai_output *call,
+                            char *detail, size_t detail_size) {
+    char source[SHELL_PATH_BUFFER];
+    char destination[SHELL_PATH_BUFFER];
+    char temporary[SHELL_PATH_BUFFER];
+    struct vfs_stat before, after;
+    struct vfs_metadata meta;
+    if (shell_resolve_path(ctx, call->path, source, sizeof(source)) != 0)
+        return -1;
+    shell_trim_trailing_slash(source);
+    if (!native_path_in_home(ctx, source) || !shell_path_is_file(source) ||
+        vfs_stat_path(source, &before) != 0 ||
+        native_resolve_destination(ctx, source, call->content, destination,
+                                   sizeof(destination)) != 0)
+        return -1;
+    if (shell_path_is_file(destination) || shell_path_is_dir(destination) ||
+        native_streq(source, destination)) return -1;
+    if (vfs_clonefile(source, destination) != 0) {
+        if (shell_path_is_file(destination) || shell_path_is_dir(destination))
+            return -1;
+        meta.uid = before.uid;
+        meta.gid = before.gid;
+        meta.perm = before.perm;
+        if (native_create_temp(ctx, destination, "copy", &meta, temporary,
+                               sizeof(temporary)) != 0 ||
+            native_copy_exact(source, temporary, (size_t)before.size) != 0 ||
+            vfs_rename(temporary, destination) != 0) {
+            (void)vfs_unlink(temporary);
+            return -1;
+        }
+    }
+    if (vfs_stat_path(destination, &after) != 0 ||
+        (after.mode & VFS_MODE_FILE) == 0u || after.size != before.size) {
+        (void)vfs_unlink(destination);
+        return -1;
+    }
+    native_detail(detail, detail_size, "arquivo copiado: ", destination);
+    return 0;
+}
+
+static int native_delete(struct shell_context *ctx,
+                         const struct capy_ai_output *call,
+                         char *detail, size_t detail_size) {
+    char path[SHELL_PATH_BUFFER];
+    struct vfs_stat stat;
+    if (shell_resolve_path(ctx, call->path, path, sizeof(path)) != 0) {
+        native_detail(detail, detail_size, "falha de arquivo: ", "caminho invalido");
+        return -1;
+    }
+    shell_trim_trailing_slash(path);
+    if (!native_path_in_home(ctx, path)) {
+        native_detail(detail, detail_size, "falha de arquivo: ",
+                      "caminho fora da pasta do usuario");
+        return -1;
+    }
+    if (shell_path_is_dir(path)) {
+        native_detail(detail, detail_size, "falha de arquivo: ",
+                      "caminho aponta para um diretorio");
+        return -1;
+    }
+    if (!shell_path_is_file(path)) {
+        native_detail(detail, detail_size, "falha de arquivo: ",
+                      "arquivo nao encontrado");
+        return -1;
+    }
+    if (vfs_unlink(path) != 0) {
+        return -1;
+    }
+    if (vfs_stat_path(path, &stat) == 0 ||
+        vfs_last_error() != VFS_ERR_NOT_FOUND) {
+        return -1;
+    }
+    native_detail(detail, detail_size, "arquivo removido: ", path);
+    return 0;
+}
+
+static int native_read(struct shell_context *ctx, const struct capy_ai_output *call,
+                       char *detail, size_t size) {
+    char path[SHELL_PATH_BUFFER];
+    struct vfs_stat st;
+    if (!detail || size < 5 || shell_resolve_path(ctx, call->path, path, sizeof(path)) ||
+        !native_path_in_home(ctx, path) || vfs_stat_path(path, &st) || st.mode != VFS_MODE_FILE)
+        return -1;
+    struct file *file = shell_open_file_read(path);
+    if (!file) return -1;
+    size_t wanted = st.size < size ? (size_t)st.size : size - 1;
+    size_t used = 0;
+    while (used < wanted) {
+        long got = vfs_read(file, detail + used, wanted - used);
+        if (got <= 0 || (size_t)got > wanted - used) break;
+        used += (size_t)got;
+    }
+    if (vfs_close(file) || used != wanted) {
+        detail[0] = '\0';
+        return -1;
+    }
+    for (size_t i = 0; i < used; ++i) {
+        unsigned char c = (unsigned char)detail[i];
+        if ((c < 32 && c != '\n' && c != '\r' && c != '\t') || c == 127) {
+            native_copy(detail, size, "O arquivo contem dados binarios.");
+            return -1;
+        }
+    }
+    if (st.size > used) {
+        size_t end = used - 3;
+        while (end && ((unsigned char)detail[end] & 0xc0u) == 0x80u) --end;
+        native_copy(detail + end, size - end, "...");
+    } else {
+        detail[used] = '\0';
+    }
+    return 0;
+}
+
+static int native_directory(struct shell_context *ctx, const struct capy_ai_output *call,
+                            char *detail, size_t detail_size) {
+    char path[SHELL_PATH_BUFFER];
+    struct vfs_stat stat;
+    if (shell_resolve_path(ctx, call->path, path, sizeof(path)) != 0) return -1;
+    shell_trim_trailing_slash(path);
+    if (!native_path_in_home(ctx, path) || native_streq(path, ctx->session->user.home))
+        return -1;
+    if (native_streq(call->action, "dir_create")) {
+        struct vfs_metadata metadata;
+        shell_fill_metadata(ctx, VFS_MODE_DIR, &metadata);
+        if (vfs_create(path, VFS_MODE_DIR, &metadata) || vfs_stat_path(path, &stat) ||
+            stat.mode != VFS_MODE_DIR) return -1;
+        native_detail(detail, detail_size, "pasta criada: ", path);
+    } else {
+        if (vfs_rmdir(path) || vfs_stat_path(path, &stat) == 0 ||
+            vfs_last_error() != VFS_ERR_NOT_FOUND) return -1;
+        native_detail(detail, detail_size, "pasta removida: ", path);
+    }
+    return 0;
+}
+
+struct native_list_state {
+    char *detail;
+    size_t size;
+    size_t len;
+    uint32_t count;
+    const char *needle;
+    const char *subdir;
+    char *subdirs;
+    size_t subdir_cap;
+    size_t subdir_len;
+};
+
+static void native_buf_append(char *dst, size_t cap, size_t *len, const char *src) {
+    size_t i = 0u;
+    if (!dst || !len || cap == 0u) return;
+    while (src && src[i] && *len + 1u < cap) dst[(*len)++] = src[i++];
+    dst[*len] = '\0';
+}
+
+static int native_icontains_local(const char *hay, const char *needle) {
+    size_t i, j;
+    if (!hay || !needle || !needle[0]) return 0;
+    for (i = 0u; hay[i]; ++i) {
+        for (j = 0u; needle[j] && hay[i + j]; ++j) {
+            char a = hay[i + j], b = needle[j];
+            if (a >= 'A' && a <= 'Z') a = (char)(a + ('a' - 'A'));
+            if (b >= 'A' && b <= 'Z') b = (char)(b + ('a' - 'A'));
+            if (a != b) break;
+        }
+        if (!needle[j]) return 1;
+    }
+    return 0;
+}
+
+static int native_list_cb(const char *name, uint16_t mode, void *opaque) {
+    struct native_list_state *st = (struct native_list_state *)opaque;
+    if (!st || !name || native_streq(name, ".") || native_streq(name, ".."))
+        return 0;
+    if (st->count > 0u) native_buf_append(st->detail, st->size, &st->len, ", ");
+    native_buf_append(st->detail, st->size, &st->len, name);
+    if (mode & VFS_MODE_DIR) native_buf_append(st->detail, st->size, &st->len, "/");
+    st->count++;
+    return 0;
+}
+
+static int native_dir_list(struct shell_context *ctx, const struct capy_ai_output *call,
+                           char *detail, size_t detail_size) {
+    char path[SHELL_PATH_BUFFER];
+    const char *target = call->path[0] ? call->path : ".";
+    struct native_list_state st;
+    if (!detail || detail_size < 16u ||
+        shell_resolve_path(ctx, target, path, sizeof(path)) != 0) return -1;
+    shell_trim_trailing_slash(path);
+    if (!native_path_in_home(ctx, path) || !shell_path_is_dir(path)) return -1;
+    st.detail = detail;
+    st.size = detail_size;
+    st.len = 0u;
+    st.count = 0u;
+    st.needle = NULL;
+    st.subdir = NULL;
+    st.subdirs = NULL;
+    st.subdir_cap = 0u;
+    st.subdir_len = 0u;
+    native_buf_append(detail, detail_size, &st.len, "itens em ");
+    native_buf_append(detail, detail_size, &st.len, path);
+    native_buf_append(detail, detail_size, &st.len, ": ");
+    if (vfs_listdir(path, native_list_cb, &st) != 0) return -1;
+    if (st.count == 0u) {
+        st.len = 0u;
+        native_buf_append(detail, detail_size, &st.len, "pasta vazia: ");
+        native_buf_append(detail, detail_size, &st.len, path);
+    }
+    return 0;
+}
+
+static int native_find_cb(const char *name, uint16_t mode, void *opaque) {
+    struct native_list_state *st = (struct native_list_state *)opaque;
+    if (!st || !name || native_streq(name, ".") || native_streq(name, ".."))
+        return 0;
+    if (!st->subdir && (mode & VFS_MODE_DIR) && st->subdirs &&
+        st->subdir_len + shell_cstring_length(name) + 2u < st->subdir_cap) {
+        native_buf_append(st->subdirs, st->subdir_cap, &st->subdir_len, name);
+        native_buf_append(st->subdirs, st->subdir_cap, &st->subdir_len, "\n");
+    }
+    if (native_icontains_local(name, st->needle)) {
+        if (st->count > 0u) native_buf_append(st->detail, st->size, &st->len, ", ");
+        if (st->subdir && st->subdir[0]) {
+            native_buf_append(st->detail, st->size, &st->len, st->subdir);
+            native_buf_append(st->detail, st->size, &st->len, "/");
+        }
+        native_buf_append(st->detail, st->size, &st->len, name);
+        st->count++;
+    }
+    return 0;
+}
+
+static int native_dir_find(struct shell_context *ctx, const struct capy_ai_output *call,
+                           char *detail, size_t detail_size) {
+    char subdirs[256];
+    char sub_path[SHELL_PATH_BUFFER];
+    struct native_list_state st;
+    const char *home = (ctx && ctx->session) ? ctx->session->user.home : NULL;
+    size_t i = 0u;
+    if (!home || !home[0] || !call->path[0] || !detail || detail_size < 16u)
+        return -1;
+    subdirs[0] = '\0';
+    st.detail = detail;
+    st.size = detail_size;
+    st.len = 0u;
+    st.count = 0u;
+    st.needle = call->path;
+    st.subdir = NULL;
+    st.subdirs = subdirs;
+    st.subdir_cap = sizeof(subdirs);
+    st.subdir_len = 0u;
+    native_buf_append(detail, detail_size, &st.len, "encontrados: ");
+    if (vfs_listdir(home, native_find_cb, &st) != 0) return -1;
+    while (subdirs[i]) {
+        size_t s = i;
+        while (subdirs[i] && subdirs[i] != '\n') ++i;
+        if (subdirs[i] == '\n') subdirs[i++] = '\0';
+        if (shell_join_path(home, &subdirs[s], sub_path, sizeof(sub_path)) == 0 &&
+            shell_path_is_dir(sub_path)) {
+            st.subdir = &subdirs[s];
+            st.subdirs = NULL;
+            (void)vfs_listdir(sub_path, native_find_cb, &st);
+        }
+    }
+    if (st.count == 0u) native_copy(detail, detail_size, "nenhum item encontrado");
+    return 0;
+}
+
 int capyai_native_file_dispatch(void *opaque,
                                 const struct capy_ai_output *tool_call,
                                 char *detail, size_t detail_size) {
@@ -378,12 +687,25 @@ int capyai_native_file_dispatch(void *opaque,
     {
         int rc = -1;
         if (detail && detail_size > 0u) detail[0] = '\0';
-        if (native_streq(tool_call->action, "file_create"))
+        if (native_streq(tool_call->action, "dir_create") ||
+            native_streq(tool_call->action, "dir_delete"))
+            rc = native_directory(ctx, tool_call, detail, detail_size);
+        else if (native_streq(tool_call->action, "dir_list"))
+            rc = native_dir_list(ctx, tool_call, detail, detail_size);
+        else if (native_streq(tool_call->action, "dir_find"))
+            rc = native_dir_find(ctx, tool_call, detail, detail_size);
+        else if (native_streq(tool_call->action, "file_read"))
+            rc = native_read(ctx, tool_call, detail, detail_size);
+        else if (native_streq(tool_call->action, "file_create"))
             rc = native_create(ctx, tool_call, detail, detail_size);
         else if (native_streq(tool_call->action, "file_edit_text"))
             rc = native_edit(ctx, tool_call, detail, detail_size);
         else if (native_streq(tool_call->action, "file_move"))
             rc = native_move(ctx, tool_call, detail, detail_size);
+        else if (native_streq(tool_call->action, "file_copy"))
+            rc = native_copy_file(ctx, tool_call, detail, detail_size);
+        else if (native_streq(tool_call->action, "file_delete"))
+            rc = native_delete(ctx, tool_call, detail, detail_size);
         if (rc != 0 && detail && detail_size > 0u && detail[0] == '\0')
             native_failure_detail(detail, detail_size, "falha de arquivo: ");
         return rc;

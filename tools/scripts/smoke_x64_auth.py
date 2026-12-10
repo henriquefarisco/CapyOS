@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import time
 from contextlib import suppress
 
 from smoke_x64_helpers import wait_and_send, wait_for_vm_exit
@@ -108,8 +109,31 @@ MODULE_REBOOT_MARKERS = [
 LOGIN_PROMPTS = ["Usuario:", "User:", "Usuario: ", "User: "]
 
 
-def module_install_completed(text: str) -> bool:
+def module_install_completed(text: str, *, require_model: bool = False) -> bool:
+    if require_model and "[modules] FunctionGemma bundle ready." not in text:
+        return False
     return any(marker in text for marker in MODULE_INSTALL_DONE_MARKERS)
+
+
+def wait_for_module_install(session, start, idle_timeout: float) -> str:
+    outcomes = (MODULE_INSTALL_DONE_MARKERS + MODULE_INSTALL_BACKGROUND_MARKERS
+                + MODULE_REBOOT_MARKERS + LOGIN_PROMPTS)
+    progress = re.compile(r"\((\d+)/(\d+) (?:parts|partes)\)")
+    highest = -1
+    deadline = time.monotonic() + idle_timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f"module installation stalled at verified part {highest}")
+        try:
+            return session.wait_for_any(outcomes, timeout=min(30, remaining), start_at=start)
+        except TimeoutError:
+            counts = (int(m[1]) for m in progress.finditer(session.text_since(start))
+                      if int(m[1]) <= int(m[2]))
+            latest = max(counts, default=-1)
+            if latest > highest:
+                highest = latest
+                deadline = time.monotonic() + idle_timeout
 
 
 def complete_iso_install(
@@ -493,14 +517,7 @@ def maybe_run_first_boot_setup(
                         )
                         session.send_line("")
                     mk = session.marker()
-                    module_outcome = session.wait_for_any(
-                        MODULE_INSTALL_DONE_MARKERS
-                        + MODULE_INSTALL_BACKGROUND_MARKERS
-                        + MODULE_REBOOT_MARKERS
-                        + LOGIN_PROMPTS,
-                        timeout=timeout * 10,
-                        start_at=mk,
-                    )
+                    module_outcome = wait_for_module_install(session, mk, timeout * 10)
                     if module_outcome in MODULE_REBOOT_MARKERS:
                         wait_for_vm_exit(session, timeout=timeout * 2)
                         return "rebooted"

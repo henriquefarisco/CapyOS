@@ -3,6 +3,28 @@
 #include <stddef.h>
 
 #include "drivers/storage/block_error.h"
+#ifndef UNIT_TEST
+#include "kernel/scheduler.h"
+#include "kernel/task.h"
+#endif
+
+static block_io_yield_fn g_block_io_yield_hook = NULL;
+
+void block_device_set_yield_hook(block_io_yield_fn fn) {
+    g_block_io_yield_hook = fn;
+}
+
+void block_device_yield(void) {
+    if (g_block_io_yield_hook) {
+        g_block_io_yield_hook();
+        return;
+    }
+#ifndef UNIT_TEST
+    if (scheduler_running() && task_current() && !scheduler_preempt_disabled()) {
+        task_yield();
+    }
+#endif
+}
 
 /* Slice 3E.2.B — retry budgets per class. The numbers come from
  * docs/architecture/etapa-3-slice-3e-plan.md §3.Slice 3E.2.B. */
@@ -28,7 +50,11 @@ static enum block_io_error_class block_call_read(struct block_device *dev,
 
 static enum block_io_error_class block_call_write(struct block_device *dev,
                                                   uint32_t block_no,
-                                                  const void *buffer) {
+                                                  const void *buffer,
+                                                  uint32_t count) {
+    if (count > 1) {
+        return dev->ops->write_run_ex(dev->ctx, block_no, count, buffer);
+    }
     if (dev->ops->write_block_ex) {
         return dev->ops->write_block_ex(dev->ctx, block_no, buffer);
     }
@@ -89,7 +115,7 @@ static enum block_io_error_class block_retry_loop(struct block_device *dev,
             }
             budget_transient--;
         }
-        cls = is_write ? block_call_write(dev, block_no, buf_ro)
+        cls = is_write ? block_call_write(dev, block_no, buf_ro, count)
                        : block_call_read(dev, block_no, buf_rw, count);
     }
     return cls;
@@ -119,7 +145,7 @@ enum block_io_error_class block_device_write_ex(struct block_device *dev,
     if (block_no >= dev->block_count) {
         return BLOCK_IO_ERR_PERMANENT;
     }
-    cls = block_call_write(dev, block_no, buffer);
+    cls = block_call_write(dev, block_no, buffer, 1);
     return block_retry_loop(dev, cls, /*is_write=*/1, block_no, 1, NULL, buffer);
 }
 
@@ -167,11 +193,11 @@ int block_device_read_run(struct block_device *dev, uint32_t first,
         first >= dev->block_count || count > dev->block_count - first ||
         count > SIZE_MAX / dev->block_size)
         return -1;
-    if (count > 1 && dev->ops->read_run_ex && count <= dev->ops->read_run_max) {
-        const enum block_io_error_class result = block_call_read(dev, first, buffer, count);
-        return block_retry_loop(dev, result, 0, first, count, buffer, NULL) == BLOCK_IO_OK ? 0 : -1;
-    }
     uint8_t *output = buffer;
+    if (count > 1 && dev->ops->read_run_ex && count <= dev->ops->read_run_max) {
+        const enum block_io_error_class result = block_call_read(dev, first, output, count);
+        return block_retry_loop(dev, result, 0, first, count, output, NULL) == BLOCK_IO_OK ? 0 : -1;
+    }
     for (uint32_t i = 0; i < count; ++i) {
         if (block_device_read(dev, first + i, output + (size_t)i * dev->block_size) != 0)
             return -1;
@@ -190,4 +216,22 @@ int block_device_write(struct block_device *dev, uint32_t block_no, const void *
         return dev->ops->write_block(dev->ctx, block_no, buffer);
     }
     return block_device_write_ex(dev, block_no, buffer) == BLOCK_IO_OK ? 0 : -1;
+}
+
+int block_device_write_run(struct block_device *dev, uint32_t first,
+                           uint32_t count, const void *buffer) {
+    if (!dev || !dev->ops || !buffer || !dev->block_size || !count ||
+        first >= dev->block_count || count > dev->block_count - first ||
+        count > SIZE_MAX / dev->block_size)
+        return -1;
+    const uint8_t *input = buffer;
+    if (count > 1 && dev->ops->write_run_ex && count <= dev->ops->write_run_max) {
+        const enum block_io_error_class result = block_call_write(dev, first, input, count);
+        return block_retry_loop(dev, result, 1, first, count, NULL, input) == BLOCK_IO_OK ? 0 : -1;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (block_device_write(dev, first + i, input + (size_t)i * dev->block_size) != 0)
+            return -1;
+    }
+    return 0;
 }

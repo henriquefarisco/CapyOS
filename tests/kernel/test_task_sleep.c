@@ -162,6 +162,59 @@ static void test_task_sleep_really_sleeps_when_allowed(void) {
     scheduler_set_running(0);
 }
 
+static void test_cpu_quota_throttles_worker_in_window(void) {
+    reset_world();
+    scheduler_set_policy(SCHED_POLICY_PRIORITY);
+    struct task *worker = task_create("capyai-model", noop_entry, (void *)0,
+                                      TASK_PRIORITY_LOW);
+    struct task *peer = task_create("desktop", noop_entry, (void *)0,
+                                    TASK_PRIORITY_NORMAL);
+    task_set_cpu_quota(worker, 7u, 10u);
+    scheduler_add(worker);
+    scheduler_add(peer);
+    worker->state = TASK_STATE_RUNNING;
+    task_set_current(worker);
+    scheduler_set_running(1);
+
+    uint32_t worker_ticks_w1 = 0u;
+    for (int i = 0; i < 10; ++i) {
+        if (task_current() == worker) worker_ticks_w1++;
+        scheduler_tick();
+        if (task_current() == peer && worker->state == TASK_STATE_READY) {
+            /* Keep exercising worker inside the window until quota hits. */
+            peer->state = TASK_STATE_READY;
+            worker->state = TASK_STATE_RUNNING;
+            task_set_current(worker);
+        }
+    }
+    TEST("cpu quota caps worker to 7 ticks in a 10-tick window");
+    if (worker_ticks_w1 <= 7u && worker->state == TASK_STATE_SLEEPING &&
+        task_current() == peer) PASS();
+    else FAIL("worker exceeded 70% window or did not yield to peer");
+
+    /* Tick 11 wakes worker on window boundary. */
+    scheduler_tick();
+    TEST("cpu quota wakes throttled worker at window end");
+    if (worker->state == TASK_STATE_READY) PASS();
+    else FAIL("worker stayed sleeping past window end");
+
+    /* Without runnable peer, worker is NOT parked forever. */
+    reset_world();
+    scheduler_set_policy(SCHED_POLICY_PRIORITY);
+    worker = task_create("capyai-model", noop_entry, (void *)0, TASK_PRIORITY_LOW);
+    task_set_cpu_quota(worker, 7u, 10u);
+    scheduler_add(worker);
+    worker->state = TASK_STATE_RUNNING;
+    task_set_current(worker);
+    scheduler_set_running(1);
+    for (int i = 0; i < 12; ++i) scheduler_tick();
+    TEST("cpu quota never sleeps worker without runnable peer");
+    if (worker->state == TASK_STATE_RUNNING) PASS();
+    else FAIL("single-task worker slept despite no runnable peer");
+
+    scheduler_set_running(0);
+}
+
 int test_task_sleep_run(void) {
     printf("[test_task_sleep]\n");
     tests_run = 0;
@@ -169,6 +222,7 @@ int test_task_sleep_run(void) {
     test_scheduler_can_sleep_current_conditions();
     test_task_sleep_degrades_to_yield_when_cannot_sleep();
     test_task_sleep_really_sleeps_when_allowed();
+    test_cpu_quota_throttles_worker_in_window();
     printf("  -> %d/%d passed\n", tests_passed, tests_run);
     return tests_run - tests_passed;
 }

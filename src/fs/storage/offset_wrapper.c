@@ -48,6 +48,25 @@ static int off_write(void *ctx, uint32_t block_no, const void *buffer){
     return 0;
 }
 
+static enum block_io_error_class off_write_run(void *opaque, uint32_t first,
+                                               uint32_t count, const void *buffer) {
+    const struct offset_ctx *ctx = opaque;
+    if (first >= ctx->count || count > ctx->count - first)
+        return BLOCK_IO_ERR_PERMANENT;
+    return block_device_write_run(ctx->lower, ctx->start + first, count, buffer) == 0
+               ? BLOCK_IO_OK : BLOCK_IO_ERR_PERMANENT;
+}
+
+static int off_backing(void *opaque, struct block_backing *out) {
+    struct offset_ctx *ctx = opaque;
+    if (!ctx->lower->ops || !ctx->lower->ops->backing ||
+        ctx->lower->ops->backing(ctx->lower->ctx, out)) return -1;
+    uint64_t shift = (uint64_t)ctx->start * ctx->lower->block_size;
+    if (UINT64_MAX - out->offset < shift) return -1;
+    out->offset += shift;
+    return 0;
+}
+
 static enum block_io_error_class off_flush_ex(void *ctx) {
     struct offset_ctx *c = (struct offset_ctx *)ctx;
     return c && c->lower ? block_device_flush_once_ex(c->lower)
@@ -80,9 +99,14 @@ struct block_device *block_offset_wrap(struct block_device *lower, uint32_t star
     dev->block_count = lba_count;
     dev->ctx = ctx;
     ctx->ops = block_device_supports_flush(lower) ? off_flush_ops : off_ops;
+    ctx->ops.backing = off_backing;
     if (lower->ops && lower->ops->read_run_ex) {
         ctx->ops.read_run_ex = off_read_run;
         ctx->ops.read_run_max = lower->ops->read_run_max;
+    }
+    if (lower->ops && lower->ops->write_run_ex) {
+        ctx->ops.write_run_ex = off_write_run;
+        ctx->ops.write_run_max = lower->ops->write_run_max;
     }
     dev->ops = &ctx->ops;
     return dev;

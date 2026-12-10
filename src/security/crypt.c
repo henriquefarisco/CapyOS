@@ -30,7 +30,18 @@
 #include "security/internal/crypt_internal.h"
 
 void crypt_secure_clear(uint8_t *ptr, size_t len) {
+  typedef uint64_t __attribute__((__may_alias__)) crypt_u64_a;
   volatile uint8_t *p = ptr;
+  if (!p) return;
+  while (len && (((uintptr_t)p) & 7u) != 0u) {
+    *p++ = 0;
+    --len;
+  }
+  while (len >= 8u) {
+    *(volatile crypt_u64_a *)(void *)p = 0ULL;
+    p += 8;
+    len -= 8u;
+  }
   while (len--) {
     *p++ = 0;
   }

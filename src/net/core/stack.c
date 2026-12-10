@@ -22,7 +22,9 @@
 
 #define NET_ETHERTYPE_IPV4 0x0800u
 #define NET_FRAME_MAX 1600u
-#define NET_POLL_BUDGET 64u
+#define NET_POLL_BUDGET 128u
+
+extern void tcp_flush_acks(void) __attribute__((weak));
 
 struct net_eth_hdr {
   uint8_t dst[6];
@@ -342,6 +344,9 @@ int net_stack_poll(void) {
     }
     (void)net_stack_receive_frame(frame, frame_len);
     processed++;
+  }
+  if (processed > 0 && tcp_flush_acks) {
+    tcp_flush_acks();
   }
   return processed;
 }

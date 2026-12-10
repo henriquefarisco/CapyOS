@@ -124,6 +124,48 @@ void capyai_summary(const struct capyai_plan *plan,
   }
 }
 
+int capyai_plan_sequence_v1(const char *model_text, size_t model_len,
+                            const char *intent, const char *platform,
+                            const char *shell,
+                            const struct capyai_session *session,
+                            uint32_t user_id, uint64_t now_ms,
+                            struct capyai_sequence_proposal_v1 *proposal,
+                            struct capyai_plan *fallback_plan) {
+  (void)model_text; (void)model_len; (void)platform; (void)shell; (void)session;
+  (void)fallback_plan;
+  if (intent && strcmp(intent, "plan 2 steps") == 0 && proposal) {
+    memset(proposal, 0, sizeof(*proposal));
+    proposal->step_count = 2u;
+    proposal->task_meta.task_id = 77u;
+    proposal->task_meta.plan_id = 77u;
+    proposal->task_meta.user_id = user_id;
+    proposal->task_meta.step_count = 2u;
+    proposal->task_meta.created_at_ms = now_ms;
+    strcpy(proposal->summary, "Plano (2 passos): 1) mkdir a; 2) touch a/b.txt");
+    return 1;
+  }
+  return 0;
+}
+
+int capyai_execute_sequence_v1(struct capyai_sequence_proposal_v1 *proposal,
+                               const struct capyai_capability_grant_v1 *grant,
+                               uint64_t now_ms,
+                               struct capyai_session *session,
+                               capyai_typed_dispatch_fn dispatch, void *ctx,
+                               struct capyai_policy_result_v1 *policy,
+                               struct capyai_exec_result *result,
+                               char *summary, size_t summary_size) {
+  (void)grant; (void)now_ms; (void)dispatch; (void)ctx;
+  if (!proposal || !policy || !result || !summary) return -1;
+  policy->decision = CAPYAI_POLICY_ALLOWED;
+  result->executed = 1;
+  result->rc = 0;
+  if (session) session->turns++;
+  strncpy(summary, "Plano concluido (2 passos).", summary_size - 1u);
+  summary[summary_size - 1u] = '\0';
+  return 0;
+}
+
 static int capture_dispatch(void *ctx, const char *command_line, char *detail,
                             size_t detail_size) {
   int *calls = (int *)ctx;
@@ -242,6 +284,37 @@ int main(void) {
   CHECK(capyai_async_submit(&request, &job_id) ==
             CAPYAI_ASYNC_ERR_UNAVAILABLE && !capyai_async_busy(),
         "backend submission failure restores idle state");
+
+  reset_fakes();
+  {
+    struct capyai_async_request_v3 req3;
+    memset(&req3, 0, sizeof(req3));
+    req3.abi_version = CAPYAI_ASYNC_REQUEST_ABI_V3;
+    req3.struct_size = (uint32_t)sizeof(req3);
+    req3.mode = CAPYAI_ASYNC_MODE_INTENT;
+    req3.user_id = 1000u;
+    req3.now_ms = 5000u;
+    strcpy(req3.v2.base.intent, "plan 2 steps");
+    req3.v2.typed_dispatch = capture_typed;
+    req3.v2.typed_dispatch_ctx = &typed_dispatch_calls;
+    CHECK(capyai_async_submit_v3(&req3, &job_id) == CAPYAI_ASYNC_OK,
+          "v3 submits multi-step intent for proposal without side effects");
+    pending_fn(pending_arg);
+    CHECK(capyai_async_poll(job_id, &response) == 1 &&
+              response.has_plan_proposal == 1u &&
+              response.proposal.step_count == 2u && typed_dispatch_calls == 0,
+          "v3 proposal stops before execution and exposes concrete plan");
+
+    req3.mode = CAPYAI_ASYNC_MODE_EXECUTE_PLAN;
+    req3.proposal = response.proposal;
+    CHECK(capyai_async_submit_v3(&req3, &job_id) == CAPYAI_ASYNC_OK,
+          "v3 submits approved plan execution");
+    pending_fn(pending_arg);
+    CHECK(capyai_async_poll(job_id, &response) == 1 &&
+              response.status == CAPYAI_ASYNC_DONE &&
+              strstr(response.summary, "Plano concluido") != NULL,
+          "v3 executes approved plan and updates session");
+  }
 
   reset_fakes();
   pool_create_result = -1;

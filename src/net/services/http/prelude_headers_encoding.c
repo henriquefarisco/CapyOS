@@ -45,6 +45,11 @@ void http_store_headers(const char *headers, size_t len,
   resp->connection_close = 0;
   resp->connection_keep_alive = 0;
   resp->chunked = 0;
+  resp->http_minor_version = 0;
+  if (len >= 8 && http_strncmp(headers, "HTTP/1.", 7) == 0 &&
+      headers[7] >= '0' && headers[7] <= '9') {
+    resp->http_minor_version = (uint8_t)(headers[7] - '0');
+  }
   while (pos + 1 < len) {
     if (headers[pos] == '\r' && headers[pos + 1] == '\n') {
       pos += 2;

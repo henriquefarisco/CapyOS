@@ -13,6 +13,7 @@
 
 #include "first_boot_internal.h"
 
+#include "services/capyai_model_store.h"
 #include "services/capypkg.h"
 #include "services/capypkg_bootstrap.h"
 
@@ -42,6 +43,7 @@ static inline const char *L(const char *language, const char *pt,
  * The durable audit trail still lives in the kernel klog (capypkg and
  * the bootstrap both emit [audit] lines), so the live frame does not
  * need to scroll the log to the framebuffer. */
+#define MODULES_PHASE_MODEL_PARTS (-2)
 struct modules_ui_state {
     const char *language;
     int pkg_index;   /* current package, 1-based (from PACKAGE_BEGIN) */
@@ -55,9 +57,16 @@ struct modules_ui_state {
     uint64_t dl_total;
     int last_rc;
     char status[128]; /* short status / last-error line                 */
+    /* model-part sub-progress state */
+    size_t model_part_done;
+    size_t model_part_total;
+    int model_sub_phase;
+    uint64_t sub_cur;
+    uint64_t sub_total;
     /* redraw throttle */
     int last_pct;
     int last_phase;
+    int last_sub_phase;
     uint64_t last_render_tick;
 };
 
@@ -75,5 +84,11 @@ void modules_install_observer(const char *name,
 void modules_render_progress(enum capypkg_bootstrap_event event,
                              const char *name, int index, int total,
                              int rc, void *ctx);
+
+/* FunctionGemma sub-part phase + byte-level observer. */
+void modules_model_detail_progress(size_t part, size_t total_parts,
+                                   enum capyai_fg_stage_phase phase,
+                                   size_t cur_bytes, size_t total_bytes,
+                                   void *ctx);
 
 #endif /* CONFIG_FIRST_BOOT_MODULES_PROGRESS_H */

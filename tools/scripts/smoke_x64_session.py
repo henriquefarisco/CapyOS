@@ -429,6 +429,9 @@ def make_qemu_cmd(
     cpu_model: str | None = None,
     cpu_cores: int = 1,
     cpu_threads: int = 1,
+    acpi_tables: tuple[Path, ...] = (),
+    qmp_port: int | None = None,
+    enable_s3: bool = False,
 ) -> list[str]:
     cmd = [
         qemu_bin,
@@ -553,5 +556,13 @@ def make_qemu_cmd(
 
     if iso_path is not None:
         cmd.extend(["-drive", f"file={iso_path},media=cdrom,readonly=on"])
+
+    for acpi_table in acpi_tables:
+        cmd.extend(["-acpitable", f"file={acpi_table}"])
+
+    if enable_s3:
+        cmd.extend(["-global", "ICH9-LPC.disable_s3=0"])
+    if qmp_port is not None:
+        cmd.extend(["-qmp", f"tcp:127.0.0.1:{qmp_port},server,nowait"])
 
     return cmd

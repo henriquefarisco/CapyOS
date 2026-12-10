@@ -101,13 +101,24 @@ void sha256_init(struct sha256_ctx *ctx) {
 
 void sha256_update(struct sha256_ctx *ctx, const uint8_t *data, size_t len) {
   if (!ctx || (!data && len > 0u)) return;
+  if (ctx->datalen > 0u && ctx->datalen + len >= SHA256_BLOCK_SIZE) {
+    size_t fill = SHA256_BLOCK_SIZE - ctx->datalen;
+    for (size_t i = 0u; i < fill; ++i)
+      ctx->data[ctx->datalen + i] = data[i];
+    sha256_transform(ctx, ctx->data);
+    ctx->bitlen += 512u;
+    ctx->datalen = 0u;
+    data += fill;
+    len -= fill;
+  }
+  while (len >= SHA256_BLOCK_SIZE) {
+    sha256_transform(ctx, data);
+    ctx->bitlen += 512u;
+    data += SHA256_BLOCK_SIZE;
+    len -= SHA256_BLOCK_SIZE;
+  }
   for (size_t i = 0u; i < len; ++i) {
     ctx->data[ctx->datalen++] = data[i];
-    if (ctx->datalen == SHA256_BLOCK_SIZE) {
-      sha256_transform(ctx, ctx->data);
-      ctx->bitlen += 512u;
-      ctx->datalen = 0u;
-    }
   }
 }
 

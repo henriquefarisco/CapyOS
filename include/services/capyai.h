@@ -121,6 +121,7 @@ enum capyai_tool_adapter_v1 {
     CAPYAI_TOOL_ADAPTER_POWER,
     CAPYAI_TOOL_ADAPTER_USER,
     CAPYAI_TOOL_ADAPTER_SECURITY,
+    CAPYAI_TOOL_ADAPTER_DESKTOP,
 };
 
 #define CAPYAI_TOOL_MUTATING            (1u << 0)
@@ -235,6 +236,10 @@ int capyai_capability_grant_valid_v1(
 capyai_capability_mask_t capyai_capabilities_from_legacy_perms(
     const struct capyai_perms *perms);
 
+/* Hash the ordered, resolved calls that will be displayed and dispatched.
+ * Invalid input clears the output and returns -1. */
+int capyai_plan_digest_v1(const struct capy_ai_output *steps, size_t count,
+                          uint8_t digest[CAPYAI_PLAN_DIGEST_SIZE]);
 /* Evaluate one typed tool step against its immutable plan and user grant.
  * Returns 0 with the outcome in result; negative only when result is NULL. */
 int capyai_policy_evaluate_v1(
@@ -242,6 +247,15 @@ int capyai_policy_evaluate_v1(
     const struct capyai_tool_manifest_v1 *tool,
     const struct capyai_capability_grant_v1 *grant,
     uint64_t now_ms,
+    struct capyai_policy_result_v1 *result);
+
+/* Evaluate the concrete ordered calls against the user-approved digest.
+ * The broker supplies a trusted manifest whose name is the step's action. */
+int capyai_policy_evaluate_calls_v1(
+    const struct capy_ai_output *calls, size_t count,
+    const struct capyai_task_plan_metadata_v1 *task,
+    const struct capyai_tool_manifest_v1 *tool,
+    const struct capyai_capability_grant_v1 *grant, uint64_t now_ms,
     struct capyai_policy_result_v1 *result);
 
 enum capyai_decision {
@@ -315,6 +329,17 @@ typedef int (*capyai_typed_dispatch_fn)(
  * 1 only for a complete, exact typed invocation; unknown actions remain the
  * responsibility of the legacy exact allowlist. */
 int capyai_typed_dispatch_valid(const struct capy_ai_output *out);
+int capyai_native_authority_v1(const struct capy_ai_output *call,
+    uint32_t *adapter, capyai_capability_mask_t *capabilities);
+
+/* Called by a single broker owner. The native adapter reports success after
+ * verifying its postcondition. A failed step terminates the sequence. */
+int capyai_execute_step_v1(struct capyai_task_plan_metadata_v1 *task,
+    const struct capy_ai_output *calls, size_t count,
+    const struct capyai_tool_manifest_v1 *tool,
+    const struct capyai_capability_grant_v1 *grant, uint64_t now_ms,
+    capyai_typed_dispatch_fn dispatch, void *ctx,
+    struct capyai_policy_result_v1 *policy, struct capyai_exec_result *result);
 
 /* Shared plan + execute path used by both the terminal command and graphical
  * chat.  It builds the bounded command line, calls `dispatch` for ALLOWED
@@ -341,12 +366,49 @@ int capyai_execute_intent_v2(
     capyai_typed_dispatch_fn typed_dispatch, void *typed_dispatch_ctx,
     struct capyai_plan *plan, struct capyai_exec_result *result);
 
-/* CapyOS-owned VFS adapter for the file.create, file.edit and file.move typed
- * calls. `ctx` is a shell_context whose authenticated session has already been
- * made active by the caller. */
+/* CapyOS-owned VFS adapter for typed file/dir calls. `ctx` is a shell_context
+ * whose authenticated session has already been made active by the caller. */
 int capyai_native_file_dispatch(
     void *ctx, const struct capy_ai_output *tool_call,
     char *detail, size_t detail_size);
+
+/* CapyOS-owned native adapter for network, package, service/system-info, and
+ * settings tools (zero shell command-line serialization). */
+int capyai_native_ops_dispatch(
+    void *ctx, const struct capy_ai_output *tool_call,
+    char *detail, size_t detail_size);
+
+/* Multi-step TaskPlan v1 proposal + verified sequence executor. */
+struct capyai_sequence_proposal_v1 {
+    struct capy_ai_output steps[CAPYAI_MAX_PLAN_STEPS];
+    uint32_t step_count;
+    capyai_capability_mask_t required_capabilities;
+    uint8_t plan_digest[CAPYAI_PLAN_DIGEST_SIZE];
+    struct capyai_task_plan_metadata_v1 task_meta;
+    char summary[CAPYAI_SUMMARY_MAX];
+};
+
+/* Plan an ordered concrete step sequence without side effects. Returns 1 when
+ * a multi-step (or confirmable sequence) TaskPlan v1 proposal is produced, 0
+ * when the request maps to single-step / reply / clarification (populated in
+ * fallback_plan), or -1 on invalid args. */
+int capyai_plan_sequence_v1(const char *model_text, size_t model_len,
+                            const char *intent, const char *platform,
+                            const char *shell,
+                            const struct capyai_session *session,
+                            uint32_t user_id, uint64_t now_ms,
+                            struct capyai_sequence_proposal_v1 *proposal,
+                            struct capyai_plan *fallback_plan);
+
+/* Execute a user-authorized TaskPlan v1 sequence step-by-step against grant. */
+int capyai_execute_sequence_v1(struct capyai_sequence_proposal_v1 *proposal,
+                               const struct capyai_capability_grant_v1 *grant,
+                               uint64_t now_ms,
+                               struct capyai_session *session,
+                               capyai_typed_dispatch_fn dispatch, void *ctx,
+                               struct capyai_policy_result_v1 *policy,
+                               struct capyai_exec_result *result,
+                               char *summary, size_t summary_size);
 
 /*
  * Record the acted-on file into the session so follow-up edits ("adicione

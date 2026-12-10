@@ -8,6 +8,11 @@
 
 #include <stddef.h>
 #include "drivers/acpi/acpi_tables.h"
+#include "drivers/acpi/acpi_aml.h"
+#include "drivers/acpi/acpi_ec.h"
+#include "drivers/acpi/acpi_power_devices.h"
+#include "drivers/acpi/acpi_s3.h"
+#include "internal/acpi_s3_internal.h"
 #include "boot/handoff.h"
 #include "memory/vmm.h"
 
@@ -52,6 +57,105 @@ uint64_t g_efi_system_table = 0;
 
 static const struct boot_handoff *g_acpi_handoff;
 static struct acpi_power_info g_power;
+static struct acpi_aml_ns g_aml_ns;
+static struct acpi_ec_state g_ec;
+static uint8_t g_aml_indexed = 0;
+static uint8_t g_s3_present = 0;
+static uint8_t g_s3_slp_typa = 0;
+static uint8_t g_s3_slp_typb = 0;
+
+static void acpi_zero_bytes(void *dst, size_t n) {
+  uint8_t *p = (uint8_t *)dst;
+  for (size_t i = 0; i < n; ++i) p[i] = 0u;
+}
+
+#if !defined(ACPI_TABLES_TEST_MAIN) && !defined(UNIT_TEST)
+static uint8_t acpi_io_read8(void *ctx, uint16_t port) {
+  (void)ctx;
+  return inb(port);
+}
+static uint16_t acpi_io_read16(void *ctx, uint16_t port) {
+  (void)ctx;
+  return inw(port);
+}
+static uint32_t acpi_io_read32(void *ctx, uint16_t port) {
+  (void)ctx;
+  return inl(port);
+}
+static void acpi_ec_out8(void *ctx, uint16_t port, uint8_t val) {
+  (void)ctx;
+  outb(port, val);
+}
+static void acpi_ec_pause(void *ctx) {
+  (void)ctx;
+  __asm__ volatile("pause");
+}
+#else
+static uint8_t acpi_io_read8(void *ctx, uint16_t port) {
+  (void)ctx; (void)port; return 0u;
+}
+static uint16_t acpi_io_read16(void *ctx, uint16_t port) {
+  (void)ctx; (void)port; return 0u;
+}
+static uint32_t acpi_io_read32(void *ctx, uint16_t port) {
+  (void)ctx; (void)port; return 0u;
+}
+static void acpi_ec_out8(void *ctx, uint16_t port, uint8_t val) {
+  (void)ctx; (void)port; (void)val;
+}
+static void acpi_ec_pause(void *ctx) { (void)ctx; }
+#endif
+
+static int acpi_aml_ec_read8(void *ctx, uint8_t offset, uint8_t *out_value) {
+  const struct acpi_ec_state *ec = (const struct acpi_ec_state *)ctx;
+  struct acpi_ec_io ec_io = {
+      acpi_io_read8,
+      acpi_ec_out8,
+      acpi_ec_pause,
+      NULL,
+  };
+  return acpi_ec_read8(ec, &ec_io, offset, out_value);
+}
+
+static const uint8_t *map_firmware(void *unused, uint64_t addr, size_t length);
+
+static struct acpi_aml_io acpi_make_aml_io(void) {
+  struct acpi_aml_io io = {
+      acpi_io_read8,
+      acpi_io_read16,
+      acpi_io_read32,
+      acpi_aml_ec_read8,
+      map_firmware,
+      NULL,
+      &g_ec,
+      NULL,
+  };
+  return io;
+}
+
+static uint8_t map_aml_views(struct acpi_aml_table_view *views, uint8_t max_views) {
+  if (!views || !max_views || g_power.dsdt_length <= sizeof(struct acpi_header)) {
+    return 0u;
+  }
+  const uint8_t *dsdt =
+      map_firmware(NULL, g_power.dsdt_address, g_power.dsdt_length);
+  if (!dsdt) return 0u;
+  views[0].data =
+      (const uint8_t *)((uintptr_t)dsdt + sizeof(struct acpi_header));
+  views[0].length = g_power.dsdt_length - (uint32_t)sizeof(struct acpi_header);
+  uint8_t count = 1u;
+  for (uint8_t i = 0u; i < g_power.ssdt_count && count < max_views; ++i) {
+    uint32_t slen = g_power.ssdts[i].length;
+    if (slen <= sizeof(struct acpi_header)) continue;
+    const uint8_t *ssdt = map_firmware(NULL, g_power.ssdts[i].address, slen);
+    if (!ssdt) continue;
+    views[count].data =
+        (const uint8_t *)((uintptr_t)ssdt + sizeof(struct acpi_header));
+    views[count].length = slen - (uint32_t)sizeof(struct acpi_header);
+    count++;
+  }
+  return count;
+}
 
 /* Firmware tables are read only from reserved EFI RAM, never from arbitrary
  * physical addresses/MMIO. The active kernel tables must identity-map every
@@ -119,7 +223,13 @@ static void efi_reset_system(uint32_t reset_type) {
 void acpi_set_rsdp(uint64_t rsdp_addr) {
   g_rsdp_override = rsdp_addr;
   g_acpi_initialized = 0;
-  g_power = (struct acpi_power_info){0};
+  g_aml_indexed = 0;
+  g_s3_present = 0;
+  g_s3_slp_typa = 0;
+  g_s3_slp_typb = 0;
+  acpi_zero_bytes(&g_power, sizeof(g_power));
+  acpi_zero_bytes(&g_aml_ns, sizeof(g_aml_ns));
+  acpi_zero_bytes(&g_ec, sizeof(g_ec));
   g_pm1a_cnt = g_pm1b_cnt = 0;
   g_reset_reg = (struct acpi_gas){0};
   g_reset_value = 0;
@@ -194,6 +304,24 @@ int acpi_init(void) {
                                 g_power.dsdt_length - sizeof(struct acpi_header),
                                 &slp_typ) == 0) {
     g_slp_typa = g_slp_typb = slp_typ;
+  }
+  acpi_aml_ns_init(&g_aml_ns);
+  acpi_zero_bytes(&g_ec, sizeof(g_ec));
+  {
+    struct acpi_aml_table_view views[ACPI_AML_MAX_TABLES];
+    uint8_t view_count = map_aml_views(views, ACPI_AML_MAX_TABLES);
+    for (uint8_t i = 0u; i < view_count; ++i) {
+      (void)acpi_aml_index_table(&g_aml_ns, i, views[i].data, views[i].length);
+    }
+    if (view_count > 0u) {
+      struct acpi_aml_io io = acpi_make_aml_io();
+      (void)acpi_ec_discover(&g_power, &g_aml_ns, views, view_count, &io, &g_ec);
+      if (acpi_s3_extract_slp_typ(&g_aml_ns, views, view_count, &io,
+                                  &g_s3_slp_typa, &g_s3_slp_typb) == 0) {
+        g_s3_present = 1u;
+      }
+      g_aml_indexed = 1u;
+    }
   }
   if (g_power.reset_port) {
     g_reset_reg.address_space_id = 1;
@@ -304,4 +432,38 @@ int acpi_power_timer_read(uint32_t *value) {
   *value = inl(g_power.timer_port);
   if (g_power.timer_bits == 24) *value &= 0xffffffu;
   return 0;
+}
+
+int acpi_power_telemetry_snapshot(struct acpi_power_telemetry *out) {
+  if (!out) return -1;
+  acpi_zero_bytes(out, sizeof(*out));
+  if (acpi_init() != 0 || !g_aml_indexed) return -1;
+
+  uint64_t previous_cr3 = vmm_enter_kernel_tables();
+  struct acpi_aml_table_view views[ACPI_AML_MAX_TABLES];
+  uint8_t view_count = map_aml_views(views, ACPI_AML_MAX_TABLES);
+  int rc = -1;
+  if (view_count > 0u) {
+    struct acpi_aml_io io = acpi_make_aml_io();
+    rc = acpi_power_devices_evaluate(&g_aml_ns, views, view_count, &g_ec, &io,
+                                     out);
+  }
+  vmm_leave_kernel_tables(previous_cr3);
+  return rc;
+}
+
+void acpi_s3_get_runtime_ctx(struct acpi_s3_runtime_ctx *out) {
+  if (!out) return;
+  acpi_zero_bytes(out, sizeof(*out));
+  if (acpi_init() != 0) return;
+  out->power = g_power;
+  out->handoff = g_acpi_handoff;
+  out->acpi_ready = 1u;
+  out->s3_present = g_s3_present;
+  out->slp_typa = g_s3_slp_typa;
+  out->slp_typb = g_s3_slp_typb;
+}
+
+uint8_t *acpi_s3_map_firmware_rw(uint64_t addr, size_t length) {
+  return (uint8_t *)(uintptr_t)map_firmware(NULL, addr, length);
 }

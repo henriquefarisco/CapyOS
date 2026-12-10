@@ -41,6 +41,7 @@
 #define RX_BUF_SIZE      2048
 #define TX_BUF_SIZE      2048
 #define VIRTIO_NET_HDR_SIZE 10
+#define VIRTIO_RX_NOTIFY_BATCH 8u
 
 struct vring_desc {
   uint64_t addr;
@@ -88,6 +89,7 @@ struct virtio_net_state {
   uint8_t tx_bufs[QUEUE_SIZE][TX_BUF_SIZE] __attribute__((aligned(16)));
 
   uint16_t rx_last_used;
+  uint16_t rx_pending_notify;
   uint16_t tx_next;
   uint16_t tx_last_used;
 };
@@ -95,14 +97,11 @@ struct virtio_net_state {
 static struct virtio_net_state g_vnet;
 
 static void vnet_zero(void *dst, size_t len) {
-  uint8_t *p = (uint8_t *)dst;
-  for (size_t i = 0; i < len; i++) p[i] = 0;
+  if (dst && len) __builtin_memset(dst, 0, len);
 }
 
 static void vnet_copy(void *dst, const void *src, size_t len) {
-  uint8_t *d = (uint8_t *)dst;
-  const uint8_t *s = (const uint8_t *)src;
-  for (size_t i = 0; i < len; i++) d[i] = s[i];
+  if (dst && src && len) __builtin_memcpy(dst, src, len);
 }
 
 /* I/O accessors for legacy VirtIO PCI (I/O port based) */
@@ -148,7 +147,7 @@ static void populate_rx_buffers(void) {
   }
   g_vnet.rxq.avail.idx = QUEUE_SIZE;
   g_vnet.rx_last_used = 0;
-  /* Notify device that RX buffers are available */
+  g_vnet.rx_pending_notify = 0;
   vnet_write16(VIRTIO_PCI_QUEUE_NOTIFY, VIRTIO_RX_QUEUE);
 }
 
@@ -165,14 +164,12 @@ int virtio_net_init(uint64_t bar0, int is_io, uint8_t mac[6]) {
   g_vnet.io_base = (uint16_t)(bar0 & 0xFFFFu);
   g_vnet.is_mmio = 0;
 
-  /* Reset device */
   vnet_write8(VIRTIO_PCI_STATUS, 0);
   status = VIRTIO_STATUS_ACKNOWLEDGE;
   vnet_write8(VIRTIO_PCI_STATUS, status);
   status |= VIRTIO_STATUS_DRIVER;
   vnet_write8(VIRTIO_PCI_STATUS, status);
 
-  /* Read and negotiate features */
   features = vnet_read32(VIRTIO_PCI_HOST_FEATURES);
   uint32_t guest_features = 0;
   if (features & VIRTIO_NET_F_MAC) {
@@ -180,7 +177,6 @@ int virtio_net_init(uint64_t bar0, int is_io, uint8_t mac[6]) {
   }
   vnet_write32(VIRTIO_PCI_GUEST_FEATURES, guest_features);
 
-  /* Read MAC address */
   if (features & VIRTIO_NET_F_MAC) {
     for (int i = 0; i < 6; i++) {
       g_vnet.mac[i] = vnet_read8((uint16_t)(VIRTIO_PCI_MAC_BASE + i));
@@ -193,7 +189,6 @@ int virtio_net_init(uint64_t bar0, int is_io, uint8_t mac[6]) {
     vnet_copy(g_vnet.mac, mac, 6);
   }
 
-  /* Setup RX and TX virtqueues */
   if (setup_virtqueue(VIRTIO_RX_QUEUE, &g_vnet.rxq) != 0) {
     vnet_write8(VIRTIO_PCI_STATUS, VIRTIO_STATUS_FAILED);
     return -1;
@@ -203,11 +198,9 @@ int virtio_net_init(uint64_t bar0, int is_io, uint8_t mac[6]) {
     return -1;
   }
 
-  /* Tell device we're ready */
   status |= VIRTIO_STATUS_DRIVER_OK;
   vnet_write8(VIRTIO_PCI_STATUS, status);
 
-  /* Populate RX ring with buffers */
   populate_rx_buffers();
 
   g_vnet.tx_next = 0;
@@ -227,9 +220,16 @@ int virtio_net_send_frame(const uint8_t *frame, uint16_t len) {
   if (!g_vnet.ready || !frame || len == 0) return -1;
   if (len + VIRTIO_NET_HDR_SIZE > TX_BUF_SIZE) return -2;
 
-  uint16_t idx = g_vnet.tx_next % QUEUE_SIZE;
+  for (uint32_t spin = 0u;
+       (uint16_t)(g_vnet.tx_next - g_vnet.tx_last_used) >= QUEUE_SIZE;
+       ++spin) {
+    g_vnet.tx_last_used = *(volatile uint16_t *)&g_vnet.txq.used.idx;
+    if ((uint16_t)(g_vnet.tx_next - g_vnet.tx_last_used) < QUEUE_SIZE) break;
+    if (spin >= 200000u) return -1;
+    __asm__ volatile("pause");
+  }
 
-  /* Prepend virtio-net header (all zeros for simple TX) */
+  uint16_t idx = g_vnet.tx_next % QUEUE_SIZE;
   vnet_zero(g_vnet.tx_bufs[idx], VIRTIO_NET_HDR_SIZE);
   vnet_copy(g_vnet.tx_bufs[idx] + VIRTIO_NET_HDR_SIZE, frame, len);
 
@@ -251,9 +251,13 @@ int virtio_net_send_frame(const uint8_t *frame, uint16_t len) {
 int virtio_net_poll_frame(uint8_t *out, uint16_t cap, uint16_t *len) {
   if (!g_vnet.ready || !out || !len) return -1;
 
-  uint16_t used_idx = g_vnet.rxq.used.idx;
+  uint16_t used_idx = *(volatile uint16_t *)&g_vnet.rxq.used.idx;
   if (g_vnet.rx_last_used == used_idx) {
-    return 0; /* No frames available */
+    if (g_vnet.rx_pending_notify > 0u) {
+      vnet_write16(VIRTIO_PCI_QUEUE_NOTIFY, VIRTIO_RX_QUEUE);
+      g_vnet.rx_pending_notify = 0u;
+    }
+    return 0;
   }
 
   uint16_t ring_idx = g_vnet.rx_last_used % QUEUE_SIZE;
@@ -265,13 +269,16 @@ int virtio_net_poll_frame(uint8_t *out, uint16_t cap, uint16_t *len) {
     return -1;
   }
 
-  /* Skip virtio-net header */
   if (frame_len <= VIRTIO_NET_HDR_SIZE) {
     g_vnet.rx_last_used++;
-    /* Re-post buffer */
     g_vnet.rxq.avail.ring[g_vnet.rxq.avail.idx % QUEUE_SIZE] = (uint16_t)desc_idx;
+    __asm__ volatile("mfence" ::: "memory");
     g_vnet.rxq.avail.idx++;
-    vnet_write16(VIRTIO_PCI_QUEUE_NOTIFY, VIRTIO_RX_QUEUE);
+    g_vnet.rx_pending_notify++;
+    if (g_vnet.rx_pending_notify >= VIRTIO_RX_NOTIFY_BATCH) {
+      vnet_write16(VIRTIO_PCI_QUEUE_NOTIFY, VIRTIO_RX_QUEUE);
+      g_vnet.rx_pending_notify = 0u;
+    }
     return 0;
   }
 
@@ -282,13 +289,17 @@ int virtio_net_poll_frame(uint8_t *out, uint16_t cap, uint16_t *len) {
 
   g_vnet.rx_last_used++;
 
-  /* Re-post the buffer to the RX ring */
   g_vnet.rxq.desc[desc_idx].addr = (uint64_t)(uintptr_t)g_vnet.rx_bufs[desc_idx];
   g_vnet.rxq.desc[desc_idx].len = RX_BUF_SIZE;
   g_vnet.rxq.desc[desc_idx].flags = VRING_DESC_F_WRITE;
   g_vnet.rxq.avail.ring[g_vnet.rxq.avail.idx % QUEUE_SIZE] = (uint16_t)desc_idx;
+  __asm__ volatile("mfence" ::: "memory");
   g_vnet.rxq.avail.idx++;
-  vnet_write16(VIRTIO_PCI_QUEUE_NOTIFY, VIRTIO_RX_QUEUE);
+  g_vnet.rx_pending_notify++;
+  if (g_vnet.rx_pending_notify >= VIRTIO_RX_NOTIFY_BATCH) {
+    vnet_write16(VIRTIO_PCI_QUEUE_NOTIFY, VIRTIO_RX_QUEUE);
+    g_vnet.rx_pending_notify = 0u;
+  }
 
   return 1;
 }

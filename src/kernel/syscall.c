@@ -57,6 +57,23 @@ static int64_t sys_exit(struct syscall_frame *f) {
  *     M5 stdin behaviour for hello/capysh). Yields until at least
  *     1 byte arrives, returning whatever is currently buffered.
  *   - VFS / anything else: -1 (not modelled yet). */
+static void syscall_io_wait(void) {
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+  /* SYSCALL enters with IF=0 (IA32_FMASK). When the scheduler timer is
+   * ticking and no other task is READY (all others are SLEEPING or
+   * BLOCKED and idle_task is NULL), yielding with IF=0 returns
+   * immediately and spins forever with IRQs masked, starving sleeping
+   * desktop/audio tasks. Halt briefly with IF=1 until the next IRQ,
+   * then re-mask before touching non-reentrant pipe/syscall state. */
+  struct scheduler_stats st;
+  scheduler_stats_get(&st);
+  if (st.total_ticks > 0u && !scheduler_can_sleep_current()) {
+    __asm__ volatile("sti; hlt; cli" ::: "memory");
+  }
+#endif
+  task_yield();
+}
+
 int64_t sys_read(struct syscall_frame *f) {
   int fd = (int)f->rdi;
   void *buf = (void *)f->rsi;
@@ -76,7 +93,7 @@ int64_t sys_read(struct syscall_frame *f) {
          * still open). Yield and retry. The yield path is
          * cooperative; preemptive scheduling lets the writer
          * make progress in the meantime. */
-        task_yield();
+        syscall_io_wait();
       }
     }
     /* F4 seção c (2026-05-08): POSIX read on a socket FD delegates
@@ -104,7 +121,7 @@ int64_t sys_read(struct syscall_frame *f) {
         dst[copied++] = (uint8_t)c;
         break;
       }
-      task_yield();
+      syscall_io_wait();
     }
     /* Drain the rest WITHOUT blocking; if the buffer becomes empty
      * we return what we already have. */
@@ -166,7 +183,7 @@ int64_t sys_write(struct syscall_frame *f) {
          * scheduler continues running other tasks between yields. */
         if (pipe_read_end_open(pipe_id) != 1)
           return written > 0 ? (int64_t)written : -1;
-        task_yield();
+        syscall_io_wait();
       }
       return (int64_t)written;
     }

@@ -422,8 +422,9 @@ static int app_open_files(void *ctx) {
 }
 
 static int app_open_editor(void *ctx) {
+  const char *target = capyai_system_current_target_path();
   (void)ctx;
-  text_editor_open(NULL);
+  text_editor_open((target && target[0]) ? target : NULL);
   return compositor_find_window_by_title("Text Editor") ? 0 : -1;
 }
 
@@ -599,6 +600,46 @@ int capyai_native_system_dispatch(void *ctx,
     capyai_system_detail(detail, detail_size,
                          "application registry is unavailable", "");
     return 127;
+  }
+  if (action == CAPYAI_SYSTEM_APP_OPEN && tool_call->content[0] != '\0') {
+    char resolved[SHELL_PATH_BUFFER];
+    const struct session_context *session =
+        shell_ctx ? shell_context_session(shell_ctx) : NULL;
+    size_t hlen = 0u;
+    if (!shell_string_equal(tool_call->path, "editor")) {
+      capyai_system_detail(detail, detail_size,
+                           "target file only supported for editor", "");
+      return 127;
+    }
+    if (!shell_ctx || !session || !session->user.home[0] ||
+        shell_resolve_path(shell_ctx, tool_call->content, resolved,
+                           sizeof(resolved)) != 0) {
+      capyai_system_detail(detail, detail_size, "invalid editor file path", "");
+      return 127;
+    }
+    while (session->user.home[hlen] &&
+           resolved[hlen] == session->user.home[hlen]) {
+      ++hlen;
+    }
+    if (session->user.home[hlen] != '\0' ||
+        (resolved[hlen] != '\0' && resolved[hlen] != '/') ||
+        !shell_path_is_file(resolved)) {
+      capyai_system_detail(detail, detail_size,
+                           "editor target file not found in home", "");
+      return 127;
+    }
+    rc = capyai_system_app_request_target(action, tool_call->path, resolved,
+                                          300u);
+    if (rc != CAPYAI_SYSTEM_ACTION_OK) {
+      capyai_system_detail(
+          detail, detail_size,
+          rc == CAPYAI_SYSTEM_ACTION_ERR_TIMEOUT ? "application action timed out: " :
+          rc == CAPYAI_SYSTEM_ACTION_ERR_BUSY ? "application queue is busy: " :
+          "application action failed: ", resolved);
+      return 127;
+    }
+    capyai_system_detail(detail, detail_size, "opened editor file=", resolved);
+    return 0;
   }
   rc = capyai_system_app_request(action, tool_call->path, 300u);
   if (rc != CAPYAI_SYSTEM_ACTION_OK) {

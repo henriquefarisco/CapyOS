@@ -81,6 +81,8 @@ int capyfs_create(struct inode *dir, const char *name, uint16_t mode,
 
   if (capyfs_dir_add_entry(mnt, &dir_disk, dir->ino, new_ino, name) != 0) {
     capyfs_dbg_puts("[CAPYFS] create: add entry failed");
+    memory_zero(&new_disk, sizeof(new_disk));
+    (void)capyfs_write_inode_disk(mnt, new_ino, &new_disk);
     capyfs_free_inode_bit(mnt, new_ino);
     return -1;
   }
@@ -88,7 +90,14 @@ int capyfs_create(struct inode *dir, const char *name, uint16_t mode,
 
   struct inode *child = capyfs_create_vfs_inode(dir->sb, mnt, new_ino, &new_disk);
   if (!child) {
+    uint32_t blk_idx = 0;
+    uint32_t ent_idx = 0;
     capyfs_dbg_puts("[CAPYFS] create: vfs inode alloc failed");
+    if (capyfs_dir_find_entry(mnt, &dir_disk, name, &existing, &blk_idx, &ent_idx) == 0) {
+      (void)capyfs_dir_clear_entry(mnt, &dir_disk, dir->ino, blk_idx, ent_idx);
+    }
+    memory_zero(&new_disk, sizeof(new_disk));
+    (void)capyfs_write_inode_disk(mnt, new_ino, &new_disk);
     capyfs_free_inode_bit(mnt, new_ino);
     return -1;
   }

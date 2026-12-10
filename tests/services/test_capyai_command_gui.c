@@ -84,6 +84,12 @@ int capyai_native_system_dispatch(void *ctx,
     (void)ctx; (void)tool_call; (void)detail; (void)detail_size;
     return 0;
 }
+int capyai_native_ops_dispatch(void *ctx,
+                               const struct capy_ai_output *tool_call,
+                               char *detail, size_t detail_size) {
+    (void)ctx; (void)tool_call; (void)detail; (void)detail_size;
+    return 0;
+}
 void capyai_summary(const struct capyai_plan *plan,
                     const struct capyai_exec_result *result,
                     char *buf, size_t buf_size) {

@@ -5,6 +5,7 @@
  * capability grant can authorize a typed tool invocation.
  */
 #include "services/capyai.h"
+#include "security/sha256.h"
 
 static void capyai_policy_zero(void *ptr, size_t size) {
     unsigned char *p = (unsigned char *)ptr;
@@ -21,6 +22,42 @@ static void capyai_policy_copy(char *dst, size_t dst_size, const char *src) {
         ++i;
     }
     dst[i] = '\0';
+}
+
+/* Hash only the fields consumed by dispatch. NUL-delimited bounded strings
+ * and single-byte count/risk values make this independent of C ABI padding. */
+int capyai_plan_digest_v1(const struct capy_ai_output *steps, size_t count,
+                          uint8_t digest[CAPYAI_PLAN_DIGEST_SIZE]) {
+    static const uint8_t domain[] = "CapyOS/TaskPlan/v1";
+    struct sha256_ctx hash;
+    if (!digest) return -1;
+    capyai_policy_zero(digest, CAPYAI_PLAN_DIGEST_SIZE);
+    if (!steps || !count || count > CAPYAI_MAX_PLAN_STEPS) return -1;
+    sha256_init(&hash);
+    sha256_update(&hash, domain, sizeof(domain));
+    const uint8_t step_count = (uint8_t)count;
+    sha256_update(&hash, &step_count, 1);
+    for (size_t i = 0; i < count; ++i) {
+        const struct capy_ai_output *step = &steps[i];
+        const char *fields[] = {step->action, step->command, step->path, step->content};
+        if (!step->action[0] || !step->command[0] || step->needs_clarification ||
+            step->risk < CAPY_AI_RISK_READ_ONLY || step->risk > CAPY_AI_RISK_SYSTEM_CHANGE)
+            goto invalid;
+        const uint8_t risk = (uint8_t)step->risk;
+        sha256_update(&hash, &risk, 1);
+        for (size_t f = 0; f < sizeof(fields) / sizeof(fields[0]); ++f) {
+            size_t n = 0;
+            while (n < CAPY_AI_STR_MAX && fields[f][n]) ++n;
+            if (n == CAPY_AI_STR_MAX) goto invalid;
+            sha256_update(&hash, (const uint8_t *)fields[f], n + 1);
+        }
+    }
+    sha256_final(&hash, digest);
+    sha256_clear(&hash);
+    return 0;
+invalid:
+    sha256_clear(&hash);
+    return -1;
 }
 
 static int bounded_nonempty(const char *value, size_t capacity) {
@@ -98,13 +135,17 @@ static capyai_capability_mask_t adapter_capability(uint32_t adapter_kind) {
     case CAPYAI_TOOL_ADAPTER_VFS:
         return CAPYAI_CAP_READ | CAPYAI_CAP_WRITE | CAPYAI_CAP_EDIT |
                CAPYAI_CAP_DELETE;
-    case CAPYAI_TOOL_ADAPTER_NETWORK:  return CAPYAI_CAP_NETWORK;
+    case CAPYAI_TOOL_ADAPTER_NETWORK:
+        return CAPYAI_CAP_NETWORK | CAPYAI_CAP_READ;
     case CAPYAI_TOOL_ADAPTER_PACKAGE:
-        return CAPYAI_CAP_PACKAGE_INSTALL | CAPYAI_CAP_PACKAGE_REMOVE;
-    case CAPYAI_TOOL_ADAPTER_SERVICE:  return CAPYAI_CAP_SERVICE;
+        return CAPYAI_CAP_PACKAGE_INSTALL | CAPYAI_CAP_PACKAGE_REMOVE |
+               CAPYAI_CAP_READ;
+    case CAPYAI_TOOL_ADAPTER_SERVICE:
+        return CAPYAI_CAP_SERVICE | CAPYAI_CAP_READ;
     case CAPYAI_TOOL_ADAPTER_UPDATE:   return CAPYAI_CAP_UPDATE;
     case CAPYAI_TOOL_ADAPTER_SETTINGS: return CAPYAI_CAP_SYSTEM_SETTINGS;
-    case CAPYAI_TOOL_ADAPTER_POWER:    return CAPYAI_CAP_POWER;
+    case CAPYAI_TOOL_ADAPTER_POWER:    return CAPYAI_CAP_POWER | CAPYAI_CAP_READ;
+    case CAPYAI_TOOL_ADAPTER_DESKTOP:  return CAPYAI_CAP_READ | CAPYAI_CAP_SERVICE;
     case CAPYAI_TOOL_ADAPTER_USER:     return CAPYAI_CAP_USER;
     case CAPYAI_TOOL_ADAPTER_SECURITY: return CAPYAI_CAP_SECURITY;
     default:                            return CAPYAI_CAP_NONE;
@@ -300,5 +341,29 @@ int capyai_policy_evaluate_v1(
     policy_result(result, CAPYAI_POLICY_ALLOWED,
                   tool->required_capabilities, CAPYAI_CAP_NONE,
                   "Autorizacao valida para esta etapa.");
+    return 0;
+}
+
+int capyai_policy_evaluate_calls_v1(
+    const struct capy_ai_output *calls, size_t count,
+    const struct capyai_task_plan_metadata_v1 *task,
+    const struct capyai_tool_manifest_v1 *tool,
+    const struct capyai_capability_grant_v1 *grant, uint64_t now_ms,
+    struct capyai_policy_result_v1 *result) {
+    int rc = capyai_policy_evaluate_v1(task, tool, grant, now_ms, result);
+    if (rc || result->decision != CAPYAI_POLICY_ALLOWED) return rc;
+    uint8_t digest[CAPYAI_PLAN_DIGEST_SIZE];
+    if (count != task->step_count || capyai_plan_digest_v1(calls, count, digest) ||
+        !digest_equal(digest, task->plan_digest)) {
+        policy_result(result, CAPYAI_POLICY_DENIED_PLAN, tool->required_capabilities,
+                      CAPYAI_CAP_NONE, "As chamadas diferem do plano autorizado.");
+        return 0;
+    }
+    const char *action = calls[task->step_index].action;
+    size_t i = 0;
+    while (tool->name[i] && tool->name[i] == action[i]) ++i;
+    if (tool->name[i] != action[i])
+        policy_result(result, CAPYAI_POLICY_INVALID_MANIFEST, tool->required_capabilities,
+                      CAPYAI_CAP_NONE, "Ferramenta diferente da etapa autorizada.");
     return 0;
 }

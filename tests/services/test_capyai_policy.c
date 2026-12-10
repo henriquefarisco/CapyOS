@@ -89,7 +89,31 @@ static uint32_t evaluate(const struct capyai_task_plan_metadata_v1 *task,
     return result->decision;
 }
 
+static int record_step(void *ctx, const struct capy_ai_output *call, char *detail, size_t size) {
+    (void)call;
+    (void)detail;
+    (void)size;
+    ++*(int *)ctx;
+    return 0;
+}
+
 int main(void) {
+    struct capy_ai_output steps[2] = {
+        {.action="dir_create", .command="mkdir", .path="projetos", .risk=CAPY_AI_RISK_WRITE_FILE},
+        {.action="file_create", .command="touch", .path="projetos/resumo.txt", .risk=CAPY_AI_RISK_WRITE_FILE}
+    };
+    uint8_t original[CAPYAI_PLAN_DIGEST_SIZE], changed[CAPYAI_PLAN_DIGEST_SIZE];
+    CHECK(!capyai_plan_digest_v1(steps, 2, original), "two typed steps have a digest");
+    ++steps[1].score;
+    CHECK(!capyai_plan_digest_v1(steps, 2, changed) && !memcmp(original, changed, sizeof(original)),
+          "model score does not change approved operations");
+    strcpy(steps[1].content, "outro texto");
+    CHECK(!capyai_plan_digest_v1(steps, 2, changed) && memcmp(original, changed, sizeof(original)),
+          "changing the text to write invalidates approval");
+    memset(steps[0].path, 'a', sizeof(steps[0].path));
+    CHECK(capyai_plan_digest_v1(steps, 2, changed) < 0 &&
+          !memcmp(changed, (uint8_t[CAPYAI_PLAN_DIGEST_SIZE]){0}, sizeof(changed)),
+          "unterminated target invalidates the entire digest");
     struct capyai_task_plan_metadata_v1 task;
     struct capyai_tool_manifest_v1 tool;
     struct capyai_capability_grant_v1 grant;
@@ -99,6 +123,49 @@ int main(void) {
     capyai_capability_mask_t mask;
 
     printf("[test_capyai_policy]\n");
+    strcpy(steps[0].path, "projetos");
+    steps[1].content[0] = '\0';
+    make_task(&task);
+    task.step_count = 2;
+    memcpy(task.plan_digest, original, sizeof(original));
+    make_grant(&grant, &task);
+    grant.step_mask = 3;
+    make_write_tool(&tool);
+    strcpy(tool.name, "file_create");
+    CHECK(!capyai_policy_evaluate_calls_v1(steps, 2, &task, &tool, &grant, 2000, &result) &&
+          result.decision == CAPYAI_POLICY_ALLOWED, "authorized concrete file step can proceed");
+    strcpy(tool.name, "dir_create");
+    tool.required_capabilities = CAPYAI_CAP_READ;
+    struct capyai_exec_result mismatch;
+    int mismatched_dispatches = 0;
+    struct capyai_task_plan_metadata_v1 first_step = task;
+    first_step.step_index = 0;
+    CHECK(capyai_execute_step_v1(&first_step, steps, 2, &tool, &grant, 2000,
+          record_step, &mismatched_dispatches, &result, &mismatch) < 0 &&
+          result.decision == CAPYAI_POLICY_INVALID_MANIFEST && !mismatched_dispatches,
+          "a matching action name cannot downgrade mkdir to read access");
+    tool.required_capabilities = CAPYAI_CAP_WRITE;
+    CHECK(!capyai_policy_evaluate_calls_v1(steps, 2, &task, &tool, &grant, 2000, &result) &&
+          result.decision == CAPYAI_POLICY_INVALID_MANIFEST, "manifest from a different step refused");
+    strcpy(tool.name, "file_create");
+    strcpy(steps[0].path, "alterado");
+    CHECK(!capyai_policy_evaluate_calls_v1(steps, 2, &task, &tool, &grant, 2000, &result) &&
+          result.decision == CAPYAI_POLICY_DENIED_PLAN, "editing an earlier step invalidates the next step");
+    int dispatched = 0;
+    struct capyai_exec_result execution;
+    task.step_index = 0;
+    strcpy(steps[0].path, "projetos");
+    strcpy(tool.name, "dir_create");
+    CHECK(!capyai_execute_step_v1(&task, steps, 2, &tool, &grant, 2000, record_step,
+          &dispatched, &result, &execution) && execution.executed && task.step_index == 1,
+          "successful first adapter advances the cursor");
+    strcpy(tool.name, "file_create");
+    CHECK(!capyai_execute_step_v1(&task, steps, 2, &tool, &grant, 2001, record_step,
+          &dispatched, &result, &execution) && task.status == CAPYAI_TASK_VERIFIED,
+          "successful final adapter completes the sequence");
+    CHECK(capyai_execute_step_v1(&task, steps, 2, &tool, &grant, 2002, record_step,
+          &dispatched, &result, &execution) < 0 && !execution.executed && dispatched == 2,
+          "a completed sequence cannot run the final adapter twice");
 
     /* Existing ABI/GUI contract remains unchanged. */
     CHECK(sizeof(struct capyai_perms) == 3u * sizeof(int),

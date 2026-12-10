@@ -231,6 +231,9 @@ static void pmm_init_from_handoff(const struct boot_handoff *h) {
     pmm_reserve_range((uint64_t)(uintptr_t)__kernel_image_start,
                       (uint64_t)((uintptr_t)__kernel_image_end -
                                  (uintptr_t)__kernel_image_start));
+    pmm_reserve_range((uint64_t)(uintptr_t)h, sizeof(*h));
+    pmm_reserve_range(h->memmap,
+                      (uint64_t)h->memmap_entries * h->memmap_desc_size);
   }
 }
 

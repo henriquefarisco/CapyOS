@@ -44,6 +44,7 @@ enum capyai_typed_secondary_mode {
     CAPYAI_TYPED_SECONDARY_TEXT_OPTIONAL,
     CAPYAI_TYPED_SECONDARY_TEXT_REQUIRED,
     CAPYAI_TYPED_SECONDARY_PATH_REQUIRED,
+    CAPYAI_TYPED_SECONDARY_PATH_OPTIONAL,
 };
 
 struct capyai_typed_dispatch_spec {
@@ -52,34 +53,102 @@ struct capyai_typed_dispatch_spec {
     enum capy_ai_risk risk;
     uint8_t target_mode;
     uint8_t secondary_mode;
+    uint32_t adapter;
+    capyai_capability_mask_t capabilities;
 };
 
-/* Typed calls never become shell text. `content` is an append payload for the
- * first two actions and the destination path for file_move. */
+/* Typed calls never become shell text. `content` holds text payloads or
+ * secondary path targets (e.g. destination path or file opened in editor). */
 static const struct capyai_typed_dispatch_spec capyai_typed_specs[] = {
+    {"file_read", "print-file", CAPY_AI_RISK_READ_ONLY, CAPYAI_LEGACY_TARGET_REQUIRED,
+     CAPYAI_TYPED_SECONDARY_NONE, CAPYAI_TOOL_ADAPTER_VFS, CAPYAI_CAP_READ},
+    {"dir_list", "list", CAPY_AI_RISK_READ_ONLY, CAPYAI_LEGACY_TARGET_OPTIONAL,
+     CAPYAI_TYPED_SECONDARY_NONE, CAPYAI_TOOL_ADAPTER_VFS, CAPYAI_CAP_READ},
+    {"dir_find", "hunt-dir", CAPY_AI_RISK_READ_ONLY, CAPYAI_LEGACY_TARGET_REQUIRED,
+     CAPYAI_TYPED_SECONDARY_NONE, CAPYAI_TOOL_ADAPTER_VFS, CAPYAI_CAP_READ},
+    {"dir_create", "mkdir", CAPY_AI_RISK_WRITE_FILE, CAPYAI_LEGACY_TARGET_REQUIRED,
+     CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_VFS, CAPYAI_CAP_WRITE},
+    {"dir_delete", "kill-dir", CAPY_AI_RISK_WRITE_FILE, CAPYAI_LEGACY_TARGET_REQUIRED,
+     CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_VFS, CAPYAI_CAP_DELETE},
     {"file_create",    "touch",     CAPY_AI_RISK_WRITE_FILE,
      CAPYAI_LEGACY_TARGET_REQUIRED,
-     CAPYAI_TYPED_SECONDARY_TEXT_OPTIONAL},
+     CAPYAI_TYPED_SECONDARY_TEXT_OPTIONAL,
+     CAPYAI_TOOL_ADAPTER_VFS, CAPYAI_CAP_WRITE},
     {"file_edit_text", "file-edit", CAPY_AI_RISK_WRITE_FILE,
      CAPYAI_LEGACY_TARGET_REQUIRED,
-     CAPYAI_TYPED_SECONDARY_TEXT_REQUIRED},
+     CAPYAI_TYPED_SECONDARY_TEXT_REQUIRED,
+     CAPYAI_TOOL_ADAPTER_VFS, CAPYAI_CAP_EDIT},
     {"file_move",      "move",      CAPY_AI_RISK_WRITE_FILE,
      CAPYAI_LEGACY_TARGET_REQUIRED,
-     CAPYAI_TYPED_SECONDARY_PATH_REQUIRED},
+     CAPYAI_TYPED_SECONDARY_PATH_REQUIRED,
+     CAPYAI_TOOL_ADAPTER_VFS, CAPYAI_CAP_WRITE | CAPYAI_CAP_DELETE},
+    {"file_copy",      "clone",     CAPY_AI_RISK_WRITE_FILE,
+     CAPYAI_LEGACY_TARGET_REQUIRED,
+     CAPYAI_TYPED_SECONDARY_PATH_REQUIRED,
+     CAPYAI_TOOL_ADAPTER_VFS, CAPYAI_CAP_WRITE},
+    {"file_delete",    "kill-file", CAPY_AI_RISK_WRITE_FILE,
+     CAPYAI_LEGACY_TARGET_REQUIRED,
+     CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_VFS, CAPYAI_CAP_DELETE},
     {"app_open",       "app-open",  CAPY_AI_RISK_READ_ONLY,
-     CAPYAI_LEGACY_TARGET_REQUIRED, CAPYAI_TYPED_SECONDARY_NONE},
+     CAPYAI_LEGACY_TARGET_REQUIRED, CAPYAI_TYPED_SECONDARY_PATH_OPTIONAL,
+     CAPYAI_TOOL_ADAPTER_DESKTOP, CAPYAI_CAP_READ},
     {"app_close",      "app-close", CAPY_AI_RISK_SYSTEM_CHANGE,
-     CAPYAI_LEGACY_TARGET_REQUIRED, CAPYAI_TYPED_SECONDARY_NONE},
+     CAPYAI_LEGACY_TARGET_REQUIRED, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_DESKTOP, CAPYAI_CAP_SERVICE},
+    {"net_status",     "net-status", CAPY_AI_RISK_READ_ONLY,
+     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_NETWORK, CAPYAI_CAP_READ},
+    {"net_status",     "net-ip",     CAPY_AI_RISK_READ_ONLY,
+     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_NETWORK, CAPYAI_CAP_READ},
+    {"pkg_list",       "pkg-list",   CAPY_AI_RISK_READ_ONLY,
+     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_PACKAGE, CAPYAI_CAP_READ},
+    {"pkg_install",    "pkg-install", CAPY_AI_RISK_SYSTEM_CHANGE,
+     CAPYAI_LEGACY_TARGET_REQUIRED, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_PACKAGE, CAPYAI_CAP_PACKAGE_INSTALL},
+    {"pkg_remove",     "pkg-remove", CAPY_AI_RISK_SYSTEM_CHANGE,
+     CAPYAI_LEGACY_TARGET_REQUIRED, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_PACKAGE, CAPYAI_CAP_PACKAGE_REMOVE},
+    {"system_info",    "print-mem",  CAPY_AI_RISK_READ_ONLY,
+     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_SERVICE, CAPYAI_CAP_READ},
+    {"system_info",    "print-tasks", CAPY_AI_RISK_READ_ONLY,
+     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_SERVICE, CAPYAI_CAP_READ},
+    {"system_info",    "mypath",     CAPY_AI_RISK_READ_ONLY,
+     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_SERVICE, CAPYAI_CAP_READ},
+    {"system_info",    "list-users", CAPY_AI_RISK_READ_ONLY,
+     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_SERVICE, CAPYAI_CAP_READ},
+    {"system_customize", "set-theme", CAPY_AI_RISK_SYSTEM_CHANGE,
+     CAPYAI_LEGACY_TARGET_REQUIRED, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_SETTINGS, CAPYAI_CAP_SYSTEM_SETTINGS},
+    {"system_customize", "set-language", CAPY_AI_RISK_SYSTEM_CHANGE,
+     CAPYAI_LEGACY_TARGET_REQUIRED, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_SETTINGS, CAPYAI_CAP_SYSTEM_SETTINGS},
+    {"system_customize", "set-keyboard", CAPY_AI_RISK_SYSTEM_CHANGE,
+     CAPYAI_LEGACY_TARGET_REQUIRED, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_SETTINGS, CAPYAI_CAP_SYSTEM_SETTINGS},
     {"power_control",  "power-reboot", CAPY_AI_RISK_SYSTEM_CHANGE,
-     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE},
+     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_POWER, CAPYAI_CAP_POWER},
     {"power_control",  "power-shutdown", CAPY_AI_RISK_SYSTEM_CHANGE,
-     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE},
+     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_POWER, CAPYAI_CAP_POWER},
     {"power_schedule", "power-schedule-reboot", CAPY_AI_RISK_SYSTEM_CHANGE,
-     CAPYAI_LEGACY_TARGET_REQUIRED, CAPYAI_TYPED_SECONDARY_NONE},
+     CAPYAI_LEGACY_TARGET_REQUIRED, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_POWER, CAPYAI_CAP_POWER},
     {"power_schedule_status", "power-schedule-status", CAPY_AI_RISK_READ_ONLY,
-     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE},
+     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_POWER, CAPYAI_CAP_READ},
     {"power_schedule_cancel", "power-schedule-cancel", CAPY_AI_RISK_SYSTEM_CHANGE,
-     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE},
+     CAPYAI_LEGACY_TARGET_NONE, CAPYAI_TYPED_SECONDARY_NONE,
+     CAPYAI_TOOL_ADAPTER_POWER, CAPYAI_CAP_POWER},
 };
 
 /* This is the complete legacy CapyOS shell bridge vocabulary.  The model is
@@ -243,6 +312,9 @@ int capyai_typed_dispatch_valid(const struct capy_ai_output *out) {
         return capyai_bounded_text_safe(out->content, sizeof(out->content), 1);
     case CAPYAI_TYPED_SECONDARY_PATH_REQUIRED:
         return capyai_legacy_target_safe(out->content, sizeof(out->content));
+    case CAPYAI_TYPED_SECONDARY_PATH_OPTIONAL:
+        return out->content[0] == '\0' ||
+               capyai_legacy_target_safe(out->content, sizeof(out->content));
     default:
         return 0;
     }
@@ -250,8 +322,8 @@ int capyai_typed_dispatch_valid(const struct capy_ai_output *out) {
 
 static int capyai_action_updates_last_file(const char *action) {
     static const char *const actions[] = {
-        "file_create", "file_edit_text", "file_move", "dir_names_to_file",
-        "dir_count_to_file", NULL,
+        "file_create", "file_edit_text", "file_move", "file_copy",
+        "dir_names_to_file", "dir_count_to_file", NULL,
     };
     size_t i;
     if (!action) return 0;
@@ -267,18 +339,22 @@ static const char *capyai_last_file_result_path(
     const struct capy_ai_output *out, const struct capyai_exec_result *result,
     char *resolved, size_t resolved_size) {
     static const char moved_prefix[] = "arquivo movido: ";
+    static const char copied_prefix[] = "arquivo copiado: ";
     size_t i, n, basename = 0u, destination_name = 0u;
     int destination_is_file = 0;
+    int is_copy;
     if (!out) return NULL;
-    if (!capyai_bounded_equal(out->action, sizeof(out->action), "file_move")) {
+    is_copy = capyai_bounded_equal(out->action, sizeof(out->action), "file_copy");
+    if (!is_copy &&
+        !capyai_bounded_equal(out->action, sizeof(out->action), "file_move")) {
         return out->path;
     }
     /* The native adapter reports the canonical verified destination.  Prefer
      * that result over inferring file-vs-directory from punctuation. */
     if (result) {
-        for (i = 0u; moved_prefix[i] &&
-                     result->detail[i] == moved_prefix[i]; ++i) { }
-        if (!moved_prefix[i] && result->detail[i]) return &result->detail[i];
+        const char *pfx = is_copy ? copied_prefix : moved_prefix;
+        for (i = 0u; pfx[i] && result->detail[i] == pfx[i]; ++i) { }
+        if (!pfx[i] && result->detail[i]) return &result->detail[i];
     }
     if (!resolved || resolved_size == 0u) return out->content;
     for (i = 0u; out->path[i]; ++i) {
@@ -331,6 +407,51 @@ static int capyai_build_command_line(const struct capyai_plan *plan,
     return 0;
 }
 
+int capyai_native_authority_v1(const struct capy_ai_output *call,
+    uint32_t *adapter, capyai_capability_mask_t *capabilities) {
+    if (!adapter || !capabilities || !capyai_typed_dispatch_valid(call)) return -1;
+    const struct capyai_typed_dispatch_spec *spec = capyai_find_typed_spec(call);
+    if (!spec) return -1;
+    *adapter = spec->adapter;
+    *capabilities = spec->capabilities;
+    return 0;
+}
+
+int capyai_execute_step_v1(struct capyai_task_plan_metadata_v1 *task,
+    const struct capy_ai_output *calls, size_t count,
+    const struct capyai_tool_manifest_v1 *tool,
+    const struct capyai_capability_grant_v1 *grant, uint64_t now_ms,
+    capyai_typed_dispatch_fn dispatch, void *ctx,
+    struct capyai_policy_result_v1 *policy, struct capyai_exec_result *result) {
+    if (!result || !dispatch) return -1;
+    capyai_zero(result, sizeof(*result));
+    result->rc = 127;
+    if (capyai_policy_evaluate_calls_v1(calls, count, task, tool, grant, now_ms, policy) ||
+        policy->decision != CAPYAI_POLICY_ALLOWED) return -1;
+    if (now_ms < task->updated_at_ms) return -1;
+    const struct capy_ai_output *call = &calls[task->step_index];
+    uint32_t adapter;
+    capyai_capability_mask_t capabilities;
+    if (capyai_native_authority_v1(call, &adapter, &capabilities) ||
+        tool->adapter_kind != adapter || tool->required_capabilities != capabilities) {
+        policy->decision = CAPYAI_POLICY_INVALID_MANIFEST;
+        capyai_copy(policy->reason, sizeof(policy->reason),
+                    "Manifesto diverge das permissoes da ferramenta nativa.");
+        return -1;
+    }
+    task->status = CAPYAI_TASK_RUNNING;
+    task->updated_at_ms = now_ms;
+    result->executed = 1;
+    result->rc = dispatch(ctx, call, result->detail, sizeof(result->detail));
+    if (result->rc) {
+        task->status = CAPYAI_TASK_FAILED;
+        return -1;
+    }
+    if (task->step_index + 1u == count) task->status = CAPYAI_TASK_VERIFIED;
+    else ++task->step_index;
+    return 0;
+}
+
 static int capyai_execute_intent_internal(
     const char *model_text, size_t model_len,
     const char *intent, const char *platform, const char *shell,
@@ -347,7 +468,8 @@ static int capyai_execute_intent_internal(
     capyai_zero(result, sizeof(*result));
     int grounded = 0;
 #ifdef CAPYOS_HAVE_FUNCTIONGEMMA
-    if (typed_enabled && model_text == capyai_builtin_model(NULL))
+    if (typed_enabled && model_text == capyai_builtin_model(NULL) &&
+        capyai_fg_available())
         grounded = capyai_fg_plan(intent, perms, session, plan);
 #endif
     rc = grounded ? 0 : capyai_plan(model_text, model_len, intent, platform, shell, perms,
@@ -373,6 +495,14 @@ static int capyai_execute_intent_internal(
             if (result->rc == 0 && session && last_file && last_file[0] &&
                 capyai_action_updates_last_file(plan->out.action)) {
                 capyai_session_note_file(session, last_file);
+            } else if (result->rc == 0 && session &&
+                       capyai_bounded_equal(plan->out.action,
+                                            sizeof(plan->out.action),
+                                            "file_delete") &&
+                       capyai_bounded_equal(session->last_file,
+                                            sizeof(session->last_file),
+                                            plan->out.path)) {
+                session->last_file[0] = '\0';
             }
         }
     } else if (plan->decision == CAPYAI_DECISION_ALLOWED && dispatch) {

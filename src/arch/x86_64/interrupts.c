@@ -601,3 +601,13 @@ int x64_platform_tables_bridge_active(void) {
 }
 
 const char *x64_platform_tables_status(void) { return g_platform_tables_status; }
+
+void x64_interrupts_resume_pic(void) {
+  if (!g_platform_tables_active && !g_platform_tables_bridge_active) {
+    return;
+  }
+  uint8_t saved_master = g_master_mask;
+  uint8_t saved_slave = g_slave_mask;
+  pic_remap(0x20u, 0x28u);
+  pic_set_mask(saved_master, saved_slave);
+}

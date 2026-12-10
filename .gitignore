@@ -20,3 +20,17 @@ __pycache__/
 .claude/
 .windsurf/
 .DS_Store
+
+# Local secrets & credentials (NEVER commit)
+.secrets/
+CAPYOS_RELEASE_KEYS/
+PASSWORDS.txt
+tokens_kaggle_huggingface.txt
+*.pem
+*.key
+*.pfx
+*.p12
+.env
+.env.*
+!*.env.example
+!release_siblings.env

@@ -4,7 +4,7 @@
 param([Parameter(Mandatory,ParameterSetName="Disk")][string]$BaseVhd,
       [Parameter(Mandatory,ParameterSetName="ISO")][string]$InstallerIso,
       [string]$SwitchName = "Default Switch", [switch]$ExercisePromotion,
-      [switch]$FullProfile)
+      [switch]$FullProfile, [ValidateRange(2, 1024)][int]$DiskSizeGiB = 2)
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 if ($InstallerIso) {
@@ -33,7 +33,7 @@ try {
     (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash | Set-Content (Join-Path $out "source.sha256")
     $inspect = Join-Path $out "inspect-disk.log"
     if ($InstallerIso) {
-        New-VHD -Path $copy -SizeBytes 2GB -Fixed | Out-Null
+        New-VHD -Path $copy -SizeBytes ([uint64]$DiskSizeGiB * 1GB) -PhysicalSectorSizeBytes 4096 -Fixed | Out-Null
     } else {
         & $python -E -s (Join-Path $PSScriptRoot "inspect_disk.py") $source | Set-Content -Encoding UTF8 $inspect
         if ($LASTEXITCODE -ne 0) { throw "Disk inspection failed" }
@@ -55,7 +55,7 @@ try {
         $armed = Join-Path $out "iso-reader.ready"
         $start = New-Object System.Diagnostics.ProcessStartInfo
         $start.FileName = $python
-        $start.Arguments = '-E -s "{0}" "{1}" "{2}" --install-iso --armed-file "{3}"' -f (Join-Path $PSScriptRoot "capture_hyperv_guest.py"), $name, (Join-Path $out "iso.log"), $armed
+        $start.Arguments = '-E -s "{0}" "{1}" "{2}" --install-iso --target-size-mib {3} --armed-file "{4}"' -f (Join-Path $PSScriptRoot "capture_hyperv_guest.py"), $name, (Join-Path $out "iso.log"), ($DiskSizeGiB * 1024), $armed
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
         $start.RedirectStandardOutput = $true

@@ -74,6 +74,21 @@ void scheduler_init(enum scheduler_policy policy) {
 #endif
 }
 
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+static inline uint64_t sched_irq_save_disable(void) {
+  uint64_t flags;
+  __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+  return flags;
+}
+
+static inline void sched_irq_restore(uint64_t flags) {
+  __asm__ volatile("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+}
+#else
+static inline uint64_t sched_irq_save_disable(void) { return 0u; }
+static inline void sched_irq_restore(uint64_t flags) { (void)flags; }
+#endif
+
 static void idle_entry(void *arg) {
   (void)arg;
   for (;;) {
@@ -89,7 +104,9 @@ static void idle_entry(void *arg) {
 }
 
 void scheduler_add(struct task *t) {
+  uint64_t flags;
   if (!t) return;
+  flags = sched_irq_save_disable();
   t->next = NULL;
   t->prev = run_queue_tail;
   if (run_queue_tail) {
@@ -98,17 +115,21 @@ void scheduler_add(struct task *t) {
     run_queue_head = t;
   }
   run_queue_tail = t;
+  sched_irq_restore(flags);
 }
 
 void scheduler_remove(struct task *t) {
+  uint64_t flags;
   struct task *cursor = NULL;
   if (!t) return;
+  flags = sched_irq_save_disable();
   for (cursor = run_queue_head; cursor; cursor = cursor->next) {
     if (cursor == t) break;
   }
   if (!cursor) {
     t->next = NULL;
     t->prev = NULL;
+    sched_irq_restore(flags);
     return;
   }
   if (t->prev) t->prev->next = t->next;
@@ -117,6 +138,7 @@ void scheduler_remove(struct task *t) {
   else run_queue_tail = t->prev;
   t->next = NULL;
   t->prev = NULL;
+  sched_irq_restore(flags);
 }
 
 struct task *scheduler_pick_next(void) {
@@ -177,10 +199,14 @@ static struct task *scheduler_pick_next_for_current(struct task *current) {
 }
 
 static void schedule(void) {
+  uint64_t flags = sched_irq_save_disable();
   struct task *current = task_current();
   struct task *next = scheduler_pick_next_for_current(current);
 
-  if (!next || next == current) return;
+  if (!next || next == current) {
+    sched_irq_restore(flags);
+    return;
+  }
 
   if (current && current->state == TASK_STATE_RUNNING) {
     current->state = TASK_STATE_READY;
@@ -209,6 +235,7 @@ static void schedule(void) {
   if (current) {
     context_switch(&current->context, &next->context);
   }
+  sched_irq_restore(flags);
 }
 
 void scheduler_yield(void) {
@@ -240,15 +267,21 @@ static void fairness_smoke_maybe_start_helpers(void) {
 #endif
 
 void scheduler_block_current(void *channel) {
+  uint64_t flags = sched_irq_save_disable();
   struct task *current = task_current();
-  if (!current) return;
+  if (!current) {
+    sched_irq_restore(flags);
+    return;
+  }
   current->state = TASK_STATE_BLOCKED;
   current->wait_channel = channel;
   stats.blocked_count++;
   schedule();
+  sched_irq_restore(flags);
 }
 
 void scheduler_unblock(void *channel) {
+  uint64_t flags = sched_irq_save_disable();
   for (struct task *t = run_queue_head; t; t = t->next) {
     if (t->state == TASK_STATE_BLOCKED && t->wait_channel == channel) {
       t->state = TASK_STATE_READY;
@@ -256,15 +289,21 @@ void scheduler_unblock(void *channel) {
       if (stats.blocked_count > 0) stats.blocked_count--;
     }
   }
+  sched_irq_restore(flags);
 }
 
 void scheduler_sleep_current(uint64_t ticks) {
+  uint64_t flags = sched_irq_save_disable();
   struct task *current = task_current();
-  if (!current) return;
+  if (!current) {
+    sched_irq_restore(flags);
+    return;
+  }
   current->state = TASK_STATE_SLEEPING;
   current->wake_tick = stats.total_ticks + ticks;
   stats.sleeping_count++;
   schedule();
+  sched_irq_restore(flags);
 }
 
 void scheduler_tick(void) {
@@ -318,6 +357,27 @@ void scheduler_tick(void) {
   if (current_policy != SCHED_POLICY_COOPERATIVE) {
     struct task *current = task_current();
     if (current && current->state == TASK_STATE_RUNNING && current != idle_task) {
+      if (current->cpu_quota_ticks > 0u &&
+          current->cpu_window_ticks > current->cpu_quota_ticks) {
+        if (current->cpu_window_start == 0u ||
+            stats.total_ticks >=
+                current->cpu_window_start + current->cpu_window_ticks) {
+          current->cpu_window_start = stats.total_ticks;
+          current->cpu_used_ticks = 0u;
+        }
+        current->cpu_used_ticks++;
+        if (current->cpu_used_ticks >= current->cpu_quota_ticks &&
+            scheduler_can_sleep_current()) {
+          uint64_t end_tick =
+              current->cpu_window_start + current->cpu_window_ticks;
+          uint64_t sleep_ticks =
+              (end_tick > stats.total_ticks) ? (end_tick - stats.total_ticks)
+                                             : 1u;
+          current->quantum_remaining = SCHED_DEFAULT_QUANTUM;
+          scheduler_sleep_current(sleep_ticks);
+          return;
+        }
+      }
       if (current->quantum_remaining > 0)
         current->quantum_remaining--;
       if (current->quantum_remaining == 0) {
@@ -332,10 +392,17 @@ void scheduler_tick(void) {
         schedule();
         return;
       }
-      /* Quantum still has budget: do NOT context-switch on this tick.
-       * The previous unconditional schedule() here forced a switch on
-       * every tick which made preemption indistinguishable from
-       * gang-scheduling and starved the running task. */
+      if (current_policy == SCHED_POLICY_PRIORITY) {
+        for (struct task *t = run_queue_head; t; t = t->next) {
+          if (t->state == TASK_STATE_READY && t->priority > current->priority) {
+            current->quantum_remaining = SCHED_DEFAULT_QUANTUM;
+            schedule();
+            return;
+          }
+        }
+      }
+      /* Quantum still has budget and no higher-priority task is runnable:
+       * do NOT context-switch on this tick. */
       return;
     }
     /* No current task (or current is idle): pick someone to run. */

@@ -21,6 +21,28 @@
 
 static inline void cpu_relax(void) { __asm__ volatile("pause" ::: "memory"); }
 
+static inline void nvme_poll_pause(int spin) {
+  if (spin >= 16 && (spin & 3) == 0) {
+    block_device_yield();
+  } else {
+    cpu_relax();
+  }
+}
+
+static void nvme_copy_bytes(void *dst, const void *src, uint32_t bytes) {
+  uint8_t *d = (uint8_t *)dst;
+  const uint8_t *s = (const uint8_t *)src;
+  uint32_t i = 0u;
+  if ((((uintptr_t)d ^ (uintptr_t)s) & 7u) == 0u) {
+    while (i + 8u <= bytes) {
+      *(uint64_t *)(void *)(d + i) = *(const uint64_t *)(const void *)(s + i);
+      i += 8u;
+    }
+  }
+  for (; i < bytes; ++i)
+    d[i] = s[i];
+}
+
 /* Memory barrier */
 static inline void mb(void) { __asm__ volatile("mfence" ::: "memory"); }
 
@@ -62,7 +84,9 @@ static struct nvme_cqe g_admin_cq[NVME_QUEUE_DEPTH]
 static struct nvme_sqe g_io_sq[NVME_QUEUE_DEPTH] __attribute__((aligned(4096)));
 static struct nvme_cqe g_io_cq[NVME_QUEUE_DEPTH] __attribute__((aligned(4096)));
 static uint8_t g_identify_buf[4096] __attribute__((aligned(4096)));
-static uint8_t g_io_buffer[4096] __attribute__((aligned(4096)));
+#define NVME_RUN_BUF_BYTES 65536u
+static uint8_t g_io_buffer[NVME_RUN_BUF_BYTES] __attribute__((aligned(4096)));
+static uint64_t g_nvme_prp_list[512] __attribute__((aligned(4096)));
 
 static struct nvme_device g_nvme_dev;
 static int g_nvme_initialized = 0;
@@ -149,7 +173,7 @@ static int nvme_admin_cmd(struct nvme_device *dev, struct nvme_sqe *cmd,
       }
       return 0;
     }
-    cpu_relax();
+    nvme_poll_pause(i);
   }
 
   {
@@ -232,7 +256,7 @@ static int nvme_init_controller(struct nvme_device *dev, uint64_t bar_addr) {
   dev->io_queue_quarantined = 0u;
   dev->flush_indeterminate = 0u;
   dev->io_busy = 0;
-  dev->operation_busy = 0;
+  mutex_init(&dev->op_lock);
 
   return 0;
 }
@@ -397,7 +421,7 @@ static enum block_io_error_class nvme_io_cmd_classified(
       __sync_lock_release(&dev->io_busy);
       return cls;
     }
-    cpu_relax();
+    nvme_poll_pause(i);
   }
 
   {
@@ -412,73 +436,43 @@ static enum block_io_error_class nvme_io_cmd_classified(
   }
 }
 
-/* Legacy 0/-1 wrapper retained for callers (read/write internals)
- * that still use the original ABI. */
-static int nvme_io_cmd(struct nvme_device *dev, struct nvme_sqe *cmd,
-                       struct nvme_cqe *cqe) {
-  return nvme_io_cmd_classified(dev, cmd, cqe) == BLOCK_IO_OK ? 0 : -1;
+static uint32_t nvme_run_max_blocks(const struct nvme_device *dev);
+static enum block_io_error_class nvme_rw_run_ex(struct nvme_device *dev,
+                                                uint8_t opcode,
+                                                uint32_t block_no,
+                                                uint32_t blocks, void *rw_buf);
+
+static int nvme_rw_blocks_range(struct nvme_device *dev, uint8_t opcode,
+                                uint64_t lba, uint32_t count, void *buffer) {
+  uint8_t *ptr = (uint8_t *)buffer;
+  uint32_t done = 0u;
+  uint32_t max_b = nvme_run_max_blocks(dev);
+  while (done < count) {
+    uint32_t chunk = count - done;
+    if (chunk > max_b)
+      chunk = max_b;
+    if (nvme_rw_run_ex(dev, opcode, (uint32_t)(lba + done), chunk, ptr) !=
+        BLOCK_IO_OK)
+      return -1;
+    ptr += chunk * dev->block_size;
+    done += chunk;
+  }
+  return 0;
 }
 
-static int nvme_operation_begin(struct nvme_device *dev);
-static void nvme_operation_end(struct nvme_device *dev);
-
-/* Read blocks from NVMe */
 int nvme_read_blocks(struct nvme_device *dev, uint64_t lba, uint32_t count,
                      void *buffer) {
-  struct nvme_sqe cmd;
-  struct nvme_cqe cqe;
-  int rc = 0;
-  if (!dev || !buffer || count == 0u || !nvme_operation_begin(dev))
-    return -1;
-
-  /* For simplicity, read one block at a time using internal buffer */
-  uint8_t *dst = (uint8_t *)buffer;
-  for (uint32_t i = 0; i < count; i++) {
-    if (nvme_build_rw_cmd(&cmd, NVME_CMD_READ, dev->nsid, lba + i, 1u,
-                          g_io_buffer) != 0) {
-      rc = -1;
-      break;
-    }
-
-    if (nvme_io_cmd(dev, &cmd, &cqe) != 0) {
-      klog_hex(KLOG_WARN, "[nvme] read failed lba=", lba + i);
-      rc = -1;
-      break;
-    }
-
-    __builtin_memcpy(dst + i * dev->block_size, g_io_buffer, dev->block_size);
-  }
-  nvme_operation_end(dev);
-  return rc;
+  return (!dev || !buffer || !count)
+             ? -1
+             : nvme_rw_blocks_range(dev, NVME_CMD_READ, lba, count, buffer);
 }
 
-/* Write blocks to NVMe */
 int nvme_write_blocks(struct nvme_device *dev, uint64_t lba, uint32_t count,
                       const void *buffer) {
-  struct nvme_sqe cmd;
-  struct nvme_cqe cqe;
-  int rc = 0;
-  if (!dev || !buffer || count == 0u || !nvme_operation_begin(dev))
-    return -1;
-
-  const uint8_t *src = (const uint8_t *)buffer;
-  for (uint32_t i = 0; i < count; i++) {
-    __builtin_memcpy(g_io_buffer, src + i * dev->block_size, dev->block_size);
-
-    if (nvme_build_rw_cmd(&cmd, NVME_CMD_WRITE, dev->nsid, lba + i, 1u,
-                          g_io_buffer) != 0) {
-      rc = -1;
-      break;
-    }
-
-    if (nvme_io_cmd(dev, &cmd, &cqe) != 0) {
-      klog_hex(KLOG_WARN, "[nvme] write failed lba=", lba + i);
-      rc = -1;
-      break;
-    }
-  }
-  nvme_operation_end(dev);
-  return rc;
+  return (!dev || !buffer || !count)
+             ? -1
+             : nvme_rw_blocks_range(dev, NVME_CMD_WRITE, lba, count,
+                                    (void *)(uintptr_t)buffer);
 }
 
 /* Block device interface */
@@ -508,10 +502,9 @@ static void nvme_smoke_signal_ok(void) {
 static int nvme_operation_begin(struct nvme_device *dev) {
   if (!dev || dev->io_queue_quarantined)
     return 0;
-  while (__sync_lock_test_and_set(&dev->operation_busy, 1))
-    cpu_relax();
+  mutex_lock(&dev->op_lock);
   if (dev->io_queue_quarantined) {
-    __sync_lock_release(&dev->operation_busy);
+    mutex_unlock(&dev->op_lock);
     return 0;
   }
   return 1;
@@ -519,58 +512,90 @@ static int nvme_operation_begin(struct nvme_device *dev) {
 
 static void nvme_operation_end(struct nvme_device *dev) {
   if (dev)
-    __sync_lock_release(&dev->operation_busy);
+    mutex_unlock(&dev->op_lock);
+}
+
+static uint32_t nvme_run_max_blocks(const struct nvme_device *dev) {
+  uint32_t bs = (dev && dev->block_size) ? dev->block_size : 512u;
+  uint32_t max_b = NVME_RUN_BUF_BYTES / bs;
+  return max_b ? (max_b > 128u ? 128u : max_b) : 1u;
+}
+
+static void nvme_prepare_prp(uint32_t bytes, uint64_t *prp1, uint64_t *prp2) {
+  uint64_t base = (uint64_t)(uintptr_t)g_io_buffer;
+  uint32_t pages = (bytes + NVME_PAGE_SIZE - 1u) / NVME_PAGE_SIZE;
+  *prp1 = base;
+  if (pages <= 1u) {
+    *prp2 = 0u;
+  } else if (pages == 2u) {
+    *prp2 = base + NVME_PAGE_SIZE;
+  } else {
+    for (uint32_t p = 1u; p < pages; ++p)
+      g_nvme_prp_list[p - 1u] = base + (uint64_t)p * NVME_PAGE_SIZE;
+    *prp2 = (uint64_t)(uintptr_t)g_nvme_prp_list;
+  }
+}
+
+static enum block_io_error_class nvme_rw_run_ex(struct nvme_device *dev,
+                                                uint8_t opcode,
+                                                uint32_t block_no,
+                                                uint32_t blocks, void *rw_buf) {
+  struct nvme_sqe cmd;
+  struct nvme_cqe cqe;
+  enum block_io_error_class cls;
+  uint64_t prp1 = 0u, prp2 = 0u;
+  uint32_t bytes;
+  if (!dev || !rw_buf || dev->io_queue_quarantined || !blocks ||
+      blocks > nvme_run_max_blocks(dev) ||
+      (uint64_t)block_no + blocks > dev->lba_count)
+    return BLOCK_IO_ERR_PERMANENT;
+  if (!nvme_operation_begin(dev))
+    return BLOCK_IO_ERR_PERMANENT;
+  bytes = blocks * dev->block_size;
+  if (opcode == NVME_CMD_WRITE)
+    nvme_copy_bytes(g_io_buffer, rw_buf, bytes);
+  nvme_prepare_prp(bytes, &prp1, &prp2);
+  if (nvme_build_rw_run_cmd(&cmd, opcode, dev->nsid, (uint64_t)block_no,
+                            blocks, prp1, prp2) != 0) {
+    nvme_operation_end(dev);
+    return BLOCK_IO_ERR_PERMANENT;
+  }
+  cls = nvme_io_cmd_classified(dev, &cmd, &cqe);
+  if (cls == BLOCK_IO_OK) {
+    if (opcode == NVME_CMD_READ)
+      nvme_copy_bytes(rw_buf, g_io_buffer, bytes);
+    nvme_smoke_signal_ok();
+  }
+  nvme_operation_end(dev);
+  return cls;
+}
+
+static enum block_io_error_class nvme_block_read_run_ex(void *opaque,
+                                                        uint32_t block_no,
+                                                        uint32_t blocks,
+                                                        void *buffer) {
+  return nvme_rw_run_ex((struct nvme_device *)opaque, NVME_CMD_READ, block_no,
+                        blocks, buffer);
+}
+
+static enum block_io_error_class nvme_block_write_run_ex(void *opaque,
+                                                         uint32_t block_no,
+                                                         uint32_t blocks,
+                                                         const void *buffer) {
+  return nvme_rw_run_ex((struct nvme_device *)opaque, NVME_CMD_WRITE,
+                        block_no, blocks, (void *)(uintptr_t)buffer);
 }
 
 static enum block_io_error_class nvme_block_read_ex(void *opaque,
                                                     uint32_t block_no,
                                                     void *buffer) {
-  struct nvme_device *dev = (struct nvme_device *)opaque;
-  struct nvme_sqe cmd;
-  struct nvme_cqe cqe;
-  enum block_io_error_class cls;
-  if (!dev || !buffer || dev->io_queue_quarantined)
-    return BLOCK_IO_ERR_PERMANENT;
-  if (!nvme_operation_begin(dev))
-    return BLOCK_IO_ERR_PERMANENT;
-  if (nvme_build_rw_cmd(&cmd, NVME_CMD_READ, dev->nsid, (uint64_t)block_no,
-                        1u, g_io_buffer) != 0) {
-    nvme_operation_end(dev);
-    return BLOCK_IO_ERR_PERMANENT;
-  }
-  cls = nvme_io_cmd_classified(dev, &cmd, &cqe);
-  if (cls != BLOCK_IO_OK) {
-    nvme_operation_end(dev);
-    return cls;
-  }
-  __builtin_memcpy(buffer, g_io_buffer, dev->block_size);
-  nvme_smoke_signal_ok();
-  nvme_operation_end(dev);
-  return BLOCK_IO_OK;
+  return nvme_block_read_run_ex(opaque, block_no, 1u, buffer);
 }
 
 static enum block_io_error_class nvme_block_write_ex(void *opaque,
                                                      uint32_t block_no,
                                                      const void *buffer) {
-  struct nvme_device *dev = (struct nvme_device *)opaque;
-  struct nvme_sqe cmd;
-  struct nvme_cqe cqe;
-  enum block_io_error_class cls;
-  if (!dev || !buffer || dev->io_queue_quarantined)
-    return BLOCK_IO_ERR_PERMANENT;
-  if (!nvme_operation_begin(dev))
-    return BLOCK_IO_ERR_PERMANENT;
-  __builtin_memcpy(g_io_buffer, buffer, dev->block_size);
-  if (nvme_build_rw_cmd(&cmd, NVME_CMD_WRITE, dev->nsid, (uint64_t)block_no,
-                        1u, g_io_buffer) != 0) {
-    nvme_operation_end(dev);
-    return BLOCK_IO_ERR_PERMANENT;
-  }
-  cls = nvme_io_cmd_classified(dev, &cmd, &cqe);
-  if (cls == BLOCK_IO_OK)
-    nvme_smoke_signal_ok();
-  nvme_operation_end(dev);
-  return cls;
+  return nvme_block_write_run_ex(opaque, block_no, 1u, buffer);
 }
 
 static enum block_io_error_class nvme_block_flush_ex(void *opaque) {
@@ -746,25 +771,28 @@ static int nvme_controller_reset(struct nvme_device *dev) {
 static int nvme_reset_op(void *opaque) {
   struct nvme_device *dev = (struct nvme_device *)opaque;
   int rc;
-  if (!dev || dev->flush_indeterminate ||
-      __sync_lock_test_and_set(&dev->operation_busy, 1))
+  if (!dev || dev->flush_indeterminate || !mutex_trylock(&dev->op_lock))
     return -1;
   rc = nvme_controller_reset(dev);
   if (rc == 0) {
     dev->io_queue_quarantined = 0u;
     dev->abandoned_cid = 0u;
   }
-  __sync_lock_release(&dev->operation_busy);
+  mutex_unlock(&dev->op_lock);
   return rc;
 }
 
-static const struct block_device_ops nvme_block_ops = {
+static struct block_device_ops nvme_block_ops = {
     .read_block = nvme_block_read,
     .write_block = nvme_block_write,
     .read_block_ex = nvme_block_read_ex,
     .write_block_ex = nvme_block_write_ex,
     .reset = nvme_reset_op,
     .flush_ex = nvme_block_flush_ex,
+    .read_run_ex = nvme_block_read_run_ex,
+    .read_run_max = 128u,
+    .write_run_ex = nvme_block_write_run_ex,
+    .write_run_max = 128u,
 };
 
 static struct block_device g_nvme_block_dev;
@@ -831,6 +859,8 @@ int nvme_init(void) {
   klog(KLOG_INFO, "[nvme] I/O queues created");
 
   /* Setup block device */
+  nvme_block_ops.read_run_max = nvme_run_max_blocks(&g_nvme_dev);
+  nvme_block_ops.write_run_max = nvme_block_ops.read_run_max;
   g_nvme_block_dev.name = "nvme0n1";
   g_nvme_block_dev.block_size = g_nvme_dev.block_size;
   g_nvme_block_dev.block_count =

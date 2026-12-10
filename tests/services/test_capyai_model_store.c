@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -138,10 +139,26 @@ static int find_revision(const char *name, uint16_t mode, void *out)
     return 0;
 }
 
+static FILE *open_unlinked_model_temp(void)
+{
+    static unsigned s_seq = 0u;
+    char path[128];
+    snprintf(path, sizeof(path), "/var/tmp/capyai-store-%ld-%u.img",
+             (long)getpid(), ++s_seq);
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd >= 0) {
+        (void)unlink(path);
+        FILE *fp = fdopen(fd, "w+b");
+        if (fp) return fp;
+        close(fd);
+    }
+    return tmpfile();
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
-    FILE *image = tmpfile();
+    FILE *image = open_unlinked_model_temp();
     assert(image);
     int fd = fileno(image);
     enum { DISK_BLOCKS = (640 * 1024 * 1024) / CAPYFS_BLOCK_SIZE };
@@ -155,7 +172,8 @@ int main(int argc, char **argv)
     struct fetch_context source = {.root = argv[1], .corrupt_at = 3};
     const size_t capacity = capyai_fg_store_buffer_bytes();
     void *buffer = malloc(capacity);
-    uint8_t *output = malloc(127 * 1024);
+    uint8_t *output = malloc(CAPY_FG_SELECTOR_BYTES > 127u * 1024u
+                             ? CAPY_FG_SELECTOR_BYTES : 127u * 1024u);
     assert(buffer && output);
     assert(vfs_init() == 0);
     buffer_cache_init();
@@ -177,6 +195,22 @@ int main(int argc, char **argv)
     assert(disk_read(&backing, 0, super_before) == 0);
     remount_volume(&disk, &before);
     verify_existing_data();
+
+    /* Reserve a 128 MiB allocation group in this disposable v2 image. */
+    struct capy_super geometry;
+    memcpy(&geometry, super_before, sizeof(geometry));
+    const uint32_t busy_map = geometry.bmap_start + 3u;
+    uint8_t saved_map[CAPYFS_BLOCK_SIZE], full_map[CAPYFS_BLOCK_SIZE];
+    assert(buffer_cache_sync(&disk) == 0);
+    assert(disk_read(&backing, busy_map, saved_map) == 0);
+    memset(full_map, 0xff, sizeof(full_map));
+    assert(disk_write(&backing, busy_map, full_map) == 0);
+    buffer_cache_invalidate_range(&disk, busy_map, 1u);
+    assert(capyai_fg_store_stage(fetch, &source, buffer, capacity) == CAPYAI_FG_STAGE_CAPACITY);
+    assert(source.requests == 0 && !capyai_fg_store_ready());
+    assert(disk_write(&backing, busy_map, saved_map) == 0);
+    buffer_cache_invalidate_range(&disk, busy_map, 1u);
+    puts("[ok] insufficient free blocks rejected before first download");
 
     assert(capyai_fg_store_stage(fetch, &source, buffer, capacity) == CAPYAI_FG_STAGE_INTEGRITY);
     struct capyai_fg_store_reader reader;
@@ -227,6 +261,17 @@ int main(int argc, char **argv)
 
     char revision[VFS_NAME_MAX] = {0}, path[96];
     assert(vfs_listdir("/system/capyai", find_revision, revision) == 0);
+    assert(snprintf(path, sizeof(path), "/system/capyai/%s/capyai_model.elf", revision) < (int)sizeof(path));
+    size_t worker_size = 0;
+    assert(capyai_fg_read_worker(buffer, capacity, &worker_size) == 0 && worker_size > 4);
+    assert(memcmp(buffer, "\177ELF", 4) == 0);
+    assert(vfs_unlink(path) == 0);
+    assert(!capyai_fg_store_ready());
+    unsigned requests_before_repair = source.requests;
+    assert(capyai_fg_store_stage(fetch, &source, buffer, capacity) == CAPYAI_FG_STAGE_OK);
+    assert(source.requests == requests_before_repair);
+    assert(capyai_fg_read_worker(buffer, capacity, &worker_size) == 0);
+    puts("[ok] missing disk runtime restored without downloading weights again");
     int count = snprintf(path, sizeof(path), "/system/capyai/%s/weights.pack", revision);
     assert(revision[0] && count > 0 && (size_t)count < sizeof(path));
     struct file *file = vfs_open(path, VFS_OPEN_WRITE);
@@ -236,6 +281,17 @@ int main(int argc, char **argv)
     assert(vfs_write(file, output, 1) == 1);
     assert(vfs_close(file) == 0);
     assert(capyai_fg_store_read(&reader, CAPYAI_FG_WEIGHTS, 0, output, 1) != 0);
+    /* Simulate a full disposable volume after the already-active pack was
+     * damaged. Rebuild the allocation map from live inodes after the check. */
+    assert(buffer_cache_sync(&disk) == 0);
+    for (uint32_t block = geometry.bmap_start; block < geometry.imap_start; ++block) {
+        assert(disk_write(&backing, block, full_map) == 0);
+        buffer_cache_invalidate_range(&disk, block, 1u);
+    }
+    assert(capyai_fg_store_stage(fetch, &source, buffer, capacity) == CAPYAI_FG_STAGE_CAPACITY);
+    assert(source.requests == requests_before_repair);
+    assert(!capyai_fg_store_ready());
+    assert(fsck_repair(&disk, &checked) == 0 && checked.repaired);
     assert(capyai_fg_store_stage(fetch, &source, buffer, capacity) == CAPYAI_FG_STAGE_OK);
     assert(source.requests == 148);
     assert(capyai_fg_store_open(&reader, buffer, capacity) == 0);

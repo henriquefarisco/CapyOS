@@ -147,11 +147,27 @@ static int capyai_typed_dispatch(void *opaque,
                                  const struct capy_ai_output *tool_call,
                                  char *detail, size_t detail_size) {
     if (!tool_call) return 127;
-    if (capyai_action_equal(tool_call->action, "file_create") ||
+    if (capyai_action_equal(tool_call->action, "file_read") ||
+        capyai_action_equal(tool_call->action, "dir_list") ||
+        capyai_action_equal(tool_call->action, "dir_find") ||
+        capyai_action_equal(tool_call->action, "dir_create") ||
+        capyai_action_equal(tool_call->action, "dir_delete") ||
+        capyai_action_equal(tool_call->action, "file_create") ||
         capyai_action_equal(tool_call->action, "file_edit_text") ||
-        capyai_action_equal(tool_call->action, "file_move")) {
+        capyai_action_equal(tool_call->action, "file_move") ||
+        capyai_action_equal(tool_call->action, "file_copy") ||
+        capyai_action_equal(tool_call->action, "file_delete")) {
         return capyai_native_file_dispatch(opaque, tool_call, detail,
                                            detail_size);
+    }
+    if (capyai_action_equal(tool_call->action, "net_status") ||
+        capyai_action_equal(tool_call->action, "pkg_list") ||
+        capyai_action_equal(tool_call->action, "pkg_install") ||
+        capyai_action_equal(tool_call->action, "pkg_remove") ||
+        capyai_action_equal(tool_call->action, "system_info") ||
+        capyai_action_equal(tool_call->action, "system_customize")) {
+        return capyai_native_ops_dispatch(opaque, tool_call, detail,
+                                          detail_size);
     }
     return capyai_native_system_dispatch(opaque, tool_call, detail,
                                          detail_size);
@@ -271,14 +287,53 @@ static int capyai_model_smoke(int stage) {
                          (uint32_t)hash[2] << 16 | (uint32_t)hash[3] << 24;
     bins[gram % CAPYAI_FG_LEXICAL_BINS] = gram > UINT32_C(2147483648) ? 1 : -1;
     const uint32_t flags = (1u << 5) | (1u << 8) | (1u << 12);
-    if (capyai_fg_infer(greeting, sizeof(greeting) - 1, bins, flags, rank) != 0) {
+    struct capyai_fg_runtime_stats st;
+    uint32_t infer1_ticks = 0u, infer2_ticks = 0u;
+    capyai_fg_window_opened();
+    if (capyai_fg_warmup() != 0) {
+        capyai_fg_window_closed();
         shell_print("[capyai-model-smoke] worker failed\n");
         return 1;
     }
-    if (rank[0] != 10) {
+    if (capyai_fg_infer(greeting, sizeof(greeting) - 1, bins, flags, rank) != 0) {
+        capyai_fg_window_closed();
+        shell_print("[capyai-model-smoke] worker failed\n");
+        return 1;
+    }
+    if (rank[0] != 19u) {
+        capyai_fg_window_closed();
         shell_print("[capyai-model-smoke] wrong rank\n");
         return 1;
     }
+    capyai_fg_stats_get(&st);
+    infer1_ticks = (uint32_t)st.last_infer_ticks;
+    if (capyai_fg_infer(greeting, sizeof(greeting) - 1, bins, flags, rank) != 0) {
+        capyai_fg_window_closed();
+        shell_print("[capyai-model-smoke] worker failed\n");
+        return 1;
+    }
+    if (rank[0] != 19u) {
+        capyai_fg_window_closed();
+        shell_print("[capyai-model-smoke] wrong rank\n");
+        return 1;
+    }
+    capyai_fg_stats_get(&st);
+    infer2_ticks = (uint32_t)st.last_infer_ticks;
+    capyai_fg_window_closed();
+    capyai_fg_stats_get(&st);
+    shell_print("[capyai-model-smoke] telemetry pre_open_mib=");
+    shell_print_number((uint32_t)(st.pre_open_free_bytes / (1024u * 1024u)));
+    shell_print(" warm_mib=");
+    shell_print_number((uint32_t)(st.warm_free_bytes / (1024u * 1024u)));
+    shell_print(" post_close_mib=");
+    shell_print_number((uint32_t)(st.post_close_free_bytes / (1024u * 1024u)));
+    shell_print(" warmup_ticks=");
+    shell_print_number((uint32_t)st.warmup_ticks);
+    shell_print(" infer1_ticks=");
+    shell_print_number(infer1_ticks);
+    shell_print(" infer2_ticks=");
+    shell_print_number(infer2_ticks);
+    shell_newline();
     shell_print("[capyai-model-smoke] ring3 no_action OK\n");
     return 0;
 }
@@ -293,6 +348,13 @@ static int cmd_capyai(struct shell_context *ctx, int argc, char **argv) {
         return capyai_model_smoke(1);
     if (argc == 2 && shell_string_equal(argv[1], "--model-read-smoke"))
         return capyai_model_smoke(0);
+#ifndef CAPYOS_PROFILE_CORE_ONLY
+    if (argc == 2 && shell_string_equal(argv[1], "--gui-plan-smoke")) {
+        capyai_chat_gui_plan_smoke_arm();
+        (void)desktop_launch_capyai();
+        return desktop_runtime_start(ctx);
+    }
+#endif
 #endif
 
     if (shell_help_requested(argc, argv)) {

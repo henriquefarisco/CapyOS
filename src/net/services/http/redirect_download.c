@@ -54,17 +54,12 @@ int http_status_is_redirect(int status) {
          status == 307 || status == 308;
 }
 
-static int http_get_following(const char *url, struct http_response *resp,
-                              int require_tls, http_progress_fn progress,
-                              void *ctx) {
+static int http_get_following_ex(const char *url, struct http_response *resp,
+                                 int require_tls, uint8_t *direct_buf,
+                                 size_t direct_cap, http_progress_fn progress,
+                                 void *ctx) {
   if (!url || !resp) return http_fail(HTTP_ERR_INVALID_ARGUMENT);
 
-  /* All three of these would push the kernel stack frame past the
-   * 16 KiB per-task budget on x86_64 once HTTP_MAX_PATH and
-   * HTTP_MAX_URL grew to 2048: `struct http_request` alone is
-   * ~7.4 KiB, two HTTP_MAX_URL char buffers add another 4 KiB, and
-   * the nested `http_request()` call needs ~4 KiB more for its own
-   * request_buf. Allocate on the heap and free on every exit. */
   struct http_request *req = (struct http_request *)kmalloc(sizeof(*req));
   char *next_url = (char *)kmalloc(HTTP_MAX_URL);
   char *resolved = (char *)kmalloc(HTTP_MAX_URL);
@@ -85,6 +80,11 @@ static int http_get_following(const char *url, struct http_response *resp,
     http_memset(req, 0, sizeof(*req));
     req->method = HTTP_GET;
     req->timeout_ms = 60000;
+    http_strcpy(req->headers[0].name, "Connection", sizeof(req->headers[0].name));
+    http_strcpy(req->headers[0].value, "keep-alive", sizeof(req->headers[0].value));
+    req->header_count = 1u;
+    req->direct_body_buf = direct_buf;
+    req->direct_body_cap = direct_cap;
 
     result = http_parse_url(next_url, req->host, HTTP_MAX_HOST, req->path, HTTP_MAX_PATH,
                             &req->port, &req->use_tls);
@@ -138,7 +138,7 @@ out:
 }
 
 int http_get(const char *url, struct http_response *resp) {
-  return http_get_following(url, resp, 0, NULL, NULL);
+  return http_get_following_ex(url, resp, 0, NULL, 0u, NULL, NULL);
 }
 
 static int http_download_following(const char *url, uint8_t *buffer, size_t buffer_size,
@@ -151,7 +151,8 @@ static int http_download_following(const char *url, uint8_t *buffer, size_t buff
   struct http_response *resp = kmalloc(sizeof(*resp));
   if (!resp) return http_fail(HTTP_ERR_NO_MEMORY);
 
-  int rc = http_get_following(url, resp, require_tls, progress, ctx);
+  int rc = http_get_following_ex(url, resp, require_tls, buffer, buffer_size,
+                                 progress, ctx);
   if (rc == 0) {
     if (!require_tls) g_http_last_status_code = resp->status_code;
     if (resp->status_code != 200) {
@@ -159,7 +160,9 @@ static int http_download_following(const char *url, uint8_t *buffer, size_t buff
     } else if (resp->body_len > buffer_size) {
       rc = http_fail(HTTP_ERR_DESTINATION_TOO_SMALL);
     } else {
-      if (resp->body && resp->body_len > 0) http_memcpy(buffer, resp->body, resp->body_len);
+      if (!resp->body_in_direct_buf && resp->body && resp->body_len > 0) {
+        http_memcpy(buffer, resp->body, resp->body_len);
+      }
       if (out_len) *out_len = resp->body_len;
     }
     http_response_free(resp);
@@ -180,6 +183,12 @@ int http_download_https(const char *url, uint8_t *buffer, size_t buffer_size,
   return http_download_following(url, buffer, buffer_size, out_len, 1, NULL, NULL);
 }
 
+int http_download_https_progress(const char *url, uint8_t *buffer,
+                                 size_t buffer_size, size_t *out_len,
+                                 http_progress_fn cb, void *ctx) {
+  return http_download_following(url, buffer, buffer_size, out_len, 1, cb, ctx);
+}
+
 int http_download_progress(const char *url, uint8_t *buffer,
                            size_t buffer_size, size_t *out_len,
                            http_progress_fn cb, void *ctx) {
@@ -188,11 +197,13 @@ int http_download_progress(const char *url, uint8_t *buffer,
 
 void http_response_free(struct http_response *resp) {
   if (resp) {
-    if (resp->body) {
+    if (resp->body && !resp->body_in_direct_buf) {
       kfree(resp->body);
-      resp->body = NULL;
     }
+    resp->body = NULL;
     resp->body_len = 0;
+    resp->body_in_direct_buf = 0;
+    resp->http_minor_version = 0;
     resp->content_length = 0;
     resp->content_length_present = 0;
     resp->connection_close = 0;

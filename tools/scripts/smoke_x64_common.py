@@ -339,6 +339,9 @@ def boot_with_session(
     cpu_model: str | None = None,
     cpu_cores: int = 1,
     cpu_threads: int = 1,
+    acpi_tables: tuple[Path, ...] = (),
+    qmp_port: int | None = None,
+    enable_s3: bool = False,
 ) -> SmokeSession:
     port = choose_free_port()
     cmd = make_qemu_cmd(
@@ -361,6 +364,9 @@ def boot_with_session(
         cpu_model=cpu_model,
         cpu_cores=cpu_cores,
         cpu_threads=cpu_threads,
+        acpi_tables=acpi_tables,
+        qmp_port=qmp_port,
+        enable_s3=enable_s3,
     )
     print("[info] QEMU command:", cmd, flush=True)
     session = SmokeSession(

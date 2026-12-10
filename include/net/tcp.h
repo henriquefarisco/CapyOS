@@ -23,12 +23,21 @@
 #define TCP_STATE_LAST_ACK    9
 #define TCP_STATE_TIME_WAIT   10
 
-#define TCP_MSS_DEFAULT  1460
-#define TCP_WINDOW_SIZE  65535
-#define TCP_MAX_RETRIES  5
-#define TCP_RTO_INIT_MS  1000
-#define TCP_RTO_MAX_MS   60000
-#define TCP_MAX_CONNECTIONS 8
+#define TCP_MSS_DEFAULT        1460
+#define TCP_WINDOW_SIZE        65535
+#define TCP_RECV_BUF_DEFAULT   (512u * 1024u)
+#define TCP_SEND_BUF_SIZE      16384u
+#define TCP_RCV_WSCALE_DEFAULT 4u
+#define TCP_OOO_MAX_SPANS      32u
+#define TCP_MAX_RETRIES        5
+#define TCP_RTO_INIT_MS        1000
+#define TCP_RTO_MAX_MS         60000
+#define TCP_MAX_CONNECTIONS    8
+
+struct tcp_ooo_span {
+  uint32_t seq;
+  uint32_t len;
+};
 
 struct tcp_header {
   uint16_t src_port;
@@ -66,6 +75,16 @@ struct tcp_connection {
   uint32_t recv_len;
   uint32_t recv_cap;
   uint32_t recv_head;
+  uint32_t recv_mask;
+  uint32_t last_ack_wnd;
+  uint8_t  rcv_wscale;
+  uint8_t  snd_wscale;
+  uint8_t  wscale_enabled;
+  uint8_t  pending_ack_segs;
+  uint8_t  ooo_count;
+  uint8_t  fin_received;
+  uint32_t fin_seq;
+  struct tcp_ooo_span ooo[TCP_OOO_MAX_SPANS];
   int socket_fd;
   int active;
 };
@@ -92,5 +111,7 @@ void tcp_stats_get(struct tcp_stats *out);
 int tcp_connection_state(int conn_id);
 size_t tcp_available(int conn_id);
 int tcp_retransmit_syn(int conn_id);
+void tcp_flush_acks(void);
+int tcp_is_healthy_idle(int conn_id);
 
 #endif /* NET_TCP_H */

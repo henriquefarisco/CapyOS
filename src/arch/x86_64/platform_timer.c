@@ -134,11 +134,46 @@ void x64_platform_timer_init(int native_runtime_ready) {
 
 int x64_platform_timer_active(void) { return g_platform_timer_active; }
 
+void x64_platform_timer_suspend(void) {
+  if (!g_platform_timer_active) return;
+  if (g_lapic_timer_ready) {
+    apic_timer_stop();
+  } else if (g_pit_programmed) {
+    x64_irq_mask(0);
+  }
+}
+
+void x64_platform_timer_resume(void) {
+  if (g_lapic_timer_ready) {
+    apic_init();
+    if (g_platform_timer_active && apic_available()) {
+      apic_timer_start(g_pit_hz ? g_pit_hz : 100u);
+    }
+    return;
+  }
+  if (g_pit_programmed) {
+    uint32_t hz = g_pit_hz ? g_pit_hz : 100u;
+    uint16_t divisor = (uint16_t)(PIT_INPUT_HZ / hz);
+    if (divisor == 0u) divisor = 1u;
+    outb_local(PIT_CMD, 0x34u);
+    outb_local(PIT_CH0, (uint8_t)(divisor & 0xFFu));
+    outb_local(PIT_CH0, (uint8_t)(divisor >> 8));
+    if (g_platform_timer_active) {
+      x64_irq_unmask(0);
+    }
+  }
+}
+
 int x64_platform_timer_start_scheduler(void) {
 #ifdef CAPYOS_PREEMPTIVE_SCHEDULER
   uint64_t flags;
   if (!x64_platform_tables_active() || !scheduler_running() || !task_current()) {
     return -1;
+  }
+  if (!g_lapic_timer_ready && apic_available()) {
+    g_pit_programmed = 0;
+    g_lapic_timer_ready = 1;
+    g_pit_hz = 100u;
   }
   if (g_lapic_timer_ready) {
     if (!apic_available()) {

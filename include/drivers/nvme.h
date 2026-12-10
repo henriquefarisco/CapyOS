@@ -5,6 +5,7 @@
 #define NVME_H
 
 #include <stdint.h>
+#include "kernel/spinlock.h"
 
 /* NVMe controller registers (offsets from BAR0) */
 #define NVME_CAP 0x0000     /* Controller Capabilities (64-bit) */
@@ -115,7 +116,7 @@ struct nvme_device {
   uint8_t io_queue_quarantined;
   uint8_t flush_indeterminate;
   volatile int io_busy;
-  volatile int operation_busy;
+  struct mutex op_lock;
 };
 
 /* Initialize NVMe subsystem. Returns 0 on success. */

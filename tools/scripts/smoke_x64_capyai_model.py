@@ -39,27 +39,29 @@ def boot_and_rank(args, disk, code, variables, stage):
     )
     try:
         if stage:
-            maybe_run_first_boot_setup(session, args.boot_timeout, USER, PASSWORD, "us")
+            setup_start = time.monotonic()
+            setup_result = maybe_run_first_boot_setup(
+                session,
+                args.boot_timeout,
+                USER,
+                PASSWORD,
+                "us",
+                module_profile="full" if args.automatic else "basic",
+            )
+            if args.automatic:
+                if setup_result != "rebooted" or "[modules] FunctionGemma bundle ready." not in session.text_since(0):
+                    raise RuntimeError(
+                        f"full first-boot did not synchronously finish FunctionGemma ({setup_result})"
+                    )
+                print(f"[ok] authenticated Full first-boot delivery in {time.monotonic() - setup_start:.1f}s")
+                return
         mode = login(session, args.boot_timeout, USER, PASSWORD, allow_desktop=True)
         ensure_shell_after_login(session, args.boot_timeout, mode)
         mark = session.marker()
         start = time.monotonic()
         if stage:
-            run_cmd(session, "net-mode dhcp", args.boot_timeout, expect="network mode changed to dhcp")
-            if args.automatic:
-                observed = session.wait_for_any(
-                    [DELIVERY_OK, "[capyai-model] Staging incomplete", "KERNEL PANIC"],
-                    timeout=args.stage_timeout, start_at=mark,
-                )
-                if observed != DELIVERY_OK:
-                    raise RuntimeError(f"background delivery: {observed}")
-                print(f"[ok] authenticated background delivery in {time.monotonic() - start:.1f}s")
-                mark = session.marker()
-                start = time.monotonic()
-                session.send_line("capyai --model-read-smoke")
-            else:
-                mark = session.marker()
-                session.send_line("capyai --model-stage-smoke")
+            mark = session.marker()
+            session.send_line("capyai --model-stage-smoke")
         else:
             session.send_line("capyai --model-read-smoke")
         observed = session.wait_for_any(
@@ -72,6 +74,7 @@ def boot_and_rank(args, disk, code, variables, stage):
             raise RuntimeError("model rank observed without a sealed store")
         print(f"[ok] {name} inference in {time.monotonic() - start:.1f}s")
         if not stage:
+            session.wait_for(">~> ", timeout=args.boot_timeout, start_at=mark)
             check_assistant(session, args.boot_timeout)
     finally:
         session.stop()
@@ -90,10 +93,42 @@ def check_assistant(session, timeout):
         observed = session.wait_for_any([result, "KERNEL PANIC"], timeout=timeout, start_at=mark)
         if observed != result:
             raise RuntimeError(f"assistant: {observed}")
+        session.wait_for(">~> ", timeout=timeout, start_at=mark)
     mark = session.marker()
     session.send_line("print-file nota.txt")
     session.wait_for("primeira\nsegunda\nterceira", timeout=timeout, start_at=mark,
                      ignore_line_breaks=True)
+    session.wait_for(">~> ", timeout=timeout, start_at=mark)
+    mark = session.marker()
+    session.send_line("capyai --yes 'Copie nota.txt para copia.txt.'")
+    observed = session.wait_for_any(["arquivo copiado: ", "KERNEL PANIC"],
+                                    timeout=timeout, start_at=mark)
+    if observed != "arquivo copiado: ":
+        raise RuntimeError(f"assistant copy: {observed}")
+    session.wait_for(">~> ", timeout=timeout, start_at=mark)
+    mark = session.marker()
+    session.send_line("print-file copia.txt")
+    session.wait_for("primeira\nsegunda\nterceira", timeout=timeout, start_at=mark,
+                     ignore_line_breaks=True)
+    session.wait_for(">~> ", timeout=timeout, start_at=mark)
+    mark = session.marker()
+    session.send_line("capyai --gui-plan-smoke")
+    observed = session.wait_for_any(
+        [
+            "[capyai-gui-plan-smoke] TaskPlan v1 3-step verified OK",
+            "[capyai-gui-plan-smoke] preload FAIL",
+            "[capyai-gui-plan-smoke] exec FAIL",
+            "KERNEL PANIC",
+        ],
+        timeout=timeout,
+        start_at=mark,
+    )
+    if observed != "[capyai-gui-plan-smoke] TaskPlan v1 3-step verified OK":
+        raise RuntimeError(f"gui-plan-smoke: {observed}")
+    session.wait_for("[desktop] session stopped", timeout=timeout, start_at=mark)
+    session.wait_for(">~> ", timeout=timeout, start_at=mark)
+    run_cmd(session, "list projetos", timeout, expect="resumo.txt")
+    run_cmd(session, "print-file projetos/resumo.txt", timeout, expect="entrega pronta")
 
 
 def main():
@@ -108,7 +143,7 @@ def main():
     parser.add_argument("--boot-timeout", type=float, default=180)
     parser.add_argument("--stage-timeout", type=float, default=900)
     parser.add_argument("--automatic", action="store_true",
-                        help="Serve flattened assets and wait for background delivery")
+                        help="Serve flattened assets and verify synchronous Full first-boot delivery")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
     args.bundle = args.bundle.resolve(strict=True)

@@ -3,6 +3,7 @@
  * Adapted from 32-bit version for x86_64 kernel.
  */
 #include "core/kcon.h"
+#include "kernel/spinlock.h"
 #include "memory/kmem.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -29,6 +30,7 @@ static uint8_t kheap[KHEAP_SIZE] __attribute__((aligned(ALIGN)));
 static struct header *free_list = NULL;
 static int kmem_oom_warning = 0;
 static int g_kmem_initialized = 0;
+static struct spinlock g_kmem_lock = SPINLOCK_INIT;
 
 static void kmem_dbgcon_putc(uint8_t c) {
   __asm__ volatile("outb %0, $0xE9" : : "a"(c));
@@ -42,13 +44,26 @@ static void kmem_dbgcon_hex8(uint8_t v) {
 }
 
 static void memzero_internal(void *ptr, size_t len) {
+  uintptr_t addr = (uintptr_t)ptr;
   volatile uint8_t *p = (volatile uint8_t *)ptr;
+  while (len > 0 && (addr & 7u) != 0u) {
+    *p++ = 0;
+    addr++;
+    len--;
+  }
+  volatile uint64_t *w = (volatile uint64_t *)p;
+  while (len >= 8u) {
+    *w++ = 0ULL;
+    len -= 8u;
+  }
+  p = (volatile uint8_t *)w;
   while (len--) {
     *p++ = 0;
   }
 }
 
 void kinit(void) {
+  spinlock_init(&g_kmem_lock);
   free_list = (struct header *)kheap;
   free_list->size = KHEAP_SIZE - sizeof(struct header);
   free_list->next = NULL;
@@ -74,15 +89,21 @@ void *kalloc(size_t size) {
 
   /* Align size */
   size_t aligned_size = (size + (ALIGN - 1)) & ~(ALIGN - 1);
+  void *ptr = NULL;
+  size_t zero_size = 0;
+  int corrupted = 0;
+  uint8_t bad_magic = 0;
+  int emit_oom = 0;
+  uint64_t flags = 0;
 
+  spin_lock_irqsave(&g_kmem_lock, &flags);
   struct header *curr = free_list;
 
   while (curr) {
     if (curr->magic != HEADER_MAGIC) {
-      kmem_dbgcon_putc('C');
-      kmem_dbgcon_hex8(curr->magic);
-      K_ERROR("kmem", "Heap corruption detected!");
-      return NULL;
+      corrupted = 1;
+      bad_magic = curr->magic;
+      break;
     }
 
     if (curr->is_free && curr->size >= aligned_size) {
@@ -101,19 +122,32 @@ void *kalloc(size_t size) {
       }
 
       curr->is_free = 0;
-
-      /* Zero-initialize for security */
-      void *ptr = (void *)((uint8_t *)curr + sizeof(struct header));
-      memzero_internal(ptr, curr->size);
-
-      return ptr;
+      ptr = (void *)(curr + 1);
+      zero_size = curr->size;
+      break;
     }
     curr = curr->next;
   }
 
-  if (!kmem_oom_warning) {
-    kmem_dbgcon_putc('O');
+  if (!ptr && !corrupted && !kmem_oom_warning) {
     kmem_oom_warning = 1;
+    emit_oom = 1;
+  }
+  spin_unlock_irqrestore(&g_kmem_lock, flags);
+
+  if (corrupted) {
+    kmem_dbgcon_putc('C');
+    kmem_dbgcon_hex8(bad_magic);
+    K_ERROR("kmem", "Heap corruption detected!");
+    return NULL;
+  }
+  if (ptr) {
+    /* Zero outside g_kmem_lock so IRQs and higher-priority tasks stay responsive. */
+    memzero_internal(ptr, zero_size);
+    return ptr;
+  }
+  if (emit_oom) {
+    kmem_dbgcon_putc('O');
     K_ERROR("kmem", "Out of memory!");
   }
   return NULL;
@@ -125,34 +159,42 @@ void kfree(void *ptr) {
   if (!g_kmem_initialized)
     return;
 
+  uint64_t flags = 0;
+  int bad_magic = 0;
+  spin_lock_irqsave(&g_kmem_lock, &flags);
   struct header *blk =
       (struct header *)((uint8_t *)ptr - sizeof(struct header));
 
   if (blk->magic != HEADER_MAGIC) {
-    K_ERROR("kmem", "Double free or corruption!");
-    return;
-  }
+    bad_magic = 1;
+  } else {
+    blk->is_free = 1;
 
-  blk->is_free = 1;
-
-  /* Coalesce adjacent free blocks */
-  struct header *curr = free_list;
-  while (curr && curr->next) {
-    if (curr->is_free && curr->next->is_free) {
-      /* Check physical adjacency */
-      if ((uint8_t *)curr + sizeof(struct header) + curr->size ==
-          (uint8_t *)curr->next) {
-        curr->size += sizeof(struct header) + curr->next->size;
-        curr->next = curr->next->next;
-        continue;
+    /* Coalesce adjacent free blocks */
+    struct header *curr = free_list;
+    while (curr && curr->next) {
+      if (curr->is_free && curr->next->is_free) {
+        /* Check physical adjacency */
+        if ((uint8_t *)(curr + 1) + curr->size == (uint8_t *)curr->next) {
+          curr->size += sizeof(struct header) + curr->next->size;
+          curr->next = curr->next->next;
+          continue;
+        }
       }
+      curr = curr->next;
     }
-    curr = curr->next;
+  }
+  spin_unlock_irqrestore(&g_kmem_lock, flags);
+
+  if (bad_magic) {
+    K_ERROR("kmem", "Double free or corruption!");
   }
 }
 
 size_t kheap_used(void) {
   size_t used = 0;
+  uint64_t flags = 0;
+  spin_lock_irqsave(&g_kmem_lock, &flags);
   struct header *curr = free_list;
   while (curr) {
     if (!curr->is_free) {
@@ -160,6 +202,7 @@ size_t kheap_used(void) {
     }
     curr = curr->next;
   }
+  spin_unlock_irqrestore(&g_kmem_lock, flags);
   return used;
 }
 

@@ -580,7 +580,9 @@ def main() -> int:
             boot1.stop()
         if args.require_module_install:
             boot1_text = boot1_log.read_text(encoding="latin-1", errors="replace")
-            if marker_written or not module_install_completed(boot1_text):
+            if marker_written or not module_install_completed(
+                boot1_text, require_model=args.module_profile == "full"
+            ):
                 raise RuntimeError("required VMware module installation did not complete and reboot")
         if not marker_written:
             marker_session_used = True

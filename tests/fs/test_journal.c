@@ -9,6 +9,7 @@
 #define JOURNAL_TEST_BLOCKS     64u
 
 struct mem_backend {
+  int fail_header_write;
   uint32_t block_size;
   uint32_t block_count;
   uint8_t *data;
@@ -24,6 +25,7 @@ static int mem_read(void *ctx, uint32_t block_no, void *buffer) {
 static int mem_write(void *ctx, uint32_t block_no, const void *buffer) {
   struct mem_backend *m = (struct mem_backend *)ctx;
   if (!m || !buffer || block_no >= m->block_count) return -1;
+  if (m->fail_header_write && block_no == 0) return -1;
   memcpy(m->data + (size_t)block_no * m->block_size, buffer, m->block_size);
   return 0;
 }
@@ -197,6 +199,13 @@ static int test_checkpoint_clears_replay(void) {
   fails += expect_true(journal_needs_replay(&j) != 0,
                        "journal should need replay after commit");
 
+  const struct journal_superblock previous = j.sb;
+  g_mem.fail_header_write = 1;
+  fails += expect_true(journal_checkpoint(&j) != 0, "failed checkpoint must report error");
+  g_mem.fail_header_write = 0;
+  fails += expect_true(journal_needs_replay(&j) && j.dirty &&
+                       memcmp(&previous, &j.sb, sizeof(previous)) == 0,
+                       "failed checkpoint must retain the replay range for retry");
   fails += expect_true(journal_checkpoint(&j) == 0,
                        "journal_checkpoint should succeed");
 

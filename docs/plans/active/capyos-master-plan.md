@@ -1065,9 +1065,11 @@ Gates do loader sem UART (QEMU/VMware) e instalacao limpa basic/core com
 reboot/persistencia no VMware tambem passaram na mesma ISO.
 [Artefatos, hashes, reproducao e limites](../../operations/etapa11-acpi-power-20261117.md).
 Esta fundacao nao fecha os criterios de bateria, WiFi ou suspend abaixo.
-Proxima fatia: provider limitado de avaliacao AML/ACPI para leitura real de
-bateria/thermal, antes da integracao com o tray do CapyUI. A Etapa 12 continua
-bloqueada ate o aceite completo da Etapa 11.
+
+**Entrega local 11B + 11C (2026-12-07):** descoberta estendida (`DSDT` + ate 16 `SSDT`s + `ECDT`), indexador e avaliador AML ACPI 6.6 limitado (`SystemIO`, `EmbeddedControl`, `SystemMemory` fail-closed), driver EC somente leitura (`PNP0C09`/`ECDT`), provedores reais de `PNP0C0A` (`_STA`/`_BIF`/`_BIX`/`_BST`), `ACPI0003` (`_PSR`) e `ThermalZone` (`_TMP`/`_CRT`/`_HOT`/`_PSV`), `power-status` atualizado e badge de bateria no tray do `CapyUI` (`desktop.c`, `taskbar.c`, `taskbar_display_list.c`). Validado com 358 checks focados ASan/UBSan (`acpi_tables` 269, `acpi_aml` 14, `acpi_ec_battery` 41, `taskbar_battery_tray` 16, `uefi_acpi` 15, `acpi_ssdt_fixture` 3), `CapyUI validate + lint-desktop-session`, `make test TOOLCHAIN64=elf`, build `all64`/`iso-uefi`, dois boots QEMU sem hardware (indisponibilidade honesta), dois boots QEMU com `-acpitable` SSDT lendo `SystemIO` `0x0608` ao vivo (bateria/AC/thermal atualizando entre amostras) e dois cold boots no VMware Workstation (`Total running VMs: 0`). [Artefatos, hashes, logs e limites](../../operations/etapa11b-acpi-aml-battery-20261207.md).
+
+**Entrega local 11D (2026-12-09):** descoberta validada de `FACS` / `pm1a_event` / `pm1b_event`, extracao de `_S3_`, selecao de pagina baixa de wake (`0x10000..0x8F000`), trampolim real->protected->long (`s3_wake.S`), save/restore de registradores de sistema/MSRs/FXSAVE/TSS, retomada PIC/timer e restauracao de PCI `BAR5` / portas AHCI (`ahci_resume`). Validado em QEMU/OVMF com `QMP SUSPEND` -> `system_wakeup` -> `WAKEUP` -> shell interativo sem reboot, escrita `/tmp/s3_after.txt` pos-S3 e persistencia apos reboot frio (`smoke-x64-qemu-acpi-s3`), ASan/UBSan (`37` checks `[acpi-s3]`) e suite `make -j8 test` completa. [Artefatos, hashes e limites](../../operations/etapa11d-acpi-s3-suspend-20261209.md).
+**Pendencia documentada:** o teste em hardware fisico real com bateria permanece adiado conforme decisao anterior (`2026-12-07`), e o aceite em VMware/laptop real do S3 + driver WiFi 802.11 / WPA2/WPA3 seguem abertos na Etapa 11. A Etapa 12 continua bloqueada ate o aceite completo da Etapa 11.
 
 **ROI:** muito alto — exigência para uso fora do laboratório.
 
@@ -1081,7 +1083,7 @@ bloqueada ate o aceite completo da Etapa 11.
 ### Critérios de aceite
 
 - [ ] WiFi conecta a rede WPA2 com DHCP funcional.
-- [ ] ACPI battery aparece no system tray com nível atualizando.
+- [ ] ACPI battery aparece no system tray com nível atualizando (em 11B+11C: comprovado em host ASan/UBSan + QEMU `-acpitable` SSDT ao vivo; teste em hardware fisico real explicitamente bypassado/adiado pelo operador em `2026-12-07`, permanecendo como pendencia documentada ate validacao em laptop fisico).
 - [ ] Suspend/resume preserva sessão em VMware.
 
 ### Gates externos recomendados

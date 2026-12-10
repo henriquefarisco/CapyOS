@@ -357,6 +357,7 @@ int system_login(struct session_context *session,
                             "Presiona ENTER para intentar nuevamente: "),
                         retry_setup, sizeof(retry_setup), 0);
   }
+  (void)first_boot_ensure_ai_model_ready(language);
   const char *proc_login = "autenticacao de usuario";
   config_log_process_begin(proc_login);
   config_log_process_begin_success(proc_login);

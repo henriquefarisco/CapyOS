@@ -31,9 +31,10 @@
 
 #include "kernel/log/klog.h"
 #ifndef UNIT_TEST
-#include "kernel/scheduler.h"
+#include "kernel/spinlock.h"
 #endif
 #include "memory/kmem.h"
+#include "security/internal/aes_tables.h"
 #include "security/internal/crypt_internal.h"
 
 /* Slice 3E.4.C (2026-05-25) — `dbg_putc`/`dbg_puts`/`dbg_hex32`
@@ -56,9 +57,11 @@ static uint32_t crypt_be32(const uint8_t *buf) {
 #define AES_256_ROUNDKEY_SIZE 240
 #define AES_256_NR 14
 #define CRYPT_MAX_BLOCK_SIZE 4096
+#define CRYPT_RUN_MAX_BLOCKS 16u
 
 struct aes_ctx {
-  uint8_t round_key[AES_256_ROUNDKEY_SIZE];
+  uint32_t rk_enc[60];
+  uint32_t rk_dec[60];
 };
 
 struct crypt_device {
@@ -68,310 +71,233 @@ struct crypt_device {
   struct aes_ctx tweak_ctx;
   // Scratch buffer to avoid large stack allocations (kernel stack is small)
   uint8_t scratch[CRYPT_MAX_BLOCK_SIZE];
-  volatile int operation_busy;
+  uint8_t *run_scratch;
+#ifndef UNIT_TEST
+  struct mutex op_lock;
+#endif
 };
 
-static const uint8_t sbox[256] = {
-    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b,
-    0xfe, 0xd7, 0xab, 0x76, 0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0,
-    0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0, 0xb7, 0xfd, 0x93, 0x26,
-    0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
-    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2,
-    0xeb, 0x27, 0xb2, 0x75, 0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0,
-    0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84, 0x53, 0xd1, 0x00, 0xed,
-    0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
-    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f,
-    0x50, 0x3c, 0x9f, 0xa8, 0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5,
-    0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2, 0xcd, 0x0c, 0x13, 0xec,
-    0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
-    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14,
-    0xde, 0x5e, 0x0b, 0xdb, 0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c,
-    0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79, 0xe7, 0xc8, 0x37, 0x6d,
-    0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
-    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f,
-    0x4b, 0xbd, 0x8b, 0x8a, 0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e,
-    0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e, 0xe1, 0xf8, 0x98, 0x11,
-    0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
-    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f,
-    0xb0, 0x54, 0xbb, 0x16};
+static inline uint32_t aes_sub_word(uint32_t w) {
+  return (uint32_t)sbox[(uint8_t)w] |
+         ((uint32_t)sbox[(uint8_t)(w >> 8)] << 8) |
+         ((uint32_t)sbox[(uint8_t)(w >> 16)] << 16) |
+         ((uint32_t)sbox[(uint8_t)(w >> 24)] << 24);
+}
 
-static const uint8_t rsbox[256] = {
-    0x52, 0x09, 0x6a, 0xd5, 0x30, 0x36, 0xa5, 0x38, 0xbf, 0x40, 0xa3, 0x9e,
-    0x81, 0xf3, 0xd7, 0xfb, 0x7c, 0xe3, 0x39, 0x82, 0x9b, 0x2f, 0xff, 0x87,
-    0x34, 0x8e, 0x43, 0x44, 0xc4, 0xde, 0xe9, 0xcb, 0x54, 0x7b, 0x94, 0x32,
-    0xa6, 0xc2, 0x23, 0x3d, 0xee, 0x4c, 0x95, 0x0b, 0x42, 0xfa, 0xc3, 0x4e,
-    0x08, 0x2e, 0xa1, 0x66, 0x28, 0xd9, 0x24, 0xb2, 0x76, 0x5b, 0xa2, 0x49,
-    0x6d, 0x8b, 0xd1, 0x25, 0x72, 0xf8, 0xf6, 0x64, 0x86, 0x68, 0x98, 0x16,
-    0xd4, 0xa4, 0x5c, 0xcc, 0x5d, 0x65, 0xb6, 0x92, 0x6c, 0x70, 0x48, 0x50,
-    0xfd, 0xed, 0xb9, 0xda, 0x5e, 0x15, 0x46, 0x57, 0xa7, 0x8d, 0x9d, 0x84,
-    0x90, 0xd8, 0xab, 0x00, 0x8c, 0xbc, 0xd3, 0x0a, 0xf7, 0xe4, 0x58, 0x05,
-    0xb8, 0xb3, 0x45, 0x06, 0xd0, 0x2c, 0x1e, 0x8f, 0xca, 0x3f, 0x0f, 0x02,
-    0xc1, 0xaf, 0xbd, 0x03, 0x01, 0x13, 0x8a, 0x6b, 0x3a, 0x91, 0x11, 0x41,
-    0x4f, 0x67, 0xdc, 0xea, 0x97, 0xf2, 0xcf, 0xce, 0xf0, 0xb4, 0xe6, 0x73,
-    0x96, 0xac, 0x74, 0x22, 0xe7, 0xad, 0x35, 0x85, 0xe2, 0xf9, 0x37, 0xe8,
-    0x1c, 0x75, 0xdf, 0x6e, 0x47, 0xf1, 0x1a, 0x71, 0x1d, 0x29, 0xc5, 0x89,
-    0x6f, 0xb7, 0x62, 0x0e, 0xaa, 0x18, 0xbe, 0x1b, 0xfc, 0x56, 0x3e, 0x4b,
-    0xc6, 0xd2, 0x79, 0x20, 0x9a, 0xdb, 0xc0, 0xfe, 0x78, 0xcd, 0x5a, 0xf4,
-    0x1f, 0xdd, 0xa8, 0x33, 0x88, 0x07, 0xc7, 0x31, 0xb1, 0x12, 0x10, 0x59,
-    0x27, 0x80, 0xec, 0x5f, 0x60, 0x51, 0x7f, 0xa9, 0x19, 0xb5, 0x4a, 0x0d,
-    0x2d, 0xe5, 0x7a, 0x9f, 0x93, 0xc9, 0x9c, 0xef, 0xa0, 0xe0, 0x3b, 0x4d,
-    0xae, 0x2a, 0xf5, 0xb0, 0xc8, 0xeb, 0xbb, 0x3c, 0x83, 0x53, 0x99, 0x61,
-    0x17, 0x2b, 0x04, 0x7e, 0xba, 0x77, 0xd6, 0x26, 0xe1, 0x69, 0x14, 0x63,
-    0x55, 0x21, 0x0c, 0x7d};
-
-static const uint8_t Rcon[255] = {
-    0x8d, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36, 0x6c,
-    0xd8, 0xab, 0x4d, 0x9a, 0x2f, 0x5e, 0xbc, 0x63, 0xc6, 0x97, 0x35, 0x6a,
-    0xd4, 0xb3, 0x7d, 0xfa, 0xef, 0xc5, 0x91, 0x39, 0x72, 0xe4, 0xd3, 0xbd,
-    0x61, 0xc2, 0x9f, 0x25, 0x4a, 0x94, 0x33, 0x66, 0xcc, 0x83, 0x1d, 0x3a,
-    0x74, 0xe8, 0xcb, 0x8d, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
-    0x1b, 0x36, 0x6c, 0xd8, 0xab, 0x4d, 0x9a, 0x2f, 0x5e, 0xbc, 0x63, 0xc6,
-    0x97, 0x35, 0x6a, 0xd4, 0xb3, 0x7d, 0xfa, 0xef, 0xc5, 0x91, 0x39, 0x72,
-    0xe4, 0xd3, 0xbd, 0x61, 0xc2, 0x9f, 0x25, 0x4a, 0x94, 0x33, 0x66, 0xcc,
-    0x83, 0x1d, 0x3a, 0x74, 0xe8, 0xcb, 0x8d, 0x01, 0x02, 0x04, 0x08, 0x10,
-    0x20, 0x40, 0x80, 0x1b, 0x36, 0x6c, 0xd8, 0xab, 0x4d, 0x9a, 0x2f, 0x5e,
-    0xbc, 0x63, 0xc6, 0x97, 0x35, 0x6a, 0xd4, 0xb3, 0x7d, 0xfa, 0xef, 0xc5,
-    0x91, 0x39, 0x72, 0xe4, 0xd3, 0xbd, 0x61, 0xc2, 0x9f, 0x25, 0x4a, 0x94,
-    0x33, 0x66, 0xcc, 0x83, 0x1d, 0x3a, 0x74, 0xe8, 0xcb, 0x8d, 0x01, 0x02,
-    0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36, 0x6c, 0xd8, 0xab, 0x4d,
-    0x9a, 0x2f, 0x5e, 0xbc, 0x63, 0xc6, 0x97, 0x35, 0x6a, 0xd4, 0xb3, 0x7d,
-    0xfa, 0xef, 0xc5, 0x91, 0x39, 0x72, 0xe4, 0xd3, 0xbd, 0x61, 0xc2, 0x9f,
-    0x25, 0x4a, 0x94, 0x33, 0x66, 0xcc, 0x83, 0x1d, 0x3a, 0x74, 0xe8, 0xcb,
-    0x8d, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36, 0x6c,
-    0xd8, 0xab, 0x4d, 0x9a, 0x2f, 0x5e, 0xbc, 0x63, 0xc6, 0x97, 0x35, 0x6a,
-    0xd4, 0xb3, 0x7d, 0xfa, 0xef, 0xc5, 0x91, 0x39, 0x72, 0xe4, 0xd3, 0xbd,
-    0x61, 0xc2, 0x9f, 0x25, 0x4a, 0x94, 0x33, 0x66, 0xcc, 0x83, 0x1d, 0x3a,
-    0x74, 0xe8, 0xcb};
-
-static uint8_t xtime(uint8_t x) {
-  return (uint8_t)((x << 1) ^ ((x >> 7) * 0x1b));
+static inline uint32_t aes_inv_mix_col(uint32_t w) {
+  return aes_td0[sbox[(uint8_t)w]] ^
+         aes_rotl32(aes_td0[sbox[(uint8_t)(w >> 8)]], 8u) ^
+         aes_rotl32(aes_td0[sbox[(uint8_t)(w >> 16)]], 16u) ^
+         aes_rotl32(aes_td0[sbox[(uint8_t)(w >> 24)]], 24u);
 }
 
 static void aes_key_expand(struct aes_ctx *ctx, const uint8_t *key) {
-  uint8_t tempa[4];
-  uint8_t *round_key = ctx->round_key;
-
-  for (uint8_t i = 0; i < 8; ++i) {
-    round_key[(i * 4) + 0] = key[(i * 4) + 0];
-    round_key[(i * 4) + 1] = key[(i * 4) + 1];
-    round_key[(i * 4) + 2] = key[(i * 4) + 2];
-    round_key[(i * 4) + 3] = key[(i * 4) + 3];
+  uint32_t *rk = ctx->rk_enc;
+  uint32_t *rkd = ctx->rk_dec;
+  for (uint32_t i = 0u; i < 8u; ++i) {
+    __builtin_memcpy(&rk[i], key + i * 4u, 4u);
   }
-
-  for (uint32_t i = 8; i < 4 * (AES_256_NR + 1); ++i) {
-    tempa[0] = round_key[(i - 1) * 4 + 0];
-    tempa[1] = round_key[(i - 1) * 4 + 1];
-    tempa[2] = round_key[(i - 1) * 4 + 2];
-    tempa[3] = round_key[(i - 1) * 4 + 3];
-
-    if (i % 8 == 0) {
-      uint8_t tmp = tempa[0];
-      tempa[0] = sbox[tempa[1]] ^ Rcon[i / 8];
-      tempa[1] = sbox[tempa[2]];
-      tempa[2] = sbox[tempa[3]];
-      tempa[3] = sbox[tmp];
-    } else if (i % 8 == 4) {
-      tempa[0] = sbox[tempa[0]];
-      tempa[1] = sbox[tempa[1]];
-      tempa[2] = sbox[tempa[2]];
-      tempa[3] = sbox[tempa[3]];
+  for (uint32_t i = 8u; i < 60u; ++i) {
+    uint32_t temp = rk[i - 1u];
+    if ((i & 7u) == 0u) {
+      temp = aes_sub_word((temp >> 8) | (temp << 24)) ^ aes_rcon[i >> 3];
+    } else if ((i & 7u) == 4u) {
+      temp = aes_sub_word(temp);
     }
-
-    round_key[i * 4 + 0] = round_key[(i - 8) * 4 + 0] ^ tempa[0];
-    round_key[i * 4 + 1] = round_key[(i - 8) * 4 + 1] ^ tempa[1];
-    round_key[i * 4 + 2] = round_key[(i - 8) * 4 + 2] ^ tempa[2];
-    round_key[i * 4 + 3] = round_key[(i - 8) * 4 + 3] ^ tempa[3];
+    rk[i] = rk[i - 8u] ^ temp;
+  }
+  for (uint32_t c = 0u; c < 4u; ++c) {
+    rkd[c] = rk[56u + c];
+    rkd[56u + c] = rk[c];
+  }
+  for (uint32_t r = 1u; r < AES_256_NR; ++r) {
+    uint32_t sr = AES_256_NR - r;
+    for (uint32_t c = 0u; c < 4u; ++c) {
+      rkd[r * 4u + c] = aes_inv_mix_col(rk[sr * 4u + c]);
+    }
   }
 }
 
-static void add_round_key(uint8_t *state, const uint8_t *round_key) {
-  for (uint8_t i = 0; i < 16; ++i) {
-    state[i] ^= round_key[i];
-  }
-}
+#define AES_ENC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk_p)                  \
+  do {                                                                       \
+    (t0) = aes_te0[(uint8_t)(s0)] ^                                          \
+           aes_rotl32(aes_te0[(uint8_t)((s1) >> 8)], 8u) ^                   \
+           aes_rotl32(aes_te0[(uint8_t)((s2) >> 16)], 16u) ^                 \
+           aes_rotl32(aes_te0[(uint8_t)((s3) >> 24)], 24u) ^ (rk_p)[0];      \
+    (t1) = aes_te0[(uint8_t)(s1)] ^                                          \
+           aes_rotl32(aes_te0[(uint8_t)((s2) >> 8)], 8u) ^                   \
+           aes_rotl32(aes_te0[(uint8_t)((s3) >> 16)], 16u) ^                 \
+           aes_rotl32(aes_te0[(uint8_t)((s0) >> 24)], 24u) ^ (rk_p)[1];      \
+    (t2) = aes_te0[(uint8_t)(s2)] ^                                          \
+           aes_rotl32(aes_te0[(uint8_t)((s3) >> 8)], 8u) ^                   \
+           aes_rotl32(aes_te0[(uint8_t)((s0) >> 16)], 16u) ^                 \
+           aes_rotl32(aes_te0[(uint8_t)((s1) >> 24)], 24u) ^ (rk_p)[2];      \
+    (t3) = aes_te0[(uint8_t)(s3)] ^                                          \
+           aes_rotl32(aes_te0[(uint8_t)((s0) >> 8)], 8u) ^                   \
+           aes_rotl32(aes_te0[(uint8_t)((s1) >> 16)], 16u) ^                 \
+           aes_rotl32(aes_te0[(uint8_t)((s2) >> 24)], 24u) ^ (rk_p)[3];      \
+  } while (0)
 
-static void sub_bytes(uint8_t *state) {
-  for (uint8_t i = 0; i < 16; ++i) {
-    state[i] = sbox[state[i]];
-  }
-}
-
-static void shift_rows(uint8_t *state) {
-  uint8_t temp;
-  temp = state[1];
-  state[1] = state[5];
-  state[5] = state[9];
-  state[9] = state[13];
-  state[13] = temp;
-
-  temp = state[2];
-  state[2] = state[10];
-  state[10] = temp;
-  temp = state[6];
-  state[6] = state[14];
-  state[14] = temp;
-
-  temp = state[3];
-  state[3] = state[15];
-  state[15] = state[11];
-  state[11] = state[7];
-  state[7] = temp;
-}
-
-static void mix_column(uint8_t *column) {
-  const uint8_t a0 = column[0], a1 = column[1];
-  const uint8_t a2 = column[2], a3 = column[3];
-  const uint8_t parity = a0 ^ a1 ^ a2 ^ a3;
-  column[0] = a0 ^ parity ^ xtime(a0 ^ a1);
-  column[1] = a1 ^ parity ^ xtime(a1 ^ a2);
-  column[2] = a2 ^ parity ^ xtime(a2 ^ a3);
-  column[3] = a3 ^ parity ^ xtime(a3 ^ a0);
-}
-
-static void mix_columns(uint8_t *state) {
-  for (uint8_t i = 0; i < 4; ++i)
-    mix_column(&state[i * 4]);
-}
-
-static void inv_shift_rows(uint8_t *state) {
-  uint8_t temp;
-  temp = state[13];
-  state[13] = state[9];
-  state[9] = state[5];
-  state[5] = state[1];
-  state[1] = temp;
-
-  temp = state[2];
-  state[2] = state[10];
-  state[10] = temp;
-  temp = state[6];
-  state[6] = state[14];
-  state[14] = temp;
-
-  temp = state[3];
-  state[3] = state[7];
-  state[7] = state[11];
-  state[11] = state[15];
-  state[15] = temp;
-}
-
-static void inv_sub_bytes(uint8_t *state) {
-  for (uint8_t i = 0; i < 16; ++i) {
-    state[i] = rsbox[state[i]];
-  }
-}
-
-static void inv_mix_columns(uint8_t *state) {
-  for (uint8_t i = 0; i < 4; ++i) {
-    uint8_t *column = &state[i * 4];
-    /* InvMixColumns = MixColumns^3. Apply the sparse square first. */
-    const uint8_t even = xtime(xtime(column[0] ^ column[2]));
-    const uint8_t odd = xtime(xtime(column[1] ^ column[3]));
-    column[0] ^= even;
-    column[2] ^= even;
-    column[1] ^= odd;
-    column[3] ^= odd;
-    mix_column(column);
-  }
-}
+#define AES_DEC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk_p)                  \
+  do {                                                                       \
+    (t0) = aes_td0[(uint8_t)(s0)] ^                                          \
+           aes_rotl32(aes_td0[(uint8_t)((s3) >> 8)], 8u) ^                   \
+           aes_rotl32(aes_td0[(uint8_t)((s2) >> 16)], 16u) ^                 \
+           aes_rotl32(aes_td0[(uint8_t)((s1) >> 24)], 24u) ^ (rk_p)[0];      \
+    (t1) = aes_td0[(uint8_t)(s1)] ^                                          \
+           aes_rotl32(aes_td0[(uint8_t)((s0) >> 8)], 8u) ^                   \
+           aes_rotl32(aes_td0[(uint8_t)((s3) >> 16)], 16u) ^                 \
+           aes_rotl32(aes_td0[(uint8_t)((s2) >> 24)], 24u) ^ (rk_p)[1];      \
+    (t2) = aes_td0[(uint8_t)(s2)] ^                                          \
+           aes_rotl32(aes_td0[(uint8_t)((s1) >> 8)], 8u) ^                   \
+           aes_rotl32(aes_td0[(uint8_t)((s0) >> 16)], 16u) ^                 \
+           aes_rotl32(aes_td0[(uint8_t)((s3) >> 24)], 24u) ^ (rk_p)[2];      \
+    (t3) = aes_td0[(uint8_t)(s3)] ^                                          \
+           aes_rotl32(aes_td0[(uint8_t)((s2) >> 8)], 8u) ^                   \
+           aes_rotl32(aes_td0[(uint8_t)((s1) >> 16)], 16u) ^                 \
+           aes_rotl32(aes_td0[(uint8_t)((s0) >> 24)], 24u) ^ (rk_p)[3];      \
+  } while (0)
 
 static void aes_encrypt_block(const struct aes_ctx *ctx,
                               const uint8_t input[16], uint8_t output[16]) {
-  uint8_t state[16];
-  for (uint8_t i = 0; i < 16; ++i) {
-    state[i] = input[i];
-  }
+  const uint32_t *rk = ctx->rk_enc;
+  uint32_t w0, w1, w2, w3;
+  uint32_t s0, s1, s2, s3, t0, t1, t2, t3;
+  __builtin_memcpy(&w0, input, 4u);
+  __builtin_memcpy(&w1, input + 4u, 4u);
+  __builtin_memcpy(&w2, input + 8u, 4u);
+  __builtin_memcpy(&w3, input + 12u, 4u);
+  s0 = w0 ^ rk[0];
+  s1 = w1 ^ rk[1];
+  s2 = w2 ^ rk[2];
+  s3 = w3 ^ rk[3];
 
-  add_round_key(state, ctx->round_key);
+  AES_ENC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 4);
+  AES_ENC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, rk + 8);
+  AES_ENC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 12);
+  AES_ENC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, rk + 16);
+  AES_ENC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 20);
+  AES_ENC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, rk + 24);
+  AES_ENC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 28);
+  AES_ENC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, rk + 32);
+  AES_ENC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 36);
+  AES_ENC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, rk + 40);
+  AES_ENC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 44);
+  AES_ENC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, rk + 48);
+  AES_ENC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 52);
 
-  for (uint8_t round = 1; round < AES_256_NR; ++round) {
-    sub_bytes(state);
-    shift_rows(state);
-    mix_columns(state);
-    add_round_key(state, &ctx->round_key[round * 16]);
-  }
+  s0 = ((uint32_t)sbox[(uint8_t)t0] |
+        ((uint32_t)sbox[(uint8_t)(t1 >> 8)] << 8) |
+        ((uint32_t)sbox[(uint8_t)(t2 >> 16)] << 16) |
+        ((uint32_t)sbox[(uint8_t)(t3 >> 24)] << 24)) ^ rk[56];
+  s1 = ((uint32_t)sbox[(uint8_t)t1] |
+        ((uint32_t)sbox[(uint8_t)(t2 >> 8)] << 8) |
+        ((uint32_t)sbox[(uint8_t)(t3 >> 16)] << 16) |
+        ((uint32_t)sbox[(uint8_t)(t0 >> 24)] << 24)) ^ rk[57];
+  s2 = ((uint32_t)sbox[(uint8_t)t2] |
+        ((uint32_t)sbox[(uint8_t)(t3 >> 8)] << 8) |
+        ((uint32_t)sbox[(uint8_t)(t0 >> 16)] << 16) |
+        ((uint32_t)sbox[(uint8_t)(t1 >> 24)] << 24)) ^ rk[58];
+  s3 = ((uint32_t)sbox[(uint8_t)t3] |
+        ((uint32_t)sbox[(uint8_t)(t0 >> 8)] << 8) |
+        ((uint32_t)sbox[(uint8_t)(t1 >> 16)] << 16) |
+        ((uint32_t)sbox[(uint8_t)(t2 >> 24)] << 24)) ^ rk[59];
 
-  sub_bytes(state);
-  shift_rows(state);
-  add_round_key(state, &ctx->round_key[AES_256_NR * 16]);
-
-  for (uint8_t i = 0; i < 16; ++i) {
-    output[i] = state[i];
-  }
-  crypt_secure_clear(state, sizeof(state));
+  __builtin_memcpy(output, &s0, 4u);
+  __builtin_memcpy(output + 4u, &s1, 4u);
+  __builtin_memcpy(output + 8u, &s2, 4u);
+  __builtin_memcpy(output + 12u, &s3, 4u);
 }
 
 static void aes_decrypt_block(const struct aes_ctx *ctx,
                               const uint8_t input[16], uint8_t output[16]) {
-  uint8_t state[16];
-  for (uint8_t i = 0; i < 16; ++i) {
-    state[i] = input[i];
-  }
+  const uint32_t *rk = ctx->rk_dec;
+  uint32_t w0, w1, w2, w3;
+  uint32_t s0, s1, s2, s3, t0, t1, t2, t3;
+  __builtin_memcpy(&w0, input, 4u);
+  __builtin_memcpy(&w1, input + 4u, 4u);
+  __builtin_memcpy(&w2, input + 8u, 4u);
+  __builtin_memcpy(&w3, input + 12u, 4u);
+  s0 = w0 ^ rk[0];
+  s1 = w1 ^ rk[1];
+  s2 = w2 ^ rk[2];
+  s3 = w3 ^ rk[3];
 
-  add_round_key(state, &ctx->round_key[AES_256_NR * 16]);
+  AES_DEC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 4);
+  AES_DEC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, rk + 8);
+  AES_DEC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 12);
+  AES_DEC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, rk + 16);
+  AES_DEC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 20);
+  AES_DEC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, rk + 24);
+  AES_DEC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 28);
+  AES_DEC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, rk + 32);
+  AES_DEC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 36);
+  AES_DEC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, rk + 40);
+  AES_DEC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 44);
+  AES_DEC_ROUND(s0, s1, s2, s3, t0, t1, t2, t3, rk + 48);
+  AES_DEC_ROUND(t0, t1, t2, t3, s0, s1, s2, s3, rk + 52);
 
-  for (int round = AES_256_NR - 1; round > 0; --round) {
-    inv_shift_rows(state);
-    inv_sub_bytes(state);
-    add_round_key(state, &ctx->round_key[round * 16]);
-    inv_mix_columns(state);
-  }
+  s0 = ((uint32_t)rsbox[(uint8_t)t0] |
+        ((uint32_t)rsbox[(uint8_t)(t3 >> 8)] << 8) |
+        ((uint32_t)rsbox[(uint8_t)(t2 >> 16)] << 16) |
+        ((uint32_t)rsbox[(uint8_t)(t1 >> 24)] << 24)) ^ rk[56];
+  s1 = ((uint32_t)rsbox[(uint8_t)t1] |
+        ((uint32_t)rsbox[(uint8_t)(t0 >> 8)] << 8) |
+        ((uint32_t)rsbox[(uint8_t)(t3 >> 16)] << 16) |
+        ((uint32_t)rsbox[(uint8_t)(t2 >> 24)] << 24)) ^ rk[57];
+  s2 = ((uint32_t)rsbox[(uint8_t)t2] |
+        ((uint32_t)rsbox[(uint8_t)(t1 >> 8)] << 8) |
+        ((uint32_t)rsbox[(uint8_t)(t0 >> 16)] << 16) |
+        ((uint32_t)rsbox[(uint8_t)(t3 >> 24)] << 24)) ^ rk[58];
+  s3 = ((uint32_t)rsbox[(uint8_t)t3] |
+        ((uint32_t)rsbox[(uint8_t)(t2 >> 8)] << 8) |
+        ((uint32_t)rsbox[(uint8_t)(t1 >> 16)] << 16) |
+        ((uint32_t)rsbox[(uint8_t)(t0 >> 24)] << 24)) ^ rk[59];
 
-  inv_shift_rows(state);
-  inv_sub_bytes(state);
-  add_round_key(state, ctx->round_key);
-
-  for (uint8_t i = 0; i < 16; ++i) {
-    output[i] = state[i];
-  }
-  crypt_secure_clear(state, sizeof(state));
-}
-
-static void set_block_number(uint8_t tweak[16], uint32_t block_no) {
-  for (uint8_t i = 0; i < 16; ++i) {
-    tweak[i] = 0;
-  }
-  for (uint8_t i = 0; i < 4; ++i) {
-    tweak[i] = (uint8_t)(block_no & 0xFF);
-    block_no >>= 8;
-  }
-}
-
-static void gf_mulx(uint8_t tweak[16]) {
-  uint8_t carry = 0;
-  for (uint8_t i = 0; i < 16; ++i) {
-    uint8_t new_carry = (uint8_t)(tweak[i] >> 7);
-    tweak[i] = (uint8_t)((tweak[i] << 1) | carry);
-    carry = new_carry;
-  }
-  if (carry) {
-    tweak[0] ^= 0x87;
-  }
+  __builtin_memcpy(output, &s0, 4u);
+  __builtin_memcpy(output + 4u, &s1, 4u);
+  __builtin_memcpy(output + 8u, &s2, 4u);
+  __builtin_memcpy(output + 12u, &s3, 4u);
 }
 
 static void xts_crypt(const struct crypt_device *crypt, uint32_t block_no,
                       const uint8_t *input, uint8_t *output, int encrypt) {
   uint8_t tweak[16];
-  set_block_number(tweak, block_no);
+  uint8_t buffer[16];
+  uint64_t tw0 = (uint64_t)block_no;
+  uint64_t tw1 = 0ULL;
+  __builtin_memcpy(tweak, &tw0, 8u);
+  __builtin_memcpy(tweak + 8u, &tw1, 8u);
   aes_encrypt_block(&crypt->tweak_ctx, tweak, tweak);
+  __builtin_memcpy(&tw0, tweak, 8u);
+  __builtin_memcpy(&tw1, tweak + 8u, 8u);
 
-  uint32_t blocks = crypt->dev.block_size / AES_BLOCKLEN;
-  for (uint32_t i = 0; i < blocks; ++i) {
-    uint8_t buffer[16];
-    for (uint8_t j = 0; j < 16; ++j) {
-      buffer[j] = input[i * 16 + j] ^ tweak[j];
-    }
+  const uint32_t blocks = crypt->dev.block_size / AES_BLOCKLEN;
+  for (uint32_t i = 0u; i < blocks; ++i) {
+    uint64_t in0, in1, carry;
+    __builtin_memcpy(&in0, input + i * 16u, 8u);
+    __builtin_memcpy(&in1, input + i * 16u + 8u, 8u);
+    in0 ^= tw0;
+    in1 ^= tw1;
+    __builtin_memcpy(buffer, &in0, 8u);
+    __builtin_memcpy(buffer + 8u, &in1, 8u);
     if (encrypt) {
       aes_encrypt_block(&crypt->data_ctx, buffer, buffer);
     } else {
       aes_decrypt_block(&crypt->data_ctx, buffer, buffer);
     }
-    for (uint8_t j = 0; j < 16; ++j) {
-      output[i * 16 + j] = buffer[j] ^ tweak[j];
-    }
-    gf_mulx(tweak);
-    crypt_secure_clear(buffer, sizeof(buffer));
+    __builtin_memcpy(&in0, buffer, 8u);
+    __builtin_memcpy(&in1, buffer + 8u, 8u);
+    in0 ^= tw0;
+    in1 ^= tw1;
+    __builtin_memcpy(output + i * 16u, &in0, 8u);
+    __builtin_memcpy(output + i * 16u + 8u, &in1, 8u);
+
+    carry = (tw1 >> 63) ? 0x87ULL : 0ULL;
+    tw1 = (tw1 << 1) | (tw0 >> 63);
+    tw0 = (tw0 << 1) ^ carry;
   }
+  crypt_secure_clear(buffer, sizeof(buffer));
   crypt_secure_clear(tweak, sizeof(tweak));
 }
 
@@ -379,20 +305,16 @@ static int crypt_operation_begin(struct crypt_device *crypt) {
   if (!crypt)
     return 0;
 #ifndef UNIT_TEST
-  /* The desktop and background workers share this scratch buffer. A timer
-   * switch while holding the lock can strand its owner behind a worker that
-   * already disabled preemption in CapyFS. Synchronous I/O leaves IRQs on. */
-  scheduler_preempt_disable();
+  mutex_lock(&crypt->op_lock);
 #endif
-  while (__sync_lock_test_and_set(&crypt->operation_busy, 1))
-    __asm__ volatile("pause" ::: "memory");
   return 1;
 }
 
 static void crypt_operation_end(struct crypt_device *crypt) {
-  __sync_lock_release(&crypt->operation_busy);
 #ifndef UNIT_TEST
-  scheduler_preempt_enable();
+  mutex_unlock(&crypt->op_lock);
+#else
+  (void)crypt;
 #endif
 }
 
@@ -466,6 +388,86 @@ static int crypt_write_block(void *ctx, uint32_t block_no, const void *buffer) {
   return result;
 }
 
+static enum block_io_error_class crypt_read_run_ex(void *ctx, uint32_t first,
+                                                   uint32_t count,
+                                                   void *buffer) {
+  struct crypt_device *crypt = (struct crypt_device *)ctx;
+  uint8_t *dst = (uint8_t *)buffer;
+  if (!crypt || !dst || !count || count > CRYPT_RUN_MAX_BLOCKS ||
+      crypt->dev.block_size != CRYPT_MAX_BLOCK_SIZE ||
+      first >= crypt->dev.block_count ||
+      count > crypt->dev.block_count - first ||
+      !crypt_operation_begin(crypt)) {
+    return BLOCK_IO_ERR_PERMANENT;
+  }
+  if (!crypt->run_scratch) {
+    for (uint32_t i = 0; i < count; ++i) {
+      if (block_device_read(crypt->lower, first + i, crypt->scratch) != 0) {
+        crypt_secure_clear(crypt->scratch, CRYPT_MAX_BLOCK_SIZE);
+        crypt_operation_end(crypt);
+        return BLOCK_IO_ERR_PERMANENT;
+      }
+      xts_crypt(crypt, first + i, crypt->scratch,
+                dst + (size_t)i * CRYPT_MAX_BLOCK_SIZE, 0);
+    }
+    crypt_secure_clear(crypt->scratch, CRYPT_MAX_BLOCK_SIZE);
+    crypt_operation_end(crypt);
+    return BLOCK_IO_OK;
+  }
+  if (block_device_read_run(crypt->lower, first, count, crypt->run_scratch) !=
+      0) {
+    crypt_secure_clear(crypt->run_scratch,
+                       (size_t)count * CRYPT_MAX_BLOCK_SIZE);
+    crypt_operation_end(crypt);
+    return BLOCK_IO_ERR_PERMANENT;
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    xts_crypt(crypt, first + i,
+              crypt->run_scratch + (size_t)i * CRYPT_MAX_BLOCK_SIZE,
+              dst + (size_t)i * CRYPT_MAX_BLOCK_SIZE, 0);
+  }
+  crypt_secure_clear(crypt->run_scratch, (size_t)count * CRYPT_MAX_BLOCK_SIZE);
+  crypt_operation_end(crypt);
+  return BLOCK_IO_OK;
+}
+
+static enum block_io_error_class crypt_write_run_ex(void *ctx, uint32_t first,
+                                                    uint32_t count,
+                                                    const void *buffer) {
+  struct crypt_device *crypt = (struct crypt_device *)ctx;
+  const uint8_t *src = (const uint8_t *)buffer;
+  int rc = 0;
+  if (!crypt || !src || !count || count > CRYPT_RUN_MAX_BLOCKS ||
+      crypt->dev.block_size != CRYPT_MAX_BLOCK_SIZE ||
+      first >= crypt->dev.block_count ||
+      count > crypt->dev.block_count - first ||
+      !crypt_operation_begin(crypt)) {
+    return BLOCK_IO_ERR_PERMANENT;
+  }
+  if (!crypt->run_scratch) {
+    for (uint32_t i = 0; i < count; ++i) {
+      xts_crypt(crypt, first + i, src + (size_t)i * CRYPT_MAX_BLOCK_SIZE,
+                crypt->scratch, 1);
+      if (block_device_write(crypt->lower, first + i, crypt->scratch) != 0) {
+        crypt_secure_clear(crypt->scratch, CRYPT_MAX_BLOCK_SIZE);
+        crypt_operation_end(crypt);
+        return BLOCK_IO_ERR_PERMANENT;
+      }
+    }
+    crypt_secure_clear(crypt->scratch, CRYPT_MAX_BLOCK_SIZE);
+    crypt_operation_end(crypt);
+    return BLOCK_IO_OK;
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    xts_crypt(crypt, first + i, src + (size_t)i * CRYPT_MAX_BLOCK_SIZE,
+              crypt->run_scratch + (size_t)i * CRYPT_MAX_BLOCK_SIZE, 1);
+  }
+  rc = block_device_write_run(crypt->lower, first, count, crypt->run_scratch);
+  crypt_secure_clear(crypt->run_scratch, (size_t)count * CRYPT_MAX_BLOCK_SIZE);
+  crypt_operation_end(crypt);
+  return rc == 0 ? BLOCK_IO_OK : BLOCK_IO_ERR_PERMANENT;
+}
+
 static enum block_io_error_class crypt_flush_ex(void *ctx) {
   struct crypt_device *crypt = (struct crypt_device *)ctx;
   enum block_io_error_class cls;
@@ -479,12 +481,20 @@ static enum block_io_error_class crypt_flush_ex(void *ctx) {
 static const struct block_device_ops crypt_ops = {
     .read_block = crypt_read_block,
     .write_block = crypt_write_block,
+    .read_run_ex = crypt_read_run_ex,
+    .read_run_max = CRYPT_RUN_MAX_BLOCKS,
+    .write_run_ex = crypt_write_run_ex,
+    .write_run_max = CRYPT_RUN_MAX_BLOCKS,
 };
 
 static const struct block_device_ops crypt_flush_ops = {
     .read_block = crypt_read_block,
     .write_block = crypt_write_block,
     .flush_ex = crypt_flush_ex,
+    .read_run_ex = crypt_read_run_ex,
+    .read_run_max = CRYPT_RUN_MAX_BLOCKS,
+    .write_run_ex = crypt_write_run_ex,
+    .write_run_max = CRYPT_RUN_MAX_BLOCKS,
 };
 
 struct block_device *crypt_init(struct block_device *lower,
@@ -510,6 +520,11 @@ struct block_device *crypt_init(struct block_device *lower,
   aes_key_expand(&crypt->tweak_ctx, key2);
 
   crypt->lower = lower;
+#ifndef UNIT_TEST
+  mutex_init(&crypt->op_lock);
+#endif
+  crypt->run_scratch =
+      (uint8_t *)kalloc((size_t)CRYPT_RUN_MAX_BLOCKS * CRYPT_MAX_BLOCK_SIZE);
   crypt->dev.name = "crypt";
   crypt->dev.block_size = lower->block_size;
   crypt->dev.block_count = lower->block_count;
@@ -529,11 +544,15 @@ void crypt_free(struct block_device *dev) {
   if (!crypt_operation_begin(crypt))
     return;
 
+  if (crypt->run_scratch) {
+    crypt_secure_clear(crypt->run_scratch,
+                       (size_t)CRYPT_RUN_MAX_BLOCKS * CRYPT_MAX_BLOCK_SIZE);
+    kfree(crypt->run_scratch);
+    crypt->run_scratch = NULL;
+  }
+
   // Clear sensitive data before freeing
   crypt_secure_clear((uint8_t *)crypt, sizeof(struct crypt_device));
 
   kfree(crypt);
-#ifndef UNIT_TEST
-  scheduler_preempt_enable();
-#endif
 }

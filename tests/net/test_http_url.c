@@ -371,6 +371,34 @@ static void test_pool_requires_explicit_opt_in_from_both_peers(void) {
     resp.connection_close = 0;
     CHECK(http_connection_should_pool(&req, &resp) == 0,
           "request close token overrides duplicate keep-alive");
+
+    /* HTTP/1.1 implicit persistence when framed cleanly. */
+    memset(&req, 0, sizeof(req));
+    memset(&resp, 0, sizeof(resp));
+    set_connection_header(&req.headers[0], "keep-alive");
+    req.header_count = 1;
+    resp.status_code = 200;
+    resp.http_minor_version = 1;
+    resp.content_length_present = 1;
+    resp.content_length = 4096;
+    CHECK(http_connection_should_pool(&req, &resp) == 1,
+          "HTTP/1.1 framed response permits persistent pooling without explicit Connection header");
+
+    resp.content_length_present = 0;
+    resp.chunked = 0;
+    CHECK(http_connection_should_pool(&req, &resp) == 0,
+          "HTTP/1.1 unframed 200 response must not pool");
+
+    resp.status_code = 302;
+    resp.content_length = 0;
+    CHECK(http_connection_should_pool(&req, &resp) == 1,
+          "HTTP/1.1 headerless 302 redirect permits pooling");
+
+    resp.http_minor_version = 0;
+    resp.status_code = 200;
+    resp.content_length_present = 1;
+    CHECK(http_connection_should_pool(&req, &resp) == 0,
+          "HTTP/1.0 without explicit keep-alive does not pool");
 }
 
 static void test_critical_headers_survive_generic_header_cap(void) {
@@ -503,9 +531,15 @@ int http_request_observed(const struct http_request *req, struct http_response *
         return 0;
     }
     resp->status_code = 200;
-    resp->body = kmalloc(1);
-    if (!resp->body) return -1;
-    resp->body[0] = 42;
+    if (req->direct_body_buf && req->direct_body_cap >= 1u) {
+        req->direct_body_buf[0] = 42;
+        resp->body = req->direct_body_buf;
+        resp->body_in_direct_buf = 1;
+    } else {
+        resp->body = kmalloc(1);
+        if (!resp->body) return -1;
+        resp->body[0] = 42;
+    }
     resp->body_len = 1;
     if (progress) progress(1, 1, ctx);
     return 0;

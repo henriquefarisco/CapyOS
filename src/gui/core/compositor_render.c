@@ -30,6 +30,26 @@ void compositor_set_service_hook(void (*hook)(void)) { render_service_hook = hoo
 static void render_service(void) { if (render_service_hook) render_service_hook(); }
 #include "gui/font.h"
 #include "gui/compositor_smoke.h"
+#ifndef UNIT_TEST
+#include "arch/x86_64/timebase.h"
+static uint64_t g_last_present_us = 0;
+static void comp_record_present_tick(void) {
+  uint64_t now_us = x64_timebase_now_us();
+  if (now_us != 0u && g_last_present_us != 0u && now_us > g_last_present_us) {
+    uint64_t delta = now_us - g_last_present_us;
+    comp_stats.last_frame_delta_us = delta;
+    if (delta > comp_stats.max_frame_delta_us) {
+      comp_stats.max_frame_delta_us = delta;
+    }
+    if (delta > 50000ULL) {
+      comp_stats.frame_stalls_over_50ms++;
+    }
+  }
+  g_last_present_us = now_us;
+}
+#else
+static void comp_record_present_tick(void) {}
+#endif
 
 static int render_clip_enabled = 0;
 static int render_skip_window_paint = 0;
@@ -820,6 +840,7 @@ void compositor_render(void) {
   comp_dirty_rect_count = 0;
   comp_full_redraw_pending = 0;
   comp_stats.frames_rendered++;
+  comp_record_present_tick();
   if (compositor_damage_smoke_try_latch_global(smoke_dirty_rect_count,
                                                smoke_partial_frame)) {
     compositor_damage_smoke_emit_marker();
@@ -862,4 +883,5 @@ void compositor_render_cursor(int32_t x, int32_t y) {
   comp_cursor_valid = 1;
   comp_cursor_kind_rendered = comp_cursor_kind_active;
   comp_full_presented = 0;
+  comp_record_present_tick();
 }

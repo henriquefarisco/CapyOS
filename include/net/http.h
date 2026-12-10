@@ -73,6 +73,8 @@ struct http_response {
   int connection_close;
   int connection_keep_alive;
   int chunked;
+  uint8_t http_minor_version;
+  uint8_t body_in_direct_buf;
   /* The transport delivered a valid prefix but the caller's bounded body
    * buffer was full.  Consumers may render that prefix in compatibility mode,
    * but caches must never persist it as a complete representation. */
@@ -90,6 +92,8 @@ struct http_request {
   const uint8_t *body;
   size_t body_len;
   uint32_t timeout_ms;
+  uint8_t *direct_body_buf;
+  size_t direct_body_cap;
 };
 
 struct http_client {
@@ -120,6 +124,10 @@ int http_download(const char *url, uint8_t *buffer, size_t buffer_size,
  * reports success or failure without updating http_last_status_code(). */
 int http_download_https(const char *url, uint8_t *buffer, size_t buffer_size,
                         size_t *out_len);
+/* Require TLS on all hops and report byte-level download progress. */
+int http_download_https_progress(const char *url, uint8_t *buffer,
+                                 size_t buffer_size, size_t *out_len,
+                                 http_progress_fn cb, void *ctx);
 /* Identical to http_download but reports byte-level progress through
  * `cb` (when non-NULL) as the payload streams in. */
 int http_download_progress(const char *url, uint8_t *buffer,

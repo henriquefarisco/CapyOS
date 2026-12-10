@@ -44,12 +44,49 @@
 #include "services/capypkg_network.h"
 #include "services/capypkg_runtime.h"
 #include "services/install_profile.h"
+#include "services/capyai_model_store.h"
 #include "fs/vfs.h"
 
 /* struct modules_ui_state, the L() string picker and the status-bar
  * renderer entry points live here; the renderer itself is in the
  * sibling modules_progress.c translation unit. */
 #include "../internal/modules_progress.h"
+
+#ifdef CAPYOS_FUNCTIONGEMMA_DELIVERY
+static void modules_model_progress(size_t verified, size_t total, void *ctx) {
+    struct modules_ui_state *ui = ctx;
+    ui->phase = MODULES_PHASE_MODEL_PARTS;
+    ui->dl_cur = verified;
+    ui->dl_total = total;
+    ui->model_part_done = verified;
+    ui->model_part_total = total;
+    if (verified >= total) {
+        ui->model_sub_phase = CAPYAI_FG_PHASE_SEAL;
+        ui->sub_cur = 0u;
+        ui->sub_total = 0u;
+    }
+    cstring_copy(ui->cur_name, sizeof(ui->cur_name), "FunctionGemma");
+    cstring_copy(ui->status, sizeof(ui->status), L(ui->language,
+                 "Baixando e verificando modelo de IA",
+                 "Downloading and verifying AI model",
+                 "Descargando y verificando modelo de IA"));
+    modules_force_render(ui);
+}
+
+static int modules_profile_requires_ai(const struct install_profile *profile) {
+    if (!profile || !profile->valid) return 0;
+    if (profile->kind == INSTALL_PROFILE_FULL) return 1;
+    if (profile->kind == INSTALL_PROFILE_CUSTOM) {
+        size_t cursor = 0u;
+        char token[INSTALL_PROFILE_NAME_MAX];
+        while (install_profile_install_list_next(profile->install_list, &cursor,
+                                                 token, sizeof(token)) == 0) {
+            if (strings_equal(token, "org.capyos.ai.assistant")) return 1;
+        }
+    }
+    return 0;
+}
+#endif
 
 /*
  * Default modules-index URL.
@@ -390,12 +427,11 @@ static int modules_run_bootstrap_with_retry(struct modules_ui_state *ui,
 }
 
 /* Ask the operator how to proceed after MODULES_RETRY_MAX failed
- * attempts. Returns 'r' (try again), 'b' (background) or 'c'
- * (cancel). Any other key defaults to 'b' so an accidental keystroke
- * never silently downgrades the install profile. */
+ * attempts. Returns 'r' (try again) or 'c' (cancel to basic). No
+ * background fallback is allowed: modules and AI must be complete before
+ * entering the OS. */
 static char modules_ask_retry_choice(const char *setup_language) {
     uint64_t deadline = pit_ticks() + (30u * MODULES_TICKS_PER_SECOND);
-    int announced_timeout = 0;
     struct net_stack_status nst;
 
     if (net_stack_status(&nst) == 0) {
@@ -422,43 +458,26 @@ static char modules_ask_retry_choice(const char *setup_language) {
                         "  [r] Try again now",
                         "  [r] Reintentar ahora"));
     config_print_line(L(setup_language,
-                        "  [b] Continuar e tentar em segundo plano",
-                        "  [b] Continue; system retries in background",
-                        "  [b] Continuar; el sistema reintenta en segundo plano"));
-    config_print_line(L(setup_language,
                         "  [c] Cancelar e ficar so com o nucleo (basico)",
                         "  [c] Cancel and keep core-only (basic)",
                         "  [c] Cancelar y quedarse solo con el nucleo (basico)"));
     config_print_line(L(setup_language,
-                        "  Sem escolha em 30s: continuar em segundo plano.",
-                        "  No choice in 30s: continue in background.",
-                        "  Sin eleccion en 30s: continuar en segundo plano."));
+                        "  Nova tentativa automatica em 30s.",
+                        "  Retrying automatically in 30s.",
+                        "  Reintento automatico en 30s."));
     tty_set_echo(1);
     tty_set_echo_mask('\0');
     while (pit_ticks() < deadline) {
         char ch = 0;
-        if (!announced_timeout &&
-            pit_ticks() + (10u * MODULES_TICKS_PER_SECOND) >= deadline) {
-            config_print_line(L(setup_language,
-                                "[modules] aguardando escolha; fallback em 10s...",
-                                "[modules] waiting for choice; fallback in 10s...",
-                                "[modules] esperando eleccion; fallback en 10s..."));
-            announced_timeout = 1;
-        }
         if (kernel_input_trygetc(&ch) == 0) {
             modules_sleep_ticks(10u);
             continue;
         }
-        if (ch == 'r' || ch == 'R') return 'r';
-        if (ch == 'b' || ch == 'B' || ch == '\r' || ch == '\n') return 'b';
+        if (ch == 'r' || ch == 'R' || ch == '\r' || ch == '\n') return 'r';
         if (ch == 'c' || ch == 'C') return 'c';
         /* loop: ignore other keys */
     }
-    config_print_line(L(setup_language,
-                        "[modules] sem resposta; continuando em segundo plano.",
-                        "[modules] no response; continuing in background.",
-                        "[modules] sin respuesta; continuando en segundo plano."));
-    return 'b';
+    return 'r';
 }
 
 /* ---- public step ---------------------------------------------------- */
@@ -599,10 +618,7 @@ int first_boot_module_selection_step(const char *setup_language) {
      *      exponential backoff (2/4/8 s);
      *   3. if all attempts fail, ask the user whether to keep trying,
      *      defer to the kernel background poll, or cancel.
-     * The "absolute install" mode (the user explicitly chose FULL or
-     * CUSTOM) keeps looping until success or explicit cancel: that is
-     * the difference between "I want the desktop" and "I am happy
-     * with just the core". */
+     * FULL retries on timeout. CUSTOM retains its background default. */
     kernel_capypkg_bind_runtime_adapters();
 
     /* Shared status-bar state for the whole install loop. Registered as
@@ -631,7 +647,28 @@ int first_boot_module_selection_step(const char *setup_language) {
     for (;;) {
         int installed = 0;
         int failed = 0;
+        int model_installed = 0;
         int rc = modules_run_bootstrap_with_retry(&ui, &installed, &failed);
+#ifdef CAPYOS_FUNCTIONGEMMA_DELIVERY
+        if (rc == INSTALL_PROFILE_OK && failed == 0 &&
+            modules_profile_requires_ai(&profile)) {
+            int model_rc = capyai_fg_install_model_observed(
+                modules_model_progress, modules_model_detail_progress, &ui);
+            if (model_rc == CAPYAI_FG_STAGE_OK) {
+                config_print_line("[modules] FunctionGemma bundle ready.");
+                model_installed = 1;
+            } else {
+                rc = INSTALL_PROFILE_ERR_STORAGE;
+                config_print_line(model_rc == CAPYAI_FG_STAGE_CAPACITY
+                    ? L(setup_language, "Espaco livre insuficiente para a IA.",
+                        "Insufficient free space for the AI model.",
+                        "Espacio libre insuficiente para la IA.")
+                    : L(setup_language, "Modelo incompleto. As partes verificadas serao reutilizadas.",
+                        "Model incomplete. Verified parts will be reused.",
+                        "Modelo incompleto. Se reutilizaran las partes verificadas."));
+            }
+        }
+#endif
         if (rc == INSTALL_PROFILE_OK && failed > 0) {
             /* Treat a completed sweep with leftover failures as
              * retryable so the outer dialogue offers another attempt. */
@@ -644,44 +681,29 @@ int first_boot_module_selection_step(const char *setup_language) {
                            "Install complete. Reboot to activate.",
                            "Instalacion completa. Reinicie para activar."));
             modules_force_render(&ui);
-            step_result = (installed > 0) ? 1 : 0;
+            step_result = (installed > 0 || model_installed > 0) ? 1 : 0;
             break;
         }
-        if (rc == INSTALL_PROFILE_ERR_NOT_READY) {
-            cstring_copy(ui.status, sizeof(ui.status),
-                         L(setup_language,
-                           "capypkg nao iniciou; seguira em segundo plano.",
-                           "capypkg not started; will continue in background.",
-                           "capypkg no inicio; seguira en segundo plano."));
-            modules_force_render(&ui);
-            step_result = 0;
-            break;
-        }
-        /* Soft failure (network / repo / index / per-package / marker).
-         * profile.ini stays on disk and the kernel poll keeps retrying in
-         * the background regardless of the choice here; the dialogue is
-         * only about whether to keep the wizard on screen. It uses the
-         * scrolling prompt, which intentionally replaces the frame. */
+        /* Modules and AI provisioning must complete synchronously during
+         * setup; keep retrying or cancel cleanly back to core basic mode. */
         char choice = modules_ask_retry_choice(setup_language);
         if (choice == 'r') {
             continue;
         }
-        if (choice == 'b') {
-            config_print_line(L(setup_language,
-                                "[modules] ok: o sistema tentara terminar a instalacao em segundo plano.",
-                                "[modules] ok: the system will keep retrying the install in the background.",
-                                "[modules] ok: el sistema seguira reintentando la instalacion en segundo plano."));
-            step_result = 0;
-            break;
-        }
         /* 'c' (cancel) or unknown: fall back to BASIC. Rewrite the
-         * profile so the kernel poll does not keep hammering the
-         * network for modules the operator no longer wants. */
+         * profile so the system starts cleanly in basic mode. */
         {
             struct install_profile basic;
             install_profile_reset(&basic);
             basic.valid = 1u;
-            (void)modules_write_profile_ini(&basic);
+            if (modules_write_profile_ini(&basic) != 0) {
+                config_print_line(L(setup_language,
+                                    "[modules] Nao foi possivel salvar o perfil basico.",
+                                    "[modules] Could not save the basic profile.",
+                                    "[modules] No se pudo guardar el perfil basico."));
+                step_result = -1;
+                break;
+            }
             config_sync_root_device();
         }
         config_print_line(L(setup_language,
@@ -694,4 +716,53 @@ int first_boot_module_selection_step(const char *setup_language) {
 
     capypkg_set_install_observer(NULL, NULL);
     return step_result;
+}
+
+int first_boot_ensure_ai_model_ready(const char *setup_language) {
+#ifdef CAPYOS_FUNCTIONGEMMA_DELIVERY
+    if (!capyai_fg_delivery_needs_prelogin_stage()) {
+        return 0;
+    }
+    struct modules_ui_state ui;
+    memory_zero(&ui, sizeof(ui));
+    ui.language = setup_language ? setup_language : "en";
+    ui.phase = MODULES_PHASE_MODEL_PARTS;
+    cstring_copy(ui.cur_name, sizeof(ui.cur_name), "FunctionGemma");
+    cstring_copy(ui.status, sizeof(ui.status),
+                 L(ui.language,
+                   "Preparando modelo de IA antes do login...",
+                   "Staging AI model before login...",
+                   "Preparando modelo de IA antes del inicio de sesion..."));
+    modules_force_render(&ui);
+    (void)modules_wait_for_network(MODULES_NETWORK_WAIT_TICKS, ui.language);
+
+    for (;;) {
+        int model_rc = capyai_fg_install_model_observed(
+            modules_model_progress, modules_model_detail_progress, &ui);
+        if (model_rc == CAPYAI_FG_STAGE_OK) {
+            config_sync_root_device();
+            config_print_line("[modules] FunctionGemma bundle ready.");
+            return 0;
+        }
+        config_print_line(model_rc == CAPYAI_FG_STAGE_CAPACITY
+            ? L(ui.language, "Espaco livre insuficiente para a IA.",
+                "Insufficient free space for the AI model.",
+                "Espacio libre insuficiente para la IA.")
+            : L(ui.language, "Modelo incompleto. As partes verificadas serao reutilizadas.",
+                "Model incomplete. Verified parts will be reused.",
+                "Modelo incompleto. Se reutilizaran las partes verificadas."));
+        if (modules_ask_retry_choice(ui.language) == 'r') {
+            continue;
+        }
+        struct install_profile basic;
+        install_profile_reset(&basic);
+        basic.valid = 1u;
+        (void)modules_write_profile_ini(&basic);
+        config_sync_root_device();
+        return 0;
+    }
+#else
+    (void)setup_language;
+    return 0;
+#endif
 }

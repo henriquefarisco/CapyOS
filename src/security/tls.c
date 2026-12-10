@@ -3,6 +3,7 @@
 
 #include "security/csprng.h"
 #include "drivers/rtc/rtc.h"
+#include "kernel/spinlock.h"
 #include "memory/kmem.h"
 #include "net/socket.h"
 #include "internal/tls_trust_anchors.h"
@@ -21,6 +22,7 @@ struct tls_context {
   uint32_t trust_anchor_count;
   int peer_verified;
   int hostname_validated;
+  char hostname[192];
   char selected_alpn[TLS_ALPN_MAX_LEN];
   br_x509_trust_anchor custom_anchor;
   unsigned char *custom_anchor_dn;
@@ -37,6 +39,27 @@ static enum tls_state g_tls_last_state = TLS_STATE_INIT;
 static int g_tls_last_error = 0;
 static struct tls_security_info g_tls_last_info;
 static const char *g_tls_alpn_protocols[] = { "http/1.1" };
+
+#define TLS_SESSION_CACHE_SLOTS 8
+struct tls_session_cache_entry {
+  char hostname[192];
+  br_ssl_session_parameters params;
+  uint32_t last_used;
+  uint8_t valid;
+};
+static struct tls_session_cache_entry g_tls_session_cache[TLS_SESSION_CACHE_SLOTS];
+static uint32_t g_tls_session_seq = 0u;
+static struct spinlock g_tls_cache_lock = SPINLOCK_INIT;
+
+static int tls_streq_exact(const char *a, const char *b) {
+  size_t i = 0;
+  if (!a || !b) return 0;
+  while (a[i] || b[i]) {
+    if (a[i] != b[i]) return 0;
+    i++;
+  }
+  return 1;
+}
 
 static void tls_memzero(void *ptr, size_t len) {
   /* volatile so the compiler cannot elide the wipe of secret material
@@ -189,7 +212,39 @@ static void tls_capture_session(struct tls_context *ctx) {
 
   selected_alpn = br_ssl_engine_get_selected_protocol(&ctx->client.eng);
   tls_copy_string(ctx->selected_alpn, sizeof(ctx->selected_alpn), selected_alpn);
-  tls_memzero(session.master_secret, sizeof(session.master_secret));
+  if (ctx->verify_peer && ctx->peer_verified && ctx->hostname_validated &&
+      !ctx->custom_anchor_loaded && ctx->hostname[0] != '\0' &&
+      session.session_id_len > 0u) {
+    uint64_t flags = 0;
+    spin_lock_irqsave(&g_tls_cache_lock, &flags);
+    int slot = -1;
+    for (int i = 0; i < TLS_SESSION_CACHE_SLOTS; i++) {
+      if (g_tls_session_cache[i].valid &&
+          tls_streq_exact(g_tls_session_cache[i].hostname, ctx->hostname)) {
+        slot = i;
+        break;
+      }
+      if (!g_tls_session_cache[i].valid && slot < 0) {
+        slot = i;
+      }
+    }
+    if (slot < 0) {
+      slot = 0;
+      for (int i = 1; i < TLS_SESSION_CACHE_SLOTS; i++) {
+        if ((int32_t)(g_tls_session_cache[i].last_used -
+                       g_tls_session_cache[slot].last_used) < 0) {
+          slot = i;
+        }
+      }
+    }
+    tls_copy_string(g_tls_session_cache[slot].hostname,
+                    sizeof(g_tls_session_cache[slot].hostname), ctx->hostname);
+    g_tls_session_cache[slot].params = session;
+    g_tls_session_cache[slot].last_used = ++g_tls_session_seq;
+    g_tls_session_cache[slot].valid = 1u;
+    spin_unlock_irqrestore(&g_tls_cache_lock, flags);
+  }
+  tls_memzero(&session, sizeof(session));
   tls_publish_security_info(ctx);
 }
 
@@ -482,6 +537,11 @@ const char *tls_alert_name(int alert) {
 }
 
 int tls_init(void) {
+  uint64_t flags = 0;
+  spin_lock_irqsave(&g_tls_cache_lock, &flags);
+  tls_memzero(g_tls_session_cache, sizeof(g_tls_session_cache));
+  g_tls_session_seq = 0u;
+  spin_unlock_irqrestore(&g_tls_cache_lock, flags);
   g_tls_last_state = TLS_STATE_INIT;
   g_tls_last_error = 0;
   tls_reset_last_security_info();
@@ -542,6 +602,7 @@ struct tls_context *tls_connect(int socket_fd, const char *hostname,
   ctx->state = TLS_STATE_INIT;
   ctx->verify_peer = config ? config->verify_peer : 1;
   ctx->timeout_ms = (config && config->timeout_ms) ? config->timeout_ms : 10000u;
+  tls_copy_string(ctx->hostname, sizeof(ctx->hostname), hostname);
   tls_reset_security_info(ctx);
   tls_reset_last_security_info();
   if (ctx->timeout_ms > 0) {
@@ -577,7 +638,31 @@ struct tls_context *tls_connect(int socket_fd, const char *hostname,
                                    g_tls_alpn_protocols,
                                    sizeof(g_tls_alpn_protocols) / sizeof(g_tls_alpn_protocols[0]));
   tls_seed_engine(ctx);
-  if (!br_ssl_client_reset(&ctx->client, ctx->verify_peer ? hostname : NULL, 0)) {
+  int attempted_resume = 0;
+  if (ctx->verify_peer && !ctx->custom_anchor_loaded && hostname && hostname[0]) {
+    br_ssl_session_parameters cached;
+    int hit = 0;
+    uint64_t flags = 0;
+    tls_memzero(&cached, sizeof(cached));
+    spin_lock_irqsave(&g_tls_cache_lock, &flags);
+    for (int i = 0; i < TLS_SESSION_CACHE_SLOTS; i++) {
+      if (g_tls_session_cache[i].valid &&
+          tls_streq_exact(g_tls_session_cache[i].hostname, hostname)) {
+        cached = g_tls_session_cache[i].params;
+        g_tls_session_cache[i].last_used = ++g_tls_session_seq;
+        hit = 1;
+        break;
+      }
+    }
+    spin_unlock_irqrestore(&g_tls_cache_lock, flags);
+    if (hit) {
+      br_ssl_engine_set_session_parameters(&ctx->client.eng, &cached);
+      tls_memzero(&cached, sizeof(cached));
+      attempted_resume = 1;
+    }
+  }
+  if (!br_ssl_client_reset(&ctx->client, ctx->verify_peer ? hostname : NULL,
+                           attempted_resume)) {
     tls_record_failure(ctx, tls_engine_error(ctx, BR_ERR_NO_RANDOM));
     tls_free(ctx);
     return NULL;
@@ -586,6 +671,18 @@ struct tls_context *tls_connect(int socket_fd, const char *hostname,
   br_sslio_init(&ctx->io, &ctx->client.eng, tls_socket_read, ctx,
                 tls_socket_write, ctx);
   if (tls_handshake(ctx) != 0) {
+    if (attempted_resume) {
+      uint64_t flags = 0;
+      spin_lock_irqsave(&g_tls_cache_lock, &flags);
+      for (int i = 0; i < TLS_SESSION_CACHE_SLOTS; i++) {
+        if (g_tls_session_cache[i].valid &&
+            tls_streq_exact(g_tls_session_cache[i].hostname, hostname)) {
+          tls_memzero(&g_tls_session_cache[i], sizeof(g_tls_session_cache[i]));
+          break;
+        }
+      }
+      spin_unlock_irqrestore(&g_tls_cache_lock, flags);
+    }
     tls_free(ctx);
     return NULL;
   }

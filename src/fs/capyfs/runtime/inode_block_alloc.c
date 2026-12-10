@@ -106,7 +106,8 @@ void capyfs_free_block(struct capyfs_mount *mnt, uint32_t block) {
 static uint32_t g_next_fit_hint = 0;
 
 static int capyfs_try_alloc_range(struct capyfs_mount *mnt, uint32_t start,
-                                  uint32_t end, int ordered, uint32_t *out_block) {
+                                  uint32_t end, int ordered, int skip_zero,
+                                  uint32_t *out_block) {
   uint32_t bits_per_block = CAPYFS_BLOCK_SIZE * 8;
   for (uint32_t blk = start; blk < end; ++blk) {
     uint32_t block = mnt->super.bmap_start + blk / bits_per_block;
@@ -120,25 +121,27 @@ static int capyfs_try_alloc_range(struct capyfs_mount *mnt, uint32_t start,
       bh->data[byte] = value | (1u << bit);
       buffer_mark_dirty(bh);
       /* A bulk index must never refer to a block whose allocation failed. */
-      if (ordered && buffer_write_back(bh) != 0) {
+      if (ordered && !skip_zero && buffer_write_back(bh) != 0) {
         bh->data[byte] = value;
         buffer_mark_dirty(bh);
         buffer_release(bh);
         return -2;
       }
       buffer_release(bh);
-      struct buffer_head *data_bh = buffer_get(mnt->dev, blk);
-      if (!data_bh) {
-        capyfs_free_block(mnt, blk);
-        return -2;
-      }
-      zero_block(data_bh);
-      if (ordered && buffer_write_back(data_bh) != 0) {
+      if (!skip_zero) {
+        struct buffer_head *data_bh = buffer_get(mnt->dev, blk);
+        if (!data_bh) {
+          capyfs_free_block(mnt, blk);
+          return -2;
+        }
+        zero_block(data_bh);
+        if (ordered && buffer_write_back(data_bh) != 0) {
+          buffer_release(data_bh);
+          capyfs_free_block(mnt, blk);
+          return -2;
+        }
         buffer_release(data_bh);
-        capyfs_free_block(mnt, blk);
-        return -2;
       }
-      buffer_release(data_bh);
       *out_block = blk;
       g_next_fit_hint = blk + 1;
       return 0;
@@ -148,15 +151,19 @@ static int capyfs_try_alloc_range(struct capyfs_mount *mnt, uint32_t start,
   return -1;
 }
 
-static int allocate_block(struct capyfs_mount *mnt, int ordered, uint32_t *out_block) {
+static int allocate_block(struct capyfs_mount *mnt, int ordered, int skip_zero,
+                          uint32_t *out_block) {
   uint32_t ds = mnt->super.data_start;
   uint32_t bc = mnt->super.block_count;
   uint32_t hint = g_next_fit_hint;
   if (hint < ds || hint >= bc) hint = ds;
-  const int rc = capyfs_try_alloc_range(mnt, hint, bc, ordered, out_block);
+  const int rc =
+      capyfs_try_alloc_range(mnt, hint, bc, ordered, skip_zero, out_block);
   if (rc == 0) return 0;
   if (rc == -1 && hint > ds)
-    return capyfs_try_alloc_range(mnt, ds, hint, ordered, out_block) == 0 ? 0 : -1;
+    return capyfs_try_alloc_range(mnt, ds, hint, ordered, skip_zero, out_block) == 0
+               ? 0
+               : -1;
   return -1;
 }
 
@@ -208,8 +215,23 @@ void capyfs_free_data_blocks(struct capyfs_mount *mnt,
   inode_disk->size = 0;
 }
 
+static void index_clear_entry(struct capyfs_mount *mnt, uint32_t parent,
+                              size_t index, int ordered) {
+  if (!data_block_valid(mnt, parent) || index >= CAPYFS_INDIRECT_ENTRIES)
+    return;
+  struct buffer_head *bh = buffer_get(mnt->dev, parent);
+  if (!bh) return;
+  uint32_t *entries = (uint32_t *)bh->data;
+  entries[index] = 0;
+  buffer_mark_dirty(bh);
+  if (ordered) (void)buffer_write_back(bh);
+  buffer_release(bh);
+}
+
 static int index_entry(struct capyfs_mount *mnt, uint32_t parent, size_t index,
-                       int allocate, int ordered, uint32_t *out_block) {
+                       int allocate, int ordered, int skip_zero,
+                       uint32_t *out_block, int *created_out) {
+  if (created_out) *created_out = 0;
   if (!parent) { *out_block = 0; return 0; }
   if (!data_block_valid(mnt, parent) || index >= CAPYFS_INDIRECT_ENTRIES)
     return -1;
@@ -219,15 +241,17 @@ static int index_entry(struct capyfs_mount *mnt, uint32_t parent, size_t index,
   uint32_t block = entries[index];
   int rc = 0;
   if (block == 0 && allocate) {
-    rc = allocate_block(mnt, ordered, &block);
+    rc = allocate_block(mnt, ordered, skip_zero, &block);
     if (rc == 0) {
       entries[index] = block;
       buffer_mark_dirty(bh);
-      if (ordered && buffer_write_back(bh) != 0) {
+      if (ordered && !skip_zero && buffer_write_back(bh) != 0) {
         entries[index] = 0;
         buffer_mark_dirty(bh);
         /* The failed write may have reached disk. Keep this block reserved. */
         rc = -1;
+      } else if (created_out) {
+        *created_out = 1;
       }
     }
   } else if (block && !data_block_valid(mnt, block)) {
@@ -240,14 +264,19 @@ static int index_entry(struct capyfs_mount *mnt, uint32_t parent, size_t index,
   return 0;
 }
 
-int capyfs_get_data_block(struct capyfs_mount *mnt, struct capy_inode_disk *inode_disk,
-                          uint32_t logical_block, int allocate,
-                          uint32_t *out_block, int *inode_dirty) {
+int capyfs_get_data_block_ex(struct capyfs_mount *mnt,
+                             struct capy_inode_disk *inode_disk,
+                             uint32_t logical_block, int allocate,
+                             int skip_zero, uint32_t *out_block,
+                             int *inode_dirty) {
   const int bulk = capyfs_disk_is_bulk(inode_disk);
+  int alloc_indirect = 0;
+  int alloc_root = 0;
+  int alloc_leaf = 0;
   if (logical_block < 12) {
     uint32_t block = inode_disk->direct[logical_block];
     if (block == 0 && allocate) {
-      if (allocate_block(mnt, bulk, &block) != 0) return -1;
+      if (allocate_block(mnt, bulk, skip_zero, &block) != 0) return -1;
       inode_disk->direct[logical_block] = block;
       if (inode_dirty) *inode_dirty = 1;
     }
@@ -262,19 +291,65 @@ int capyfs_get_data_block(struct capyfs_mount *mnt, struct capy_inode_disk *inod
   uint32_t indirect_block = inode_disk->indirect;
   if (indirect_block == 0) {
     if (!allocate) { *out_block = 0; return 0; }
-    if (allocate_block(mnt, bulk, &indirect_block) != 0) return -1;
-    inode_disk->indirect = indirect_block;
-    if (inode_dirty) *inode_dirty = 1;
+    if (allocate_block(mnt, bulk, 0, &indirect_block) != 0) return -1;
+    alloc_indirect = 1;
   }
-  if (indirect_index < single)
-    return index_entry(mnt, indirect_block, indirect_index, allocate, bulk, out_block);
+  if (indirect_index < single) {
+    if (index_entry(mnt, indirect_block, indirect_index, allocate, bulk,
+                    skip_zero, out_block, NULL) != 0) {
+      if (alloc_indirect) capyfs_free_block(mnt, indirect_block);
+      return -1;
+    }
+    if (alloc_indirect) {
+      inode_disk->indirect = indirect_block;
+      if (inode_dirty) *inode_dirty = 1;
+    }
+    return 0;
+  }
 
   /* Only marked files reserve the final single-indirect slot as a root
    * for two levels of 32-bit block pointers. Legacy files use every slot. */
   const size_t index = indirect_index - single;
-  uint32_t root, leaf;
-  if (index_entry(mnt, indirect_block, single, allocate, 1, &root) != 0 ||
-      index_entry(mnt, root, index / CAPYFS_INDIRECT_ENTRIES, allocate, 1, &leaf) != 0)
+  const size_t root_slot = index / CAPYFS_INDIRECT_ENTRIES;
+  uint32_t root = 0, leaf = 0;
+  if (index_entry(mnt, indirect_block, single, allocate, 1, 0, &root,
+                  &alloc_root) != 0) {
+    if (alloc_indirect) capyfs_free_block(mnt, indirect_block);
     return -1;
-  return index_entry(mnt, leaf, index % CAPYFS_INDIRECT_ENTRIES, allocate, 1, out_block);
+  }
+  if (index_entry(mnt, root, root_slot, allocate, 1, 0, &leaf,
+                  &alloc_leaf) != 0) {
+    if (alloc_root) {
+      index_clear_entry(mnt, indirect_block, single, 1);
+      capyfs_free_block(mnt, root);
+    }
+    if (alloc_indirect) capyfs_free_block(mnt, indirect_block);
+    return -1;
+  }
+  if (index_entry(mnt, leaf, index % CAPYFS_INDIRECT_ENTRIES, allocate, 1,
+                  skip_zero, out_block, NULL) != 0) {
+    if (alloc_leaf) {
+      index_clear_entry(mnt, root, root_slot, 1);
+      capyfs_free_block(mnt, leaf);
+    }
+    if (alloc_root) {
+      index_clear_entry(mnt, indirect_block, single, 1);
+      capyfs_free_block(mnt, root);
+    }
+    if (alloc_indirect) capyfs_free_block(mnt, indirect_block);
+    return -1;
+  }
+  if (alloc_indirect) {
+    inode_disk->indirect = indirect_block;
+    if (inode_dirty) *inode_dirty = 1;
+  }
+  return 0;
+}
+
+int capyfs_get_data_block(struct capyfs_mount *mnt,
+                          struct capy_inode_disk *inode_disk,
+                          uint32_t logical_block, int allocate,
+                          uint32_t *out_block, int *inode_dirty) {
+  return capyfs_get_data_block_ex(mnt, inode_disk, logical_block, allocate, 0,
+                                  out_block, inode_dirty);
 }

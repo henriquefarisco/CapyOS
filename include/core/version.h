@@ -3,13 +3,13 @@
 
 /* Version macros exported to the runtime and host tooling. */
 #define CAPYOS_VERSION_MAJOR        0
-#define CAPYOS_VERSION_MINOR        12
-#define CAPYOS_VERSION_PATCH        1
+#define CAPYOS_VERSION_MINOR        13
+#define CAPYOS_VERSION_PATCH        0
 
 #define CAPYOS_VERSION_CHANNEL      "stable"
 #define CAPYOS_VERSION_PRERELEASE   ""
-#define CAPYOS_VERSION_EXTENDED     "0.12.1"
-#define CAPYOS_VERSION_FULL         "0.12.1+20261202"
+#define CAPYOS_VERSION_EXTENDED     "0.13.0"
+#define CAPYOS_VERSION_FULL         "0.13.0+20261209"
 #define CAPYOS_FEATURE_HYPERV_RUNTIME "hvrt-20260328a"
 #define CAPYOS_FEATURE_NETWORK_DIAG   "netdiag-20260328a"
 /* Etapa 2 do roteiro de maturação do browser (2026-05-03):
@@ -18,6 +18,6 @@
 
 #define CAPYOS_VERSION_ALPHA        "0.10.0-alpha.2"
 #define CAPYOS_VERSION_BETA         "0.6.2-beta.3"
-#define CAPYOS_VERSION_STABLE       "0.12.1"
+#define CAPYOS_VERSION_STABLE       "0.13.0"
 
 #endif

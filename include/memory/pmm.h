@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 #define PMM_PAGE_SIZE 4096
-#define PMM_MAX_REGIONS 32
+#define PMM_MAX_REGIONS 64
 
 struct pmm_region {
   uint64_t base;
@@ -66,7 +66,7 @@ uint64_t pmm_alloc_page_reclaim(void);
  * into the host unit-test binary alongside vmm_regions.c without
  * pulling in pmm.c (which has no inline asm but does have global
  * state we do not want to share with the tests). */
-#define PMM_BITMAP_SIZE_PAGES (64u * 1024u)
+#define PMM_BITMAP_SIZE_PAGES (1024u * 1024u)
 #define PMM_REFCOUNT_MAX_PAGES (PMM_BITMAP_SIZE_PAGES)
 
 void pmm_frame_refcount_init(void);

@@ -44,6 +44,51 @@ static uint16_t io_register(const uint8_t *f, uint32_t length,
   return address && address <= 0x10000u - bytes ? (uint16_t)address : 0;
 }
 
+static uint16_t pm1_event_io_register(const uint8_t *f, uint32_t length,
+                                      size_t legacy, size_t extended) {
+  uint64_t address = le32(f + legacy);
+  if (length >= extended + 12 && le64(f + extended + 4)) {
+    const uint8_t *g = f + extended;
+    if (g[0] != 1 || g[1] < 16u || (g[1] % 8u) != 0u || g[2] != 0u ||
+        g[3] > 3u) return 0;
+    address = le64(g + 4);
+  }
+  return address && address <= 0xfffcu ? (uint16_t)address : 0;
+}
+
+static uint16_t gas_io8_port(const uint8_t *g) {
+  if (g[0] != 1 || g[1] != 8 || g[2] != 0 || (g[3] != 0 && g[3] != 1)) {
+    return 0;
+  }
+  uint64_t addr = le64(g + 4);
+  return addr && addr <= 0xffffu ? (uint16_t)addr : 0;
+}
+
+static void parse_ecdt(const uint8_t *t, struct acpi_ecdt_info *out) {
+  uint32_t len = le32(t + 4);
+  /* ACPI 6.6 §5.2.15: 36-byte header + 12-byte EC_CONTROL + 12-byte EC_DATA
+   * + 4-byte UID + 1-byte GPE_BIT + >=1-byte NUL-terminated EC_ID. */
+  if (len < 66u) return;
+  uint16_t cmd_port = gas_io8_port(t + 36);
+  uint16_t data_port = gas_io8_port(t + 48);
+  if (!cmd_port || !data_port || cmd_port == data_port) return;
+
+  const uint8_t *id = t + 65;
+  size_t max_id = (size_t)(len - 65u);
+  size_t id_len = 0;
+  while (id_len < max_id && id[id_len] != 0) ++id_len;
+  if (id_len == max_id) return; /* missing NUL terminator */
+
+  out->present = 1;
+  out->command_port = cmd_port;
+  out->data_port = data_port;
+  out->uid = le32(t + 60);
+  out->gpe = t[64];
+  size_t copy = id_len < sizeof(out->ec_id) - 1u ? id_len : sizeof(out->ec_id) - 1u;
+  for (size_t i = 0; i < copy; ++i) out->ec_id[i] = (char)id[i];
+  out->ec_id[copy] = '\0';
+}
+
 int acpi_tables_discover(uint64_t rsdp, acpi_table_map_fn map, void *ctx,
                          struct acpi_power_info *out) {
   struct acpi_power_info info = {0};
@@ -77,10 +122,27 @@ int acpi_tables_discover(uint64_t rsdp, acpi_table_map_fn map, void *ctx,
     uint64_t addr = stride == 8 ? le64(r + 36 + i) : le32(r + 36 + i);
     const uint8_t *h = view(map, ctx, addr, 36);
     if (!h) return -1;
-    if (!equal(h, "FACP", 4)) continue;
-    if (f) return -1; /* ambiguous duplicate FADT */
-    f = table(map, ctx, addr, "FACP");
-    if (!f) return -1;
+    if (equal(h, "FACP", 4)) {
+      if (f) return -1; /* ambiguous duplicate FADT */
+      f = table(map, ctx, addr, "FACP");
+      if (!f) return -1;
+    } else if (equal(h, "SSDT", 4)) {
+      const uint8_t *s = table(map, ctx, addr, "SSDT");
+      if (!s) {
+        if (info.ssdt_rejected < 255u) info.ssdt_rejected++;
+        continue;
+      }
+      if (info.ssdt_count < ACPI_MAX_SSDTS) {
+        info.ssdts[info.ssdt_count].address = addr;
+        info.ssdts[info.ssdt_count].length = le32(s + 4);
+        info.ssdt_count++;
+      } else {
+        info.ssdt_truncated = 1;
+      }
+    } else if (equal(h, "ECDT", 4) && !info.ecdt.present) {
+      const uint8_t *e = table(map, ctx, addr, "ECDT");
+      if (e) parse_ecdt(e, &info.ecdt);
+    }
   }
   if (!f || le32(f + 4) < 116) return -1;
   uint32_t n = le32(f + 4);
@@ -91,7 +153,22 @@ int acpi_tables_discover(uint64_t rsdp, acpi_table_map_fn map, void *ctx,
   const uint8_t *d = table(map, ctx, info.dsdt_address, "DSDT");
   if (!d) return -1;
   info.dsdt_length = le32(d + 4);
+  {
+    uint64_t facs_addr = le32(f + 36);
+    if (n >= 140 && le64(f + 132)) facs_addr = le64(f + 132);
+    if (facs_addr) {
+      const uint8_t *facs = view(map, ctx, facs_addr, 64);
+      if (facs && equal(facs, "FACS", 4) && le32(facs + 4) >= 64u) {
+        info.facs_address = facs_addr;
+        info.facs_valid = 1;
+      }
+    }
+  }
   if (!(info.flags & (1u << 20))) { /* HW_REDUCED_ACPI */
+    if (f[88] >= 4) {
+      info.pm1a_event = pm1_event_io_register(f, n, 56, 148);
+      info.pm1b_event = pm1_event_io_register(f, n, 60, 160);
+    }
     if (f[89] == 2) {
       info.pm1a_control = io_register(f, n, 64, 172, 2);
       info.pm1b_control = io_register(f, n, 68, 184, 2);

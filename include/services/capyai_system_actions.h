@@ -47,6 +47,7 @@ struct capyai_system_action_snapshot {
   uint32_t state;
   uint32_t action;
   char app_id[24];
+  char target_path[192];
   int result;
 };
 
@@ -60,15 +61,25 @@ int capyai_system_app_id_valid(const char *app_id);
  * scheduler tick between checks and is bounded by timeout_ticks. */
 int capyai_system_app_submit(uint32_t action, const char *app_id,
                              uint64_t *out_ticket);
+int capyai_system_app_submit_target(uint32_t action, const char *app_id,
+                                    const char *target_path,
+                                    uint64_t *out_ticket);
 int capyai_system_app_wait(uint64_t ticket, uint32_t timeout_ticks);
 int capyai_system_app_request(uint32_t action, const char *app_id,
                               uint32_t timeout_ticks);
+int capyai_system_app_request_target(uint32_t action, const char *app_id,
+                                     const char *target_path,
+                                     uint32_t timeout_ticks);
 
 /* Foreground-only compatibility API for commands already running in the
  * desktop task. It invokes the fixed registered callback directly and must
  * never be called by a worker. Worker-side callers use request/wait above. */
 int capyai_system_app_execute_foreground(uint32_t action,
                                          const char *app_id);
+int capyai_system_app_execute_foreground_target(uint32_t action,
+                                                const char *app_id,
+                                                const char *target_path);
+const char *capyai_system_current_target_path(void);
 
 /* Foreground desktop hook. Processes at most one queued mutation per frame. */
 int capyai_system_actions_pump(void);

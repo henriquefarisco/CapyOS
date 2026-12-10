@@ -31,11 +31,12 @@ enum http_error {
   HTTP_ERR_DESTINATION_TOO_SMALL
 };
 
-#define HTTP_POOL_MAX 4
+#define HTTP_POOL_MAX 6
 
 struct http_transport {
   int socket_fd;
   int use_tls;
+  uint8_t reused;
   struct tls_context *tls;
 };
 
@@ -44,6 +45,7 @@ struct http_pool_entry {
   uint16_t port;
   uint8_t use_tls;
   uint8_t active;
+  uint32_t last_used_seq;
   int socket_fd;
   struct tls_context *tls;
 };
@@ -55,13 +57,10 @@ int http_request_observed(const struct http_request *req, struct http_response *
                           http_progress_fn progress, void *ctx);
 
 static inline void http_memset(void *d, int v, size_t n) {
-  uint8_t *p = (uint8_t *)d;
-  for (size_t i = 0; i < n; i++) p[i] = (uint8_t)v;
+  if (d && n) __builtin_memset(d, v, n);
 }
 static inline void http_memcpy(void *d, const void *s, size_t n) {
-  uint8_t *dp = (uint8_t *)d;
-  const uint8_t *sp = (const uint8_t *)s;
-  for (size_t i = 0; i < n; i++) dp[i] = sp[i];
+  if (d && s && n) __builtin_memcpy(d, s, n);
 }
 static inline size_t http_strlen(const char *s) {
   size_t n = 0;

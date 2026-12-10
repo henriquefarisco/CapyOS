@@ -196,18 +196,23 @@ ifneq ($(strip $(CAPYAI_DIR)),)
         $(BUILD)/x86_64/services/capyai/capyai_plan.o \
         $(BUILD)/x86_64/services/capyai/capyai_policy.o \
         $(BUILD)/x86_64/services/capyai/capyai_execute.o \
+        $(BUILD)/x86_64/services/capyai/capyai_sequence.o \
         $(BUILD)/x86_64/services/capyai/capyai_native_files.o \
+        $(BUILD)/x86_64/services/capyai/capyai_native_ops.o \
         $(BUILD)/x86_64/services/capyai/capyai_summary.o \
         $(BUILD)/x86_64/services/capyai/capyai_async.o
     CAPYAI_FG_CATALOG := $(wildcard $(CAPYAI_DIR)/src/core/capy_functiongemma_catalog.inc)
     ifneq ($(CAPYAI_FG_CATALOG),)
+      CAPYAI_FG_BUNDLE_BASE ?= $(strip $(file <.github/release-policy/functiongemma-origin.txt))
       CFLAGS64 += -DCAPYOS_HAVE_FUNCTIONGEMMA
       CAPYAI_OBJS += $(BUILD)/x86_64/services/capyai/capyai_model_store.o \
           $(BUILD)/x86_64/services/capyai/capyai_model_broker.o \
+          $(BUILD)/x86_64/services/capyai/capyai_model_slots.o \
           $(BUILD)/x86_64/services/capyai/capyai_model_route.o \
           $(BUILD)/x86_64/capyai-core/capy_functiongemma_lexical.o
       ifneq ($(strip $(CAPYAI_FG_BUNDLE_BASE)),)
         CFLAGS64 += -DCAPYOS_FUNCTIONGEMMA_DELIVERY
+        CAPYAI_OBJS += $(BUILD)/x86_64/capyai/selector.json.o $(BUILD)/x86_64/capyai/selector.safetensors.o
         CAPYAI_OBJS += $(BUILD)/x86_64/services/capyai/capyai_model_delivery.o
       endif
     endif
@@ -281,6 +286,7 @@ LINKER64_SCRIPT = $(SRC_DIR)/arch/x86_64/linker64.ld
 # Build 64-bit: entry64 + kernel_main64 + drivers + core + fs + shell + security
 CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/arch/x86_64/boot/entry64.o \
+	$(BUILD)/x86_64/arch/x86_64/boot/s3_wake.o \
 	$(BUILD)/x86_64/arch/x86_64/interrupts.o \
 	$(BUILD)/x86_64/arch/x86_64/fault_classify.o \
 	$(BUILD)/x86_64/arch/x86_64/process_user_mode.o \
@@ -460,6 +466,11 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/services/capyai/capyai_system_actions.o \
 	$(BUILD)/x86_64/drivers/acpi/acpi.o \
 	$(BUILD)/x86_64/drivers/acpi/acpi_tables.o \
+	$(BUILD)/x86_64/drivers/acpi/acpi_aml.o \
+	$(BUILD)/x86_64/drivers/acpi/acpi_aml_eval.o \
+	$(BUILD)/x86_64/drivers/acpi/acpi_ec.o \
+	$(BUILD)/x86_64/drivers/acpi/acpi_power_devices.o \
+	$(BUILD)/x86_64/drivers/acpi/acpi_s3.o \
 	$(BUILD)/x86_64/drivers/pcie/pcie.o \
 	$(BUILD)/x86_64/drivers/audio/hda_core.o \
 	$(BUILD)/x86_64/drivers/audio/hda.o \
@@ -547,7 +558,16 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/fs/capyfs/runtime/namespace_ops.o \
 	$(BUILD)/x86_64/fs/capyfs/runtime/format_mount.o \
 	$(BUILD)/x86_64/fs/capyfs/capyfs_check.o \
+	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_super.o \
+	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_ag_alloc.o \
+	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_btree.o \
+	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_extents.o \
+	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_dir_htree.o \
+	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_intent_tx.o \
+	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_vfs_ops.o \
+	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_migrate.o \
 	$(BUILD)/x86_64/fs/vfs/vfs.o \
+	$(BUILD)/x86_64/fs/vfs/vfs_lock.o \
 	$(BUILD)/x86_64/security/crypt.o \
 	$(BUILD)/x86_64/security/crypt_kdf.o \
 	$(BUILD)/x86_64/security/crypt_aes_xts.o \
@@ -743,6 +763,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/memory/vmm_regions.o \
 	$(BUILD)/x86_64/fs/journal/journal.o \
 	$(BUILD)/x86_64/fs/fsck/fsck.o \
+	$(BUILD)/x86_64/fs/fsck/fsck_v3_streaming.o \
 	$(BUILD)/x86_64/fs/fsck/fsck_geometry.o \
 	$(BUILD)/x86_64/net/services/socket.o \
 	$(BUILD)/x86_64/net/protocols/tcp.o \
@@ -867,6 +888,7 @@ APPS_OBJS := \
 	$(BUILD)/x86_64/capyui-apps/text_editor.o \
 	$(BUILD)/x86_64/capyui-apps/task_manager.o \
 	$(BUILD)/x86_64/capyui-apps/capyai_chat.o \
+	$(BUILD)/x86_64/capyui-apps/capyai_chat_plan.o \
 	$(BUILD)/x86_64/capyui-apps/software_center.o \
 	$(BUILD)/x86_64/capyui-apps/media_player.o \
 	$(BUILD)/x86_64/capyui-apps/settings.o \
@@ -955,6 +977,11 @@ $(BUILD)/x86_64/capyai-core/%.o: $(CAPYAI_DIR)/src/core/%.c | $(BUILD) $(BUILD_G
 # Embed the trained CapyOS model artifact as a .rodata blob (objcopy). The input
 # is copied to a file literally named `capyai_model` so the symbols are
 # `_binary_capyai_model_start/_end` regardless of the source filename.
+$(BUILD)/x86_64/capyai/selector.%.o: $(CAPYAI_DIR)/capyai/data/selector-full-v2/selector.%
+	@mkdir -p $(dir $@)
+	cd '$(dir $<)' && $(OBJCOPY64) -I binary -O elf64-x86-64 -B i386:x86-64 \
+		--rename-section .data=.rodata,alloc,load,readonly,data,contents '$(notdir $<)' '$(abspath $@)'
+
 $(BUILD)/x86_64/capyai/capyai_model_blob.o: $(CAPYAI_MODEL_SRC)
 	@mkdir -p $(BUILD)/x86_64/capyai
 	cp '$<' $(BUILD)/x86_64/capyai/capyai_model
@@ -2524,6 +2551,8 @@ TEST_SRCS   := \
                tests/fs/test_block_wrappers.c \
                tests/fs/test_partition.c src/fs/storage/block_device.c src/fs/storage/chunk_wrapper.c src/fs/storage/offset_wrapper.c src/fs/storage/partition.c \
                tests/fs/test_capyfs_check.c src/fs/capyfs/capyfs_check.c \
+               src/fs/capyfs/v3/capyfs_v3_super.c src/fs/capyfs/v3/capyfs_v3_ag_alloc.c \
+               src/fs/capyfs/v3/capyfs_v3_intent_tx.c src/fs/fsck/fsck_v3_streaming.c \
                tests/fs/test_capyfs_journal_cause.c src/fs/capyfs/capyfs_journal_integration.c \
                tests/fs/test_journal.c src/fs/journal/journal.c \
                tests/fs/test_fsck_geometry.c src/fs/fsck/fsck_geometry.c \
@@ -2907,13 +2936,49 @@ TEST_CAPYAI_MODEL_STORE_BIN := $(BUILD)/tests/test_capyai_model_store
 TEST_CAPYAI_MODEL_WORKER_BIN := $(BUILD)/tests/test_capyai_model_worker
 TEST_CAPYAI_MODEL_USER_IO_BIN := $(BUILD)/tests/test_capyai_model_user_io
 TEST_CAPYAI_MODEL_ROUTE_BIN := $(BUILD)/tests/test_capyai_model_route
-FUNCTIONGEMMA_BUNDLE ?= $(CAPYAI_DIR)/artifacts/functiongemma/capyai-functiongemma-v1
+TEST_CAPYAI_FULL_PERMS_BIN := $(BUILD)/tests/test_capyai_full_profile_and_perms
+TEST_CAPYFS_SCALE_CRASH_BIN := $(BUILD)/tests/test_capyfs_scale_and_crash
+TEST_CAPYFS_V3_EXTENTS_MERKLE_BIN := $(BUILD)/tests/test_capyfs_v3_extents_merkle
+TEST_CAPYFS_V3_BOUNDED_FSCK_BIN := $(BUILD)/tests/test_capyfs_v3_bounded_fsck
+TEST_CAPYFS_MIGRATION_BIN := $(BUILD)/tests/test_capyfs_migration_v2_to_v3
+CAPYFS_V3_HOST_SRCS = $(wildcard src/fs/capyfs/v3/*.c) src/fs/fsck/fsck_v3_streaming.c
+FUNCTIONGEMMA_BUNDLE ?= $(CAPYAI_DIR)/artifacts/functiongemma/capyai-functiongemma-v2
 
-.PHONY: test-capyai-model-store test-capyai-model-worker test-capyai-model-route test-capyai-model-user-io
-test: test-http-url test-capyai-model-user-io
+.PHONY: test-capyai-model-store test-capyai-model-worker test-capyai-model-route test-capyai-model-user-io test-capyfs-scale-and-crash test-capyfs-v3
+test: test-http-url test-tcp-throughput test-mutex-priority test-capyai-model-user-io test-capyfs-scale-and-crash test-capyfs-v3
 ifneq ($(strip $(CAPYAI_FG_CATALOG)),)
-test: test-capyai-model-route
+test: test-capyai-model-route test-capyfs-migration
 endif
+ifneq ($(wildcard $(CAPYAI_MODEL_SRC)),)
+ifneq ($(wildcard $(CAPYUI_DIR)/src/apps/capyai_chat.c),)
+test: test-capyai-full-profile-and-perms
+endif
+endif
+
+.PHONY: test-capyai-full-profile-and-perms
+test-capyai-full-profile-and-perms: $(TEST_CAPYAI_FULL_PERMS_BIN)
+	$< "$(CAPYAI_MODEL_SRC)"
+
+$(TEST_CAPYAI_FULL_PERMS_BIN): tests/services/test_capyai_full_profile_and_perms.c \
+		src/services/capyai/capyai_model_delivery.c src/services/install_profile.c \
+		src/services/capyai/capyai_policy.c \
+		src/auth/user_prefs.c src/auth/session.c \
+		$(CAPYUI_DIR)/src/apps/capyai_chat.c $(CAPYUI_DIR)/src/apps/capyai_chat_plan.c \
+		src/services/capyai/capyai_plan.c src/services/capyai/capyai_execute.c \
+		src/services/capyai/capyai_sequence.c \
+		src/services/capyai/capyai_native_files.c src/services/capyai/capyai_summary.c \
+		$(CAPYAI_DIR)/src/core/capy_ai_tokenize.c $(CAPYAI_DIR)/src/core/capy_ai_predict.c \
+		$(CAPYAI_DIR)/src/core/capy_ai_slots.c \
+		src/fs/vfs/vfs.c $(wildcard src/fs/capyfs/runtime/*.c) $(CAPYFS_V3_HOST_SRCS) \
+		src/fs/capyfs/capyfs_journal_integration.c src/fs/journal/journal.c \
+		src/fs/cache/buffer_cache.c src/fs/storage/block_device.c \
+		src/fs/fsck/fsck.c src/fs/fsck/fsck_geometry.c \
+		src/drivers/storage/block_error.c src/security/sha256.c src/security/crypt.c | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -I$(CAPYAI_DIR)/src/core \
+		-DCAPYOS_HAVE_CAPYAI -DCAPYOS_FUNCTIONGEMMA_DELIVERY \
+		-DCAPYAI_FG_BUNDLE_BASE='"https://github.com/henriquefarisco/CapyAI/releases/download/v1/"' \
+		-ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter %.c,$^)
 
 test-capyai-model-store: $(TEST_CAPYAI_MODEL_STORE_BIN)
 	$< "$(FUNCTIONGEMMA_BUNDLE)"
@@ -2929,6 +2994,7 @@ test-capyai-model-user-io: $(TEST_CAPYAI_MODEL_USER_IO_BIN)
 	$<
 
 $(TEST_CAPYAI_MODEL_ROUTE_BIN): tests/services/test_capyai_model_route.c \
+		src/services/capyai/capyai_model_slots.c \
 		src/services/capyai/capyai_model_route.c src/services/capyai/capyai_plan.c \
 		src/security/blake2b.c $(CAPYAI_DIR)/src/core/capy_functiongemma_lexical.c \
 		$(CAPYAI_DIR)/src/core/capy_functiongemma_lexical.h \
@@ -2952,13 +3018,71 @@ $(TEST_CAPYAI_MODEL_USER_IO_BIN): tests/kernel/test_vmm_user_io.c src/memory/vmm
 		-Wl,--gc-sections -o $@ $(filter %.c,$^)
 
 $(TEST_CAPYAI_MODEL_STORE_BIN): tests/services/test_capyai_model_store.c \
+		$(CAPYAI_FG_WORKER_BLOB) \
 		src/services/capyai/capyai_model_store.c src/fs/vfs/vfs.c \
-		$(wildcard src/fs/capyfs/runtime/*.c) src/fs/capyfs/capyfs_journal_integration.c \
+		$(wildcard src/fs/capyfs/runtime/*.c) $(CAPYFS_V3_HOST_SRCS) \
+		src/fs/capyfs/capyfs_journal_integration.c \
 		src/fs/journal/journal.c src/fs/cache/buffer_cache.c src/fs/storage/block_device.c \
 		src/fs/fsck/fsck.c src/fs/fsck/fsck_geometry.c \
 		src/drivers/storage/block_error.c \
 		src/security/sha256.c src/security/crypt.c $(CAPYAI_FG_CATALOG) \
-		include/services/capyai_model_store.h include/fs/capyfs.h | $(BUILD)
+		include/services/capyai_model_store.h include/fs/capyfs.h include/fs/capyfs_v3.h | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -I$(CAPYAI_DIR)/src/core -ffunction-sections -fdata-sections \
+		-DCAPYOS_HAVE_FUNCTIONGEMMA -Wl,--gc-sections -o $@ $(filter %.c %.o,$^)
+
+test-capyfs-scale-and-crash: $(TEST_CAPYFS_SCALE_CRASH_BIN)
+	$<
+
+$(TEST_CAPYFS_SCALE_CRASH_BIN): tests/fs/test_capyfs_scale_and_crash.c \
+		src/fs/vfs/vfs.c $(wildcard src/fs/capyfs/runtime/*.c) $(CAPYFS_V3_HOST_SRCS) \
+		src/fs/capyfs/capyfs_check.c src/fs/capyfs/capyfs_journal_integration.c \
+		src/fs/journal/journal.c src/fs/cache/buffer_cache.c src/fs/storage/block_device.c \
+		src/fs/fsck/fsck.c src/fs/fsck/fsck_geometry.c \
+		src/drivers/storage/block_error.c src/security/sha256.c src/security/crypt.c \
+		include/fs/capyfs.h include/fs/capyfs_v3.h | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -ffunction-sections -fdata-sections \
+		-Wl,--gc-sections -o $@ $(filter %.c,$^)
+
+.PHONY: test-capyfs-migration
+test-capyfs-v3: $(TEST_CAPYFS_V3_EXTENTS_MERKLE_BIN) $(TEST_CAPYFS_V3_BOUNDED_FSCK_BIN)
+	$(TEST_CAPYFS_V3_EXTENTS_MERKLE_BIN)
+	$(TEST_CAPYFS_V3_BOUNDED_FSCK_BIN)
+
+test-capyfs-migration: $(TEST_CAPYFS_MIGRATION_BIN)
+	$< "$(FUNCTIONGEMMA_BUNDLE)"
+
+$(TEST_CAPYFS_V3_EXTENTS_MERKLE_BIN): tests/fs/test_capyfs_v3_extents_merkle.c \
+		src/fs/vfs/vfs.c $(wildcard src/fs/capyfs/runtime/*.c) $(CAPYFS_V3_HOST_SRCS) \
+		src/fs/capyfs/capyfs_check.c src/fs/capyfs/capyfs_journal_integration.c \
+		src/fs/journal/journal.c src/fs/cache/buffer_cache.c src/fs/storage/block_device.c \
+		src/fs/fsck/fsck.c src/fs/fsck/fsck_geometry.c \
+		src/drivers/storage/block_error.c src/security/sha256.c src/security/crypt.c \
+		include/fs/capyfs_v3.h | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -ffunction-sections -fdata-sections \
+		-Wl,--gc-sections -o $@ $(filter %.c,$^)
+
+$(TEST_CAPYFS_V3_BOUNDED_FSCK_BIN): tests/fs/test_capyfs_v3_bounded_fsck.c \
+		src/fs/vfs/vfs.c $(wildcard src/fs/capyfs/runtime/*.c) $(CAPYFS_V3_HOST_SRCS) \
+		src/fs/capyfs/capyfs_check.c src/fs/capyfs/capyfs_journal_integration.c \
+		src/fs/journal/journal.c src/fs/cache/buffer_cache.c src/fs/storage/block_device.c \
+		src/fs/fsck/fsck.c src/fs/fsck/fsck_geometry.c \
+		src/drivers/storage/block_error.c src/security/sha256.c src/security/crypt.c \
+		include/fs/capyfs_v3.h | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -ffunction-sections -fdata-sections \
+		-Wl,--gc-sections -o $@ $(filter %.c,$^)
+
+$(TEST_CAPYFS_MIGRATION_BIN): tests/fs/test_capyfs_migration_v2_to_v3.c \
+		src/services/capyai/capyai_model_store.c src/fs/vfs/vfs.c \
+		$(wildcard src/fs/capyfs/runtime/*.c) $(CAPYFS_V3_HOST_SRCS) \
+		src/fs/capyfs/capyfs_check.c src/fs/capyfs/capyfs_journal_integration.c \
+		src/fs/journal/journal.c src/fs/cache/buffer_cache.c src/fs/storage/offset_wrapper.c src/fs/storage/block_device.c \
+		src/fs/fsck/fsck.c src/fs/fsck/fsck_geometry.c \
+		src/drivers/storage/block_error.c src/security/sha256.c src/security/crypt.c \
+		$(CAPYAI_FG_CATALOG) include/fs/capyfs_v3.h | $(BUILD)
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) -O2 -I$(CAPYAI_DIR)/src/core -ffunction-sections -fdata-sections \
 		-Wl,--gc-sections -o $@ $(filter %.c,$^)
@@ -2980,8 +3104,10 @@ test-capyai: $(TEST_CAPYAI_BIN) $(TEST_CAPYAI_POLICY_BIN) $(TEST_CAPYAI_GUI_BIN)
 	$(TEST_WORKER_POOL_BIN)
 
 $(TEST_CAPYAI_BIN): tests/services/test_capyai_standalone.c \
+		src/services/capyai/capyai_policy.c src/security/sha256.c \
 		src/services/capyai/capyai_plan.c \
 		src/services/capyai/capyai_execute.c \
+		src/services/capyai/capyai_sequence.c \
 		src/services/capyai/capyai_summary.c \
 		$(CAPYAI_DIR)/src/core/capy_ai_tokenize.c \
 		$(CAPYAI_DIR)/src/core/capy_ai_predict.c \
@@ -2990,9 +3116,9 @@ $(TEST_CAPYAI_BIN): tests/services/test_capyai_standalone.c \
 	$(HOST_CC) $(HOST_CFLAGS) -I$(CAPYAI_DIR)/src/core -o $@ $^
 
 $(TEST_CAPYAI_POLICY_BIN): tests/services/test_capyai_policy.c \
-		src/services/capyai/capyai_policy.c | $(BUILD)
+		src/services/capyai/capyai_policy.c src/services/capyai/capyai_execute.c src/security/sha256.c | $(BUILD)
 	@mkdir -p $(BUILD)/tests
-	$(HOST_CC) $(HOST_CFLAGS) -I$(CAPYAI_DIR)/src/core -o $@ $^
+	$(HOST_CC) $(HOST_CFLAGS) -ffunction-sections -Wl,--gc-sections -I$(CAPYAI_DIR)/src/core -o $@ $^
 
 $(TEST_CAPYAI_GUI_BIN): tests/services/test_capyai_command_gui.c \
 		src/shell/commands/capyai_command.c | $(BUILD)
@@ -3126,6 +3252,37 @@ test-http-url: $(TEST_HTTP_URL_BIN)
 $(TEST_HTTP_URL_BIN): $(TEST_HTTP_URL_SRCS) | $(BUILD)
 	@mkdir -p $(BUILD)/tests
 	$(HOST_CC) $(HOST_CFLAGS) -DCAPY_HTTP_URL_STANDALONE -o $@ $(TEST_HTTP_URL_SRCS)
+
+TEST_TCP_THROUGHPUT_BIN := $(BUILD)/tests/tcp_throughput_tests
+TEST_TCP_THROUGHPUT_SRCS := \
+	tests/net/test_tcp_throughput.c \
+	src/net/protocols/tcp.c
+
+.PHONY: test-tcp-throughput
+test-tcp-throughput: $(TEST_TCP_THROUGHPUT_BIN)
+	@echo "Executando testes TCP ring/WSCALE/OOO..."
+	$(TEST_TCP_THROUGHPUT_BIN)
+
+$(TEST_TCP_THROUGHPUT_BIN): $(TEST_TCP_THROUGHPUT_SRCS) | $(BUILD)
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(TEST_TCP_THROUGHPUT_SRCS)
+
+TEST_MUTEX_PRIO_BIN := $(BUILD)/tests/mutex_priority_tests
+TEST_MUTEX_PRIO_SRCS := \
+	tests/kernel/test_mutex_and_priority.c \
+	tests/stubs/stub_kmem.c \
+	src/kernel/spinlock.c \
+	src/kernel/scheduler.c \
+	src/kernel/task.c
+
+.PHONY: test-mutex-priority
+test-mutex-priority: $(TEST_MUTEX_PRIO_BIN)
+	@echo "Executando testes mutex/semaforo e preempcao por prioridade..."
+	$(TEST_MUTEX_PRIO_BIN)
+
+$(TEST_MUTEX_PRIO_BIN): $(TEST_MUTEX_PRIO_SRCS) | $(BUILD)
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(TEST_MUTEX_PRIO_SRCS)
 
 # Etapa 7 / Slice 7.3: focused host test for the CapyOS-side driver of the
 # capy-browser-core static-render pipeline (HTML -> DOM -> CSS -> cascade ->
@@ -4863,11 +5020,20 @@ clean:
 
 -include $(CAPYOS64_DEPS) $(UEFI_LOADER_DEPS)
 
-.PHONY: test-acpi-power smoke-x64-qemu-acpi-power smoke-x64-vmware-acpi-power
+.PHONY: test-acpi-power smoke-x64-qemu-acpi-power smoke-x64-qemu-acpi-battery smoke-x64-vmware-acpi-power smoke-x64-vmware-acpi-battery-readout
 test-acpi-power:
 	@mkdir -p $(BUILD)/tests
-	$(HOST_CC) -std=c99 -Wall -Wextra -Werror -Iinclude $(ACPI_TEST_FLAGS) -DACPI_TABLES_TEST_MAIN tests/drivers/test_acpi_tables.c src/drivers/acpi/acpi_tables.c src/drivers/acpi/acpi.c -o $(BUILD)/tests/acpi_power_tests
+	$(HOST_CC) -std=c99 -Wall -Wextra -Werror -Iinclude -Isrc/drivers/acpi $(ACPI_TEST_FLAGS) -DACPI_TABLES_TEST_MAIN tests/drivers/test_acpi_tables.c src/drivers/acpi/acpi_tables.c src/drivers/acpi/acpi.c src/drivers/acpi/acpi_aml.c src/drivers/acpi/acpi_aml_eval.c src/drivers/acpi/acpi_ec.c src/drivers/acpi/acpi_power_devices.c src/drivers/acpi/acpi_s3.c -o $(BUILD)/tests/acpi_power_tests
 	$(BUILD)/tests/acpi_power_tests
+	$(HOST_CC) -std=c99 -Wall -Wextra -Werror -Iinclude -Isrc/drivers/acpi $(ACPI_TEST_FLAGS) tests/drivers/test_acpi_aml.c src/drivers/acpi/acpi_aml.c src/drivers/acpi/acpi_aml_eval.c -o $(BUILD)/tests/acpi_aml_tests
+	$(BUILD)/tests/acpi_aml_tests
+	$(HOST_CC) -std=c99 -Wall -Wextra -Werror -Iinclude -Isrc/drivers/acpi $(ACPI_TEST_FLAGS) tests/drivers/test_acpi_ec_battery.c src/drivers/acpi/acpi_tables.c src/drivers/acpi/acpi_aml.c src/drivers/acpi/acpi_aml_eval.c src/drivers/acpi/acpi_ec.c src/drivers/acpi/acpi_power_devices.c -o $(BUILD)/tests/acpi_ec_battery_tests
+	$(BUILD)/tests/acpi_ec_battery_tests
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Iinclude -Isrc/drivers/acpi $(ACPI_TEST_FLAGS) -DACPI_S3_TEST_MAIN tests/drivers/test_acpi_s3.c src/drivers/acpi/acpi_s3.c src/drivers/acpi/acpi_tables.c src/drivers/acpi/acpi_aml.c src/drivers/acpi/acpi_aml_eval.c -o $(BUILD)/tests/acpi_s3_tests
+	$(BUILD)/tests/acpi_s3_tests
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Iinclude -I../CapyUI/src/desktop -I../CapyUI/src/widget -DCAPYOS_HAVE_CAPYUI_WIDGET $(ACPI_TEST_FLAGS) tests/gui/test_taskbar_battery_tray.c ../CapyUI/src/desktop/taskbar.c ../CapyUI/src/desktop/taskbar_display_list.c -o $(BUILD)/tests/taskbar_battery_tray_tests
+	$(BUILD)/tests/taskbar_battery_tray_tests
+	python3 tools/scripts/test_acpi_ssdt_fixture.py
 	$(HOST_CC) $(EFI_CFLAGS) -ffunction-sections -fdata-sections $(ACPI_TEST_FLAGS) tests/boot/test_uefi_acpi.c src/boot/uefi_loader/acpi_log_gop.c -Wl,--gc-sections -L$(EFI_LIB_DIR) -lefi -lgnuefi -o $(BUILD)/tests/uefi_acpi_tests
 	$(BUILD)/tests/uefi_acpi_tests
 
@@ -4879,6 +5045,22 @@ smoke-x64-qemu-acpi-power:
 	$(MAKE) manifest64
 	python3 tools/scripts/smoke_x64_cli.py --check-acpi-power --require-shell --log build/ci/smoke_x64_qemu_acpi_power.log --disk build/ci/smoke_x64_qemu_acpi_power.img $(SMOKE_X64_ACPI_POWER_ARGS)
 
+smoke-x64-qemu-acpi-battery:
+	$(MAKE) all64
+	$(MAKE) iso-uefi ISO_REUSE_X64_VARIANT=1
+	$(MAKE) manifest64
+	python3 tools/scripts/acpi_ssdt_fixture.py --out build/ci/acpi_battery_ssdt.aml
+	python3 tools/scripts/smoke_x64_cli.py --check-acpi-battery --acpi-table build/ci/acpi_battery_ssdt.aml --require-shell --log build/ci/smoke_x64_qemu_acpi_battery.log --disk build/ci/smoke_x64_qemu_acpi_battery.img $(SMOKE_X64_ACPI_BATTERY_ARGS)
+
+.PHONY: smoke-x64-qemu-acpi-s3
+smoke-x64-qemu-acpi-s3:
+	$(MAKE) all64
+	$(MAKE) iso-uefi ISO_REUSE_X64_VARIANT=1
+	$(MAKE) manifest64
+	python3 tools/scripts/smoke_x64_qemu_acpi_s3.py --log build/ci/smoke_x64_qemu_acpi_s3.log --disk build/ci/smoke_x64_qemu_acpi_s3.img $(SMOKE_X64_ACPI_S3_ARGS)
+
 smoke-x64-vmware-acpi-power:
 	@SCRIPT_WIN="$$(wslpath -w tools/scripts/smoke_x64_vmware_acpi_power.py)"; \
 	py.exe -3 "$$SCRIPT_WIN" $(SMOKE_X64_VMWARE_ACPI_ARGS)
+
+smoke-x64-vmware-acpi-battery-readout: smoke-x64-vmware-acpi-power

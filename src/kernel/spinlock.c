@@ -1,7 +1,14 @@
 #include "kernel/spinlock.h"
+#include "kernel/scheduler.h"
 #include "kernel/task.h"
 #include <stddef.h>
 
+#ifdef UNIT_TEST
+static inline void cli(void) {}
+static inline void sti(void) {}
+static inline uint64_t save_flags(void) { return 0; }
+static inline void restore_flags(uint64_t flags) { (void)flags; }
+#else
 static inline void cli(void) { __asm__ volatile("cli"); }
 static inline void sti(void) { __asm__ volatile("sti"); }
 
@@ -14,6 +21,7 @@ static inline uint64_t save_flags(void) {
 static inline void restore_flags(uint64_t flags) {
   __asm__ volatile("pushq %0; popfq" : : "r"(flags));
 }
+#endif
 
 void spin_lock(struct spinlock *lock) {
   while (__sync_lock_test_and_set(&lock->locked, 1)) {
@@ -53,37 +61,41 @@ void mutex_init(struct mutex *m) {
 }
 
 void mutex_lock(struct mutex *m) {
-  while (__sync_lock_test_and_set(&m->locked, 1)) {
+  for (;;) {
+    if (__sync_lock_test_and_set(&m->locked, 1) == 0) {
+      struct task *cur = task_current();
+      if (cur && cur->state == TASK_STATE_BLOCKED) {
+        cur->state = TASK_STATE_RUNNING;
+        cur->wait_channel = NULL;
+      }
+      m->owner_pid = cur ? cur->pid : 0;
+      return;
+    }
     struct task *t = task_current();
-    if (t) {
-      spin_lock(&m->wait_lock);
-      t->next = m->wait_head;
-      m->wait_head = t;
-      spin_unlock(&m->wait_lock);
-      t->state = TASK_STATE_BLOCKED;
-      t->wait_channel = m;
-      task_yield();
+    if (t && scheduler_running()) {
+      uint64_t flags;
+      spin_lock_irqsave(&m->wait_lock, &flags);
+      if (m->locked) {
+        task_block(t, m);
+        spin_unlock(&m->wait_lock);
+        task_yield();
+        restore_flags(flags);
+        continue;
+      }
+      spin_unlock_irqrestore(&m->wait_lock, flags);
     } else {
       while (m->locked) __asm__ volatile("pause");
     }
   }
-  struct task *cur = task_current();
-  m->owner_pid = cur ? cur->pid : 0;
 }
 
 void mutex_unlock(struct mutex *m) {
+  uint64_t flags;
+  spin_lock_irqsave(&m->wait_lock, &flags);
   m->owner_pid = 0;
   __sync_lock_release(&m->locked);
-
-  spin_lock(&m->wait_lock);
-  struct task *waiter = m->wait_head;
-  if (waiter) {
-    m->wait_head = waiter->next;
-    waiter->next = NULL;
-    waiter->state = TASK_STATE_READY;
-    waiter->wait_channel = NULL;
-  }
-  spin_unlock(&m->wait_lock);
+  if (scheduler_running()) task_unblock_channel(m);
+  spin_unlock_irqrestore(&m->wait_lock, flags);
 }
 
 int mutex_trylock(struct mutex *m) {
@@ -105,38 +117,37 @@ void semaphore_init(struct semaphore *s, int32_t initial) {
 
 void semaphore_down(struct semaphore *s) {
   for (;;) {
-    spin_lock(&s->lock);
+    uint64_t flags;
+    spin_lock_irqsave(&s->lock, &flags);
     if (s->count > 0) {
+      struct task *cur = task_current();
       s->count--;
-      spin_unlock(&s->lock);
+      if (cur && cur->state == TASK_STATE_BLOCKED) {
+        cur->state = TASK_STATE_RUNNING;
+        cur->wait_channel = NULL;
+      }
+      spin_unlock_irqrestore(&s->lock, flags);
       return;
     }
     struct task *t = task_current();
-    if (t) {
-      t->next = s->wait_head;
-      s->wait_head = t;
-      t->state = TASK_STATE_BLOCKED;
-      t->wait_channel = s;
+    if (t && scheduler_running()) {
+      task_block(t, s);
       spin_unlock(&s->lock);
       task_yield();
+      restore_flags(flags);
     } else {
-      spin_unlock(&s->lock);
+      spin_unlock_irqrestore(&s->lock, flags);
       __asm__ volatile("pause");
     }
   }
 }
 
 void semaphore_up(struct semaphore *s) {
-  spin_lock(&s->lock);
+  uint64_t flags;
+  spin_lock_irqsave(&s->lock, &flags);
   s->count++;
-  struct task *waiter = s->wait_head;
-  if (waiter) {
-    s->wait_head = waiter->next;
-    waiter->next = NULL;
-    waiter->state = TASK_STATE_READY;
-    waiter->wait_channel = NULL;
-  }
-  spin_unlock(&s->lock);
+  if (scheduler_running()) task_unblock_channel(s);
+  spin_unlock_irqrestore(&s->lock, flags);
 }
 
 int semaphore_trydown(struct semaphore *s) {
