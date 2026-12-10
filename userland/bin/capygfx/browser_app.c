@@ -6,6 +6,7 @@
 #include <capylibc-net/capy_net_error.h>
 
 #include "browser_fetch.h"
+#include "browser_media.h"
 #include "browser_navigation.h"
 #include "browser_render_pixel.h"
 #include "browser_resources.h"
@@ -53,25 +54,14 @@ static const uint8_t g_start_document[] =
 #define APP_CELL_W 8u
 #define APP_CELL_H 16u
 #define APP_DOCUMENT_MAX (512u * 1024u)
-#define APP_PAGE_BYTES_MAX (2u * 1024u * 1024u)
+#define APP_PAGE_BYTES_MAX (4u * 1024u * 1024u)
 #define APP_PAGE_TICKS_MAX 6000L
-#define APP_IMAGE_MAX 4u
-#define APP_IMAGE_BYTES_MAX (64u * 1024u)
 #define APP_SURFACE_MAX_W 1920u
 #define APP_SURFACE_MAX_H 1080u
 #define APP_GFX_RETRY_MAX 4u
 #define APP_POLL_ERROR_MAX 8u
 #define APP_REAL_SITE_RETRY_MAX 12u
 #define APP_REAL_SITE_RETRY_TICKS 10u
-
-#ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
-struct app_image_entry {
-  char url[BROWSER_NAVIGATION_URL_MAX];
-  uint8_t bytes[APP_IMAGE_BYTES_MAX];
-  size_t len;
-  int state; /* 0 empty, 1 encoded bytes cached, -1 permanent page-local miss */
-};
-#endif
 
 /* All large state lives in .bss, never on the 64 KiB ring-3 task stack. */
 static struct browser_fetch_ctx g_fetch;
@@ -84,21 +74,12 @@ static struct http_response g_http_response;
 static uint8_t g_document[APP_DOCUMENT_MAX];
 static char g_css[BROWSER_RESOURCES_CSS_MAX];
 static size_t g_css_len;
-#ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
-static struct app_image_entry g_images[APP_IMAGE_MAX];
-#endif
 static const struct capy_dl *g_display_list;
 static struct capyos_browser_pixel_opts g_pixel_opts;
 static int32_t g_scroll_y;
 static int32_t g_max_scroll_y;
-static int g_images_enabled;
-#ifdef CAPYGFX_SITE_SMOKE
-static int g_images_pending;
-#endif
+static int g_page_secure;
 static int g_compatibility_mode;
-#ifdef CAPYGFX_SITE_SMOKE
-static size_t g_image_prefetch_cursor;
-#endif
 
 static size_t app_len(const char *s) {
   size_t n = 0u;
@@ -321,133 +302,23 @@ static int app_css_append(const uint8_t *bytes, size_t len) {
   return complete;
 }
 
-static void app_reset_images(void) {
-#ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
-  size_t i;
-  for (i = 0u; i < APP_IMAGE_MAX; ++i) {
-    g_images[i].url[0] = '\0';
-    g_images[i].len = 0u;
-    g_images[i].state = 0;
-  }
-  g_images_enabled = 0;
-#ifdef CAPYGFX_SITE_SMOKE
-  g_images_pending = 1;
-  g_image_prefetch_cursor = 0u;
-#endif
-#else
-  g_images_enabled = 0;
-#endif
-}
-
-#ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
-static struct app_image_entry *app_image_find(const char *url) {
-  size_t i;
-  struct app_image_entry *empty = NULL;
-  for (i = 0u; i < APP_IMAGE_MAX; ++i) {
-    if (g_images[i].state != 0 && app_equal(g_images[i].url, url))
-      return &g_images[i];
-    if (!empty && g_images[i].state == 0) empty = &g_images[i];
-  }
-  return empty;
-}
-#endif
-
 static int app_page_secure(void) {
   return app_prefix_ci(g_navigation.current_url, "https://");
 }
 
-static int app_resolve_image(void *unused, const char *src, size_t src_len,
-                             const uint32_t **pixels, uint32_t *width,
-                             uint32_t *height) {
-#ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
-  char url[BROWSER_NAVIGATION_URL_MAX];
-  struct app_image_entry *entry;
-  struct capyos_image image;
-  size_t i;
-  (void)unused;
-  if (!g_images_enabled || !src || src_len == 0u || src_len >= sizeof(url) ||
-      !pixels || !width || !height)
-    return 0;
-  for (i = 0u; i < src_len; ++i) url[i] = src[i];
-  url[src_len] = '\0';
-  if (!browser_fetch_subresource_allowed(app_page_secure(), url)) return 0;
-  entry = app_image_find(url);
-  /* Rendering is pure/cache-only. Performing DNS/TCP/TLS here used to nest
-   * transport work inside the rasterizer and made image-heavy sites terminate
-   * the process. Misses always degrade to a placeholder. */
-  if (!entry || entry->state != 1) return 0;
-  if (capyos_image_decode(entry->bytes, entry->len, &image) != 0) {
-    entry->state = -1; /* do not retry a corrupt/unsupported image per frame */
-    return 0;
-  }
-  *pixels = image.pixels;
-  *width = image.width;
-  *height = image.height;
-  return 1;
-#else
-  (void)unused;
-  (void)src;
-  (void)src_len;
-  (void)pixels;
-  (void)width;
-  (void)height;
-  return 0;
-#endif
+static struct browser_media_env app_media_env(void) {
+  struct browser_media_env env;
+  env.fetch = &g_fetch;
+  env.budget = &g_budget;
+  env.scratch_resp = &g_http_response;
+  env.page_secure = app_page_secure();
+  env.now_ticks = app_now();
+  return env;
 }
-
-#ifdef CAPYGFX_SITE_SMOKE
-static int app_prefetch_images(void) {
-#ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
-  size_t n;
-  if (!g_display_list || g_compatibility_mode) return 0;
-  for (n = g_image_prefetch_cursor; n < g_display_list->node_count; ++n) {
-    const struct capy_dl_node *node = &g_display_list->nodes[n];
-    struct app_image_entry *entry;
-    char url[BROWSER_NAVIGATION_URL_MAX];
-    const char *src;
-    const char *content_type;
-    size_t i;
-    int fetched;
-    g_image_prefetch_cursor = n + 1u;
-    if (node->kind != CAPY_DL_IMAGE || node->url_len == 0u ||
-        node->url_len >= sizeof(url) ||
-        node->url_off > g_display_list->string_len ||
-        node->url_len > g_display_list->string_len - node->url_off)
-      continue;
-    src = g_display_list->strings + node->url_off;
-    for (i = 0u; i < node->url_len; ++i) url[i] = src[i];
-    url[node->url_len] = '\0';
-    if (!browser_fetch_subresource_allowed(app_page_secure(), url)) continue;
-    entry = app_image_find(url);
-    if (!entry || entry->state != 0) continue;
-    (void)app_copy(entry->url, sizeof(entry->url), url);
-    entry->state = -1;
-    fetched = browser_fetch_get(&g_fetch, url, &g_http_response, app_now());
-    content_type = app_header(&g_http_response, "Content-Type");
-    if (fetched < 0 || g_http_response.status_code < 200 ||
-        g_http_response.status_code >= 300 ||
-        (!app_media_type_is(content_type, "image/png") &&
-         !app_media_type_is(content_type, "image/jpeg") &&
-         !app_media_type_is(content_type, "image/bmp") &&
-         !app_media_type_is(content_type, "image/x-icon")) ||
-        g_http_response.body_len > sizeof(entry->bytes) ||
-        !page_budget_add_bytes(&g_budget, g_http_response.body_len))
-      return g_image_prefetch_cursor < g_display_list->node_count;
-    for (i = 0u; i < g_http_response.body_len; ++i)
-      entry->bytes[i] = g_http_response.body[i];
-    entry->len = g_http_response.body_len;
-    entry->state = 1;
-    return g_image_prefetch_cursor < g_display_list->node_count;
-  }
-  return 0;
-#else
-  return 0;
-#endif
-}
-#endif
 
 /* Build a retained page. Pass 1 discovers inline/linked CSS; pass 2 applies
- * the bounded aggregate. Missing stylesheets degrade to unstyled content. */
+ * external CSS + JS + layout. External CSS, images, and videos load in
+ * production whenever compatibility mode is off. */
 static int app_build_page(uint32_t page_width, uint32_t page_height) {
   long viewport = (long)(page_width / APP_CELL_W);
   if (!g_navigation.body || viewport < 1)
@@ -464,39 +335,17 @@ static int app_build_page(uint32_t page_width, uint32_t page_height) {
     return -1;
 
   g_css_len = 0u;
+  g_page_secure = app_page_secure();
   g_compatibility_mode =
       (g_navigation.document_truncated || g_page.dom.truncated) ? 1 : 0;
   if (!app_css_append((const uint8_t *)g_resources.inline_css,
                       g_resources.inline_css_len))
     g_resources.truncated = 1;
-  /* A saturated DOM is already a partial representation. Avoid multiplying
-   * risk with third-party CSS/TLS/image fetches; render its useful text and
-   * links in deterministic compatibility mode instead. */
-  /* Production rendering intentionally performs no optional subresource I/O
-   * on the UI thread.  Inline CSS is still applied; external CSS/images become
-   * deterministic fallbacks until the network stack exposes asynchronous
-   * fetches.  The hermetic site smoke keeps this path enabled to validate the
-   * bounded fetch/decode machinery without reintroducing VM freezes. */
-#ifdef CAPYGFX_SITE_SMOKE
   {
-    size_t i;
-    for (i = 0u; !g_compatibility_mode && i < g_resources.stylesheet_count;
-         ++i) {
-    const char *url = g_resources.stylesheet_urls[i];
-    const char *content_type;
-    int fetched;
-    if (!browser_fetch_subresource_allowed(app_page_secure(), url)) continue;
-    fetched = browser_fetch_get(&g_fetch, url, &g_http_response, app_now());
-    content_type = app_header(&g_http_response, "Content-Type");
-    if (fetched < 0 || g_http_response.status_code < 200 ||
-        g_http_response.status_code >= 300 ||
-        !app_media_type_is(content_type, "text/css") ||
-        !page_budget_add_bytes(&g_budget, g_http_response.body_len) ||
-        !app_css_append(g_http_response.body, g_http_response.body_len))
-      continue;
-    }
+    struct browser_media_env env = app_media_env();
+    browser_media_fetch_css(&env, &g_resources, g_css, sizeof(g_css), &g_css_len,
+                            g_compatibility_mode);
   }
-#endif
 
   {
     struct capy_js_policy js_policy;
@@ -513,9 +362,8 @@ static int app_build_page(uint32_t page_width, uint32_t page_height) {
       (int32_t)((int64_t)g_display_list->content_height * APP_CELL_H) -
       (int32_t)page_height;
   if (g_max_scroll_y < 0) g_max_scroll_y = 0;
-  app_reset_images();
+  browser_media_reset(g_display_list, &g_page.dom, g_compatibility_mode);
   if (g_compatibility_mode) {
-    g_images_enabled = 0;
     app_diagnostic(g_navigation.document_truncated
                        ? "Modo compatibilidade: conteudo parcial carregado."
                        : "Modo compatibilidade: pagina grande simplificada.");
@@ -655,18 +503,16 @@ static int app_site_smoke(int window, uint32_t *pixels, uint32_t width,
     app_smoke_write("capygfx-site: initial/redirect/css failed\n");
     return -1;
   }
-  /* The smoke endpoint is hermetic and bounded, so it explicitly drains the
-   * optional-resource prefetch before enabling cache-only image rendering. */
-  for (i = 0u; i <= APP_IMAGE_MAX && g_images_pending; ++i)
-    g_images_pending = app_prefetch_images();
-  g_images_enabled = 1;
+  /* The smoke endpoint is hermetic and bounded, so drain bounded media
+   * prefetch before presenting and checking decoded image + link navigation. */
+  {
+    struct browser_media_env env = app_media_env();
+    for (i = 0u; i < 16u && browser_media_has_pending(g_display_list); ++i)
+      (void)browser_media_prefetch_step(&env, g_display_list,
+                                        g_compatibility_mode);
+  }
   if (app_present(window, pixels, width, height) != 0) return -1;
-#ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
-  for (i = 0u; i < APP_IMAGE_MAX; ++i)
-    if (g_images[i].state == 1) image_ok = 1;
-#else
-  (void)i;
-#endif
+  image_ok = browser_media_any_image_ready();
   if (!image_ok || !app_smoke_first_link(link, sizeof(link))) {
     app_smoke_write("capygfx-site: image/link failed\n");
     return -1;
@@ -802,8 +648,10 @@ int capygfx_browser_run(int window, uint32_t *pixels, uint32_t width,
   g_pixel_opts.bg = 0xffffffffu;
   g_pixel_opts.fg = 0xff111111u;
   g_pixel_opts.link = 0xff1a4fd0u;
-  g_pixel_opts.resolve_image = app_resolve_image;
-  g_pixel_opts.image_ctx = NULL;
+  g_pixel_opts.resolve_image = browser_media_resolve_image;
+  g_pixel_opts.image_ctx = &g_page_secure;
+  g_pixel_opts.resolve_video = browser_media_resolve_video;
+  g_pixel_opts.video_ctx = NULL;
   (void)capygfx_toolbar_set_address(&g_toolbar, CAPYGFX_INITIAL_URL);
   if (app_do_navigation(CAPYGFX_TOOLBAR_ACTION_GO, g_toolbar.address, window,
                         pixels, width, height) != 0)
@@ -873,9 +721,15 @@ int capygfx_browser_run(int window, uint32_t *pixels, uint32_t width,
         action = capygfx_toolbar_mouse_down(&g_toolbar, &layout, event.x,
                                             event.y);
         if (action == CAPYGFX_TOOLBAR_ACTION_NONE && g_display_list &&
-            capygfx_toolbar_link_hit_test(
-                g_display_list, event.x, event.y, layout.page_y, 0, g_scroll_y,
-                APP_CELL_W, APP_CELL_H, link, sizeof(link))) {
+            browser_media_click_video(g_display_list, event.x, event.y,
+                                      (int32_t)layout.page_y, g_scroll_y,
+                                      APP_CELL_W, APP_CELL_H)) {
+          redraw = 1;
+        } else if (action == CAPYGFX_TOOLBAR_ACTION_NONE && g_display_list &&
+                   capygfx_toolbar_link_hit_test(
+                       g_display_list, event.x, event.y, layout.page_y, 0,
+                       g_scroll_y, APP_CELL_W, APP_CELL_H, link,
+                       sizeof(link))) {
           (void)capygfx_toolbar_set_address(&g_toolbar, link);
           action = CAPYGFX_TOOLBAR_ACTION_GO;
         }
@@ -903,6 +757,13 @@ int capygfx_browser_run(int window, uint32_t *pixels, uint32_t width,
     }
     poll_errors = 0u;
     if (!running) break;
+    if (g_navigation.state == BROWSER_NAVIGATION_READY &&
+        browser_media_has_pending(g_display_list)) {
+      struct browser_media_env env = app_media_env();
+      redraw |= browser_media_prefetch_step(&env, g_display_list,
+                                            g_compatibility_mode);
+    }
+    redraw |= browser_media_step_playback(app_now());
     if (redraw && app_present(window, pixels, width, height) != 0) return -1;
     capy_sleep(5u);
   }

@@ -51,6 +51,14 @@ typedef int (*capyos_browser_image_resolver)(void *ctx, const char *src,
                                              size_t src_len, const uint32_t **px,
                                              uint32_t *w, uint32_t *h);
 
+/* Optional video resolver (Etapa 12): returns current ARGB32 frame + playback
+ * status (`playing` 1/0, `frame_idx`, `frame_count`) for a CAPY_DL_VIDEO node.
+ * Returns 1 if a decoded frame is available, 0 for poster/placeholder fallback. */
+typedef int (*capyos_browser_video_resolver)(
+    void *ctx, const char *src, size_t src_len, size_t dom_node,
+    uint32_t media_flags, const uint32_t **px, uint32_t *w, uint32_t *h,
+    int *playing, uint32_t *frame_idx, uint32_t *frame_count);
+
 struct capyos_browser_pixel_opts {
   uint32_t cell_w; /* pixels per cell column (0 -> default) */
   uint32_t cell_h; /* pixels per cell row (0 -> default) */
@@ -60,6 +68,8 @@ struct capyos_browser_pixel_opts {
   /* Optional: NULL -> IMAGE nodes render as placeholder boxes (Slice 7.2/7.3). */
   capyos_browser_image_resolver resolve_image;
   void *image_ctx;
+  capyos_browser_video_resolver resolve_video;
+  void *video_ctx;
 };
 
 struct capyos_browser_pixel_stats {
@@ -71,6 +81,8 @@ struct capyos_browser_pixel_stats {
   size_t glyphs_drawn; /* glyph cells actually rasterized */
   int clipped;         /* a node fell partly/fully outside the surface */
   int truncated;       /* NULL/invalid args or version mismatch (fail-closed) */
+  size_t video_nodes;  /* VIDEO nodes seen */
+  size_t videos_decoded; /* VIDEO nodes drawn from a decoded video frame */
 };
 
 /*

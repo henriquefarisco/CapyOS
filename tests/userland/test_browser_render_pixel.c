@@ -105,6 +105,8 @@ static struct capyos_browser_pixel_opts opts88(void) {
   o.link = 0xFF1A4FD0u;
   o.resolve_image = 0;
   o.image_ctx = 0;
+  o.resolve_video = 0;
+  o.video_ctx = 0;
   return o;
 }
 

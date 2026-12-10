@@ -2,9 +2,10 @@
  * userland/bin/capybrowse/browser_image.h — CapyOS-side image decode adapter
  * over the decoupled CapyCodecs `capy-codec-image` v2 core (Etapa 7 / Slice 7.4).
  *
- * Turns encoded image bytes (BMP / PNG / JPEG / QOI / ICO, auto-detected) into
- * an ARGB32 pixel buffer, so the pixel rasterizer (browser_render_pixel) can
- * draw real images at a display-list IMAGE node instead of a placeholder. Per
+ * Turns encoded image bytes (BMP / PNG / JPEG / QOI / ICO / GIF) or inline
+ * `data:image/<type>;base64,...` URIs into an ARGB32 pixel buffer, so the pixel
+ * rasterizer (browser_render_pixel) can draw real images up to 1024x1024 at
+ * display-list IMAGE/poster nodes instead of a placeholder. Per
  * the media-codec integration contract, CapyCodecs owns the portable decoders
  * (pure, allocation-free except via an injected allocator, with an injected
  * inflater for PNG zlib streams); CapyOS owns the allocator (a bounded bump
@@ -37,5 +38,11 @@ struct capyos_image {
  * always reset first. */
 int capyos_image_decode(const uint8_t *bytes, size_t len,
                         struct capyos_image *out);
+
+/* Decode an inline `data:image/<type>;base64,<payload>` URI into ARGB32.
+ * Returns 0 on success (pixels point into the internal arena until the next
+ * decode call), or -1 fail-closed on malformed/non-image/oversized URIs. */
+int capyos_image_decode_data_uri(const char *uri, size_t uri_len,
+                                 struct capyos_image *out);
 
 #endif /* CAPYOS_BROWSER_IMAGE_H */

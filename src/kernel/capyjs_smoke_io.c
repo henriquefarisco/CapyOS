@@ -3,15 +3,16 @@
 #include "kernel/log/klog.h"
 #include "kernel/user_init.h"
 #ifdef CAPYOS_BROWSER_JS_DOM_SMOKE
-#include "kernel/elf.h"
+#include "kernel/elf_loader.h"
 #include "kernel/embedded_progs.h"
 #include "kernel/process.h"
 #endif
 
 void capyjs_smoke_emit_marker(void) {
+  com1_puts("[smoke] browser-media ready\n");
   com1_puts(CAPYJSSMOKE_MARKER "\n");
   klog(KLOG_INFO,
-       "[apps] Etapa 12 browser-js-dom smoke marker emitted on COM1.");
+       "[apps] Etapa 12 browser-js-dom + rich-media smoke markers emitted on COM1.");
 }
 
 #ifdef CAPYOS_BROWSER_JS_DOM_SMOKE

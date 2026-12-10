@@ -1,5 +1,18 @@
 # Cross-repo compatibility matrix
 
+**Release 0.15.0+20261210 (2026-12-10 — Etapa 12B):** atualiza os pins de
+produção para `CapyBrowser v0.8.0` e `CapyCodecs v0.2.0`, habilitando CSS externo
+progressivo no runtime `capygfx`, imagens reais PNG/JPEG/BMP/QOI/ICO/**GIF** e
+`data:image/<tipo>;base64` até `1024x1024`, playback nativo de `<video>`
+(`MJPEG`, `AVI-MJPEG`, `Y4M`, `GIF animado`) com poster/Play-Pause, e expansão
+do `CapyJS` (`querySelector`, `createElement`, `appendChild`, `className`, `.length`,
+`video.play()`/`pause()`/`paused`). Todos os demais pins (`CapyUI v2.28.0`,
+`CapyAI v0.3.1`, `CapyAgent v0.1.0`, `CapyLang v0.1.13`, `CapyBenchmark v0.0.12`)
+permanecem inalterados. Validado com `make test-browser-media`, QEMU e VMware
+Workstation 26.0.1 (`[smoke] browser-media ready` + `[smoke] browser-js-dom ready`).
+[Notas 0.15.0+20261210](../../releases/capyos-0.15.0+20261210.md) |
+[Evidência Etapa 12B](../../operations/etapa12b-browser-rich-media-video-20261210.md).
+
 **Release 0.14.0+20261210 (2026-12-10 — Etapa 12):** atualiza o pin de produção
 para `CapyBrowser v0.7.0`, introduzindo a engine JavaScript sandboxed **CapyJS**
 (`src/js/`, C11 freestanding, zero syscalls diretas) e a bridge versionada

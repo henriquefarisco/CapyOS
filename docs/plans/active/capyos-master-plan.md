@@ -107,7 +107,7 @@ Referências obrigatórias:
 | 9 | Package manager + SDK + ABI estável | Concluída (0.10.0) | Etapa 8 | ecossistema instalável, ABI documentada e integração de package format desacoplado |
 | 10 | Áudio + multimídia básica | Concluída e publicada (0.11.3) | Etapa 9 | [Aceite integrado](../../operations/etapa10-acceptance-20261002.md): HDA/AC97/USB, mixer, playlist WAV/OGG e medidores |
 | 11 | WiFi + power management + suspend/resume | Em andamento; 11A publicada | Etapa 10 | driver WiFi popular, WPA2/WPA3, ACPI battery, suspend S3 inicial |
-| 12 | JS engine sandboxed | Concluída em ambiente VMware/QEMU (`0.14.0`) | Etapa 11 | CapyJS freestanding (`CapyBrowser v0.7.0`) com `capy-js-dom-bridge v1`, zero syscalls diretas e gate `smoke-x64-vmware-browser-js-dom` |
+| 12 | JS engine sandboxed + rich web media | Concluída em ambiente VMware/QEMU (`0.15.0`) | Etapa 11 | CapyJS freestanding (`CapyBrowser v0.8.0`) + `CapyCodecs v0.2.0` (GIF/Y4M/MJPEG/AVI) integrados ao runtime `capygfx` e validados em QEMU/VMware |
 | 13 | CapyLX L0-L5 unificado | Bloqueada | Etapa 12 | binários Linux estáticos + POSIX amplo + threads/futex/sockets, base futura para ports Linux de browsers grandes |
 | 14 | Wayland bridge + apps Linux GUI | Bloqueada | Etapa 13 | apps Linux GUI via Wayland mínimo integrados ao compositor CapyOS |
 | 15 | Mesa/Vulkan path + CapyLang | Bloqueada | Etapa 14 | lavapipe/virgl/Venus + linguagem própria com VM bytecode, bindings seguros e benchmarks Snake/Asteroids |
@@ -1114,7 +1114,7 @@ Esta fundacao nao fecha os criterios de bateria, WiFi ou suspend abaixo.
 
 ### Gates externos recomendados
 
-- `make smoke-x64-vmware-browser-js-dom` — **APROVADO** em VMware Workstation 26.0.1 (`[smoke] browser-js-dom ready`) e QEMU/OVMF (`make smoke-x64-qemu-browser-js-dom`), além da suíte ASan/UBSan (`make test-browser-js-dom` 19/19 checks e `CapyBrowser` `make release-check` 42/42 checks em `v0.7.0`). Evidência completa em [Etapa 12](../../operations/etapa12-capyjs-sandbox-20261210.md).
+- `make smoke-x64-vmware-browser-js-dom` — **APROVADO** em VMware Workstation 26.0.1 (`[smoke] browser-media ready` + `[smoke] browser-js-dom ready`) e QEMU/OVMF (`make smoke-x64-qemu-browser-js-dom`), além das suítes (`make test-browser-js-dom`, `make test-browser-media`, `CapyBrowser v0.8.0` `make release-check`, `CapyCodecs v0.2.0` `make validate`). Evidências em [Etapa 12](../../operations/etapa12-capyjs-sandbox-20261210.md) e [Etapa 12B](../../operations/etapa12b-browser-rich-media-video-20261210.md).
 
 ## 16. Etapa 13 — CapyLX L0-L5 unificado
 
