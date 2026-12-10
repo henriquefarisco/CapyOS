@@ -1,11 +1,13 @@
 # CapyOS — Status executivo
 
-**Release candidata 0.13.0+20261209 (2026-12-09):** consolida CapyFS v3 (`CPY3` 64-bit, extents B+ Merkle, CoW `reflink`, `fsck` streaming e migração `v2 -> v3`), `CapyAI v0.3.1` (`FunctionGemma selector-full-v2` e `TaskPlan v1`), `CapyUI v2.28.0` (`TaskPlan v1`, indicador real de bateria no tray e responsividade de cursor/I/O) e as fatias **Etapa 11B + 11C + 11D** (avaliador AML ACPI limitado, EC somente leitura, bateria/AC/thermal e ACPI S3 Suspend-to-RAM/Resume com restauração AHCI BAR5 validado em QEMU/OVMF). Preserva ABIs `capyos-base-v3`, `capy-ui-widget v2.22` e `capy-ui-desktop-session v1`. WiFi 802.11 + WPA2/WPA3 e aceite em VMware/hardware físico seguem abertos antes do fechamento completo da Etapa 11.
-[Notas 0.13.0+20261209](../releases/capyos-0.13.0+20261209.md) |
-[Evidência 11B+11C](../operations/etapa11b-acpi-aml-battery-20261207.md) |
-[Evidência 11D S3](../operations/etapa11d-acpi-s3-suspend-20261209.md).
+**Release publicada `0.15.0+20261210` (2026-12-10):** conclui a **Etapa 12 + 12B** com a engine JS sandboxed `CapyJS` + bridge DOM/mídia em `CapyBrowser v0.8.0`, codecs GIF87a/89a e vídeo `Y4M/MJPEG/AVI-MJPEG/GIF animado` em `CapyCodecs v0.2.0`, e runtime gráfico `capygfx` em produção com busca progressiva de CSS externo, imagens até `1024x1024`, `data:image/` Base64 e reprodução nativa `<video>`, validados em host (`make test`), QEMU e **VMware Workstation 26.0.1**. Anteriormente entregues em `0.13.x`/`0.14.0`: `CapyFS v3` (`CPY3`), `CapyAI v0.3.1`, `CapyUI v2.28.0`, ACPI/EC/S3 em QEMU e stack WiFi 802.11 (`RTL8821CE`, pendências físicas de WiFi OTA e bateria física documentadas).
 
-**Data:** 2026-12-09 | **Versao alvo:** `0.13.0+20261209` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop comum
+**Reestruturação do Roadmap 1.0 (2026-12-10 — pré-Etapa 13):** o snapshot anterior foi arquivado em [`historical/capyos-master-plan-pre-autonomous-1.0.md`](historical/capyos-master-plan-pre-autonomous-1.0.md). Todo acoplamento com sistemas externos (ABI/kernel/rootfs Linux, Wayland, Mesa, Windows/macOS) foi removido até o **CapyOS 1.0**: as **Etapas 13–17** focam em downloads paralelos no instalador com UI de fila detalhada (Etapa 13), SMP + containers por aplicação + reserva obrigatória anti-travamento para Core e Desktop (Etapa 14), compositor nativo acelerado `CapyDisplay 2.0` como fundação para `CapyUI` estilo macOS (Etapa 15), ecossistema nativo `CapyLang`/SDK v1/`CapyBenchmark` (Etapa 16) e hardening 1.0 (Etapa 17). Tradutores opcionais em userland (`CapyLX`/`CapyWX`) vivem isolados no **Horizonte Pós-1.0**.
+[Notas 0.15.0+20261210](../releases/capyos-0.15.0+20261210.md) |
+[Evidência 12B](../operations/etapa12b-browser-rich-media-video-20261210.md) |
+[Master Plan 1.0 Autônomo](active/capyos-master-plan.md).
+
+**Data:** 2026-12-10 | **Versao alvo:** `0.15.0+20261210` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop moderno (autonomo, estilo macOS via CapyUI)
 
 > **Fonte de verdade:** [`active/capyos-master-plan.md`](active/capyos-master-plan.md).
 > **Implementação finalizada (alpha.93):**

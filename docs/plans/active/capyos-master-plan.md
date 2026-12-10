@@ -1,64 +1,40 @@
 # CapyOS — Master Plan sequencial
 
-**Release publicada em 2026-11-17.** A versão estável `0.11.4+20261117` entrega a fatia 11A.
-Os 12 arquivos da Latest imutável foram verificados. A atualização de 0.11.3 passou
-em quatro boots VMware com rollback e confirmação. [Evidência da release](../../releases/capyos-0.11.4+20261117.md).
-Em 21 de novembro, o perfil Intel simulado passou com NVMe nativo nos dois boots.
-No Hyper-V Gen2, o segundo boot releu o arquivo gravado via EFI BlockIO no primeiro.
-Em 29–30 de novembro, o perfil Full iniciou o desktop em dois boots com StorVSC, NetVSC,
-DHCP, DNS, HTTPS (`WinNAT` checksum PPI, relógio UEFI/RTC, fila RX 256, `capy wizard`) e teclado/mouse sintéticos no Default Switch, com testes unitários Hyper-V/UEFI/RTC/SNP integrados ao `make test`. [Evidência Gen2](../../operations/hyperv-gen2-desktop-rede-20261129.md).
-VMware continua sendo a plataforma oficial de release.
-[Validação Intel e Hyper-V da branch](../../operations/intel-hyperv-baseline-20261119.md).
+**Release publicada em 2026-12-10 (`0.15.0+20261210`).** As Etapas 1–10 e 12 estão entregues e validadas em QEMU/OVMF e VMware Workstation 26.0.1 (`CapyFS v3`, áudio, ACPI/S3 em QEMU e stack WiFi 802.11, `CapyJS` + mídia rica com GIF/Y4M/MJPEG/AVI em [Evidência 12](../../operations/etapa12-capyjs-sandbox-20261210.md) e [Evidência 12B](../../operations/etapa12b-browser-rich-media-video-20261210.md)). Na Etapa 11, permanecem pendentes exclusivamente validações em hardware físico real (bateria ACPI física, S3 em hardware/DSDT próprio e WiFi RTL8821CE over-the-air).
 
-**Data de referência:** 2026-11-30
-**Versão atual:** `0.11.4+20261117`
+**Data de referência:** 2026-12-10
+**Versão atual:** `0.15.0+20261210`
 **Baseline de compatibilidade:** testar com CPU Intel 4C/8T, UEFI, NVMe e rede
 emulada. Os dispositivos físicos de referência são a placa ASUS H510M-E,
 a I219-V e a GTX 1660 SUPER. Validar separadamente boot, entrada, persistência
 StorVSC e rede NetVSC no Hyper-V. Registrar qual dispositivo cada teste executou.
 **Plataforma oficial atual de validação:** `VMware + UEFI + E1000`
-**Compatibilidade oficial planejada:** `Hyper-V + UEFI + VMBus/synthetic devices`, promovida somente após gates dedicados de boot, input, storage e rede.
-**Público alvo prioritário:** usuário desktop comum (não-técnico, experiência tipo Ubuntu/Win7 polida).
-**Status:** Etapas 1-10 publicadas; migracao offline+OTA aceita (2026-10-04).
-Etapa 11 em andamento: fatia 11A publicada em 2026-11-17
-(descoberta ACPI validada, PM timer real e `power-status`, QEMU + VMware).
-[Evidencia e limites](../../operations/etapa11-acpi-power-20261117.md).
+**Compatibilidade oficial planejada:** `Hyper-V + UEFI + VMBus/synthetic devices`, promovida na Etapa 17 após certificação completa.
+**Público alvo prioritário:** usuário desktop moderno (experiência autônoma, fluida, segura e visualmente refinada inspirada no macOS moderno via `CapyUI`, com isolamento anti-travamento entre núcleo, desktop e aplicativos).
+**Status:** Etapas 1–10 concluídas; Etapa 11 em uso no VMware/QEMU com pendência documentada de hardware físico; Etapa 12 concluída em `0.15.0+20261210`; trilha **CapyOS 1.0 100% Autônomo (Etapas 13–17)** aberta a partir desta revisão.
 
-Este é o único plano ativo. Entregas concluídas foram removidas daqui e
-consolidadas em
+Este é o único plano ativo. Entregas concluídas foram condensadas e preservadas em
 [`../historical/implementation-delivered-through-alpha93.md`](../historical/implementation-delivered-through-alpha93.md).
 
-> **Reorganização em 2026-05-15:** as Etapas 3-15 foram **reordenadas por ROI ao usuário desktop comum** e expandidas para 14 etapas (3-16) sem violar a regra sequencial estrita. A sequência antiga foi preservada em
-> [`../historical/capyos-master-plan-pre-roi-reorder.md`](../historical/capyos-master-plan-pre-roi-reorder.md).
-> Etapas 1-2 não foram afetadas pela reorganização. Resumo das mudanças principais:
-> drivers/USB HID antecipados; scheduler/multithread incorporado ao CapyDisplay 2D; apps básicos antecipados; navegador básico de texto incluído como ferramenta inicial de rede; browser gráfico usável explícito; áudio e WiFi/power management promovidos a etapas próprias; CapyLX unificado e adiado como rota futura para ports Linux/Mozilla; Mesa/Vulkan e CapyLang rebaixados para Etapa 15 nova.
+> **Reorganização em 2026-05-15:** as Etapas 3-15 foram reordenadas por ROI ao usuário desktop comum (preservada em [`../historical/capyos-master-plan-pre-roi-reorder.md`](../historical/capyos-master-plan-pre-roi-reorder.md)).
 >
-> **Reestruturação de desacoplamento em 2026-05-18:** o plano ativo passa a
-> comprometer o sistema base apenas com APIs, sandbox, adaptadores, gates e
-> integração final. CapyLang, browser core, package format, widget model,
-> codecs e harness de benchmark podem evoluir em projetos apartados, desde que
-> sigam `docs/architecture/decoupled-development-contracts.md` e os contratos em
-> `docs/reference/integration/`.
+> **Reestruturação de desacoplamento em 2026-05-18:** o plano ativo compromete o sistema base apenas com APIs nativas, sandbox, adaptadores versionados e gates de release, mantendo os projetos apartados em seus próprios repositórios (`docs/architecture/decoupled-development-contracts.md` e `docs/reference/integration/`).
+>
+> **Reorganização em 2026-12-10 — CapyOS 1.0 100% Autônomo (pré-Etapa 13):** o snapshot anterior foi arquivado em [`../historical/capyos-master-plan-pre-autonomous-1.0.md`](../historical/capyos-master-plan-pre-autonomous-1.0.md). Antes de iniciar a Etapa 13, todo acoplamento com sistemas externos (ABI/kernel/rootfs Linux `CapyLX`, servidor gráfico Wayland, pilha Mesa/lavapipe, ou shims Windows/macOS) foi **totalmente removido do caminho crítico até o CapyOS 1.0**. As **Etapas 13–17** passam a focar exclusivamente em autonomia nativa, performance máxima de hardware, segurança, usabilidade e fluidez: (13) **Instalador & Downloads Paralelos com UI de fila detalhada**, (14) **SMP Multicore + Containers por Aplicação + Reserva Obrigatória Anti-Travamento para Core e Desktop**, (15) **`CapyDisplay 2.0` nativo acelerado por GPU/SIMD como fundação visual moderna para o `CapyUI` estilo macOS**, (16) **`CapyLang`, SDK Nativo v1 e `CapyBenchmark`**, e (17) **Hardening 1.0 e Certificação de Hardware**. Camadas opcionais de tradução em userland (`CapyLX` Linux→CapyOS e `CapyWX` Windows→CapyOS, estilo Wine) ficam explicitamente isoladas no **Horizonte Pós-1.0** (§21), instaláveis apenas se o usuário desejar.
 
 ## 1. Regra de execução
 
-A partir desta reorganização, o desenvolvimento volta a ser estritamente
-sequencial:
+A partir desta reorganização, o desenvolvimento segue estritamente sequencial:
 
-1. Uma etapa só pode iniciar quando a etapa anterior estiver 100% concluída.
+1. Uma etapa só pode iniciar quando a etapa anterior estiver 100% concluída (respeitando pendências físicas explicitamente aceitas e documentadas quando aplicável).
 2. Cada etapa precisa fechar código, documentação, critérios de aceite e
    validação antes de liberar a próxima.
 3. Etapas históricas não voltam ao plano ativo como checklist.
-4. Nenhuma etapa deve introduzir dependência Linux no kernel base; compatibilidade
-   Linux fica isolada no módulo CapyLX.
-5. Segurança, privacidade, performance, estabilidade e UX continuam sendo os
-   pilares de aceite.
-6. Hyper-V é compatibilidade oficial planejada, mas não substitui a plataforma
-   oficial atual (`VMware + UEFI + E1000`) até fechar seus gates dedicados com
-   evidência externa.
-7. Projetos desacoplados não contam como progresso oficial de etapa até serem
-   integrados por contrato versionado, adaptador CapyOS pequeno e gate externo
-   aprovado.
+4. **Autonomia absoluta até 1.0:** nenhuma etapa até a versão 1.0 pode depender, embutir ou exigir ABI, servidor gráfico, pilha 3D ou runtime de **Linux, macOS ou Windows** (`CapyLX`/Wayland/Mesa/Win32). Toda camada opcional de tradução para apps externos vive estritamente em **userland pós-1.0** como módulo opcional desacoplado (§21).
+5. Segurança, privacidade, performance, responsividade anti-travamento e UX continuam sendo os pilares de aceite.
+6. Hyper-V é compatibilidade oficial planejada, mas não substitui a plataforma oficial atual (`VMware + UEFI + E1000`) até fechar seus gates dedicados com evidência externa (Etapa 17).
+7. Projetos desacoplados não contam como progresso oficial de etapa até serem integrados por contrato versionado, adaptador CapyOS pequeno e gate externo aprovado.
+8. **Invariante Anti-Travamento (a partir da Etapa 14):** nenhuma aplicação de usuário pode esgotar memória ou CPU do núcleo (`Tier 0`) nem da sessão gráfica/controle (`Tier 1`); cada aplicativo executa em seu próprio container com quotas e mecanismo imediato de encerramento forçado pelo usuário.
 
 ## 2. Estado base congelado
 
@@ -106,12 +82,15 @@ Referências obrigatórias:
 | 8 | Release/update gate oficial + instalador polido | Concluída (0.9.2) | Etapa 7 | publicação Ed25519 imutável, ciclo A/B oficial e instalador wizard amigável |
 | 9 | Package manager + SDK + ABI estável | Concluída (0.10.0) | Etapa 8 | ecossistema instalável, ABI documentada e integração de package format desacoplado |
 | 10 | Áudio + multimídia básica | Concluída e publicada (0.11.3) | Etapa 9 | [Aceite integrado](../../operations/etapa10-acceptance-20261002.md): HDA/AC97/USB, mixer, playlist WAV/OGG e medidores |
-| 11 | WiFi + power management + suspend/resume | Em andamento; 11A publicada | Etapa 10 | driver WiFi popular, WPA2/WPA3, ACPI battery, suspend S3 inicial |
+| 11 | WiFi + power management + suspend/resume | Validada em VMware/QEMU (`0.13.1`); hardware físico pendente | Etapa 10 | driver WiFi RTL8821CE, WPA2/WPA3, ACPI battery/EC, suspend S3 em QEMU; pendente validação over-the-air e bateria física |
 | 12 | JS engine sandboxed + rich web media | Concluída em ambiente VMware/QEMU (`0.15.0`) | Etapa 11 | CapyJS freestanding (`CapyBrowser v0.8.0`) + `CapyCodecs v0.2.0` (GIF/Y4M/MJPEG/AVI) integrados ao runtime `capygfx` e validados em QEMU/VMware |
-| 13 | CapyLX L0-L5 unificado | Bloqueada | Etapa 12 | binários Linux estáticos + POSIX amplo + threads/futex/sockets, base futura para ports Linux de browsers grandes |
-| 14 | Wayland bridge + apps Linux GUI | Bloqueada | Etapa 13 | apps Linux GUI via Wayland mínimo integrados ao compositor CapyOS |
-| 15 | Mesa/Vulkan path + CapyLang | Bloqueada | Etapa 14 | lavapipe/virgl/Venus + linguagem própria com VM bytecode, bindings seguros e benchmarks Snake/Asteroids |
-| 16 | Plataforma 1.0 hardening | Bloqueada | Etapa 15 | Secure Boot, SMP, firewall, compatibilidade oficial Hyper-V, polish final |
+| 13 | Instalador & Downloads Paralelos + UI de Fila | **Próxima (Pronta para iniciar)** | Etapa 12 | pool HTTP/TLS paralelo (`4–6` fluxos), pipeline sobreposto download→SHA-256→staging, retry/resume e lista visual detalhada por pacote/chunk |
+| 14 | SMP Multicore, Containers por App e Reserva Anti-Travamento | Bloqueada | Etapa 13 | SMP real (LAPIC/IOAPIC/MADT), 4 tiers QoS, reserva obrigatória de CPU/RAM para Core + Desktop, container `capy-container-v1`, Force-Quit `< 100 ms` |
+| 15 | `CapyDisplay 2.0` Acelerado & Fundação Visual `CapyUI` | Bloqueada | Etapa 14 | compositor 2D por camadas GPU/SIMD, blur/vidro fosco, cantos suaves, animações VSync 60 FPS e contrato `capy-compositor-v2` para `CapyUI` estilo macOS |
+| 16 | Ecossistema Nativo (`CapyLang`, SDK v1 & `CapyBenchmark`) | Bloqueada | Etapa 15 | `CapyLang` em container nativo, `CapyBenchmark`, SDK nativo v1 autônomo e otimização I/O (NVMe multi-queue, rede zero-copy, áudio) |
+| 17 | Plataforma 1.0 Hardening & Certificação de Hardware | Bloqueada | Etapa 16 | Secure/Measured Boot, firewall por container, certificação VMware + Hyper-V + hardware físico Intel, baseline 1.0 |
+
+> **Horizonte Pós-1.0 (§21 — Opcional em Userland):** camadas opcionais de tradução para aplicativos externos (`CapyLX` Linux→CapyOS e `CapyWX` Windows→CapyOS), empacotadas via `capypkg` sobre mecanismo agnóstico em espaço de usuário, sem qualquer dependência no sistema operacional base.
 
 
 ## 4. Etapa 1 — CapyUI Shell Polish v1 (concluída)
@@ -1101,7 +1080,7 @@ Esta fundacao nao fecha os criterios de bateria, WiFi ou suspend abaixo.
 
 ### Entregáveis
 
-- Decisão QuickJS vs CapyJS subset como projeto desacoplado ou engine integrada por contrato (**decisão adotada:** **CapyJS** em `CapyBrowser v0.7.0`, C11 freestanding pure-arena sem libc `malloc`/POSIX/syscalls; QuickJS diferido até Etapa 13 `CapyLX`).
+- Decisão QuickJS vs CapyJS subset como projeto desacoplado ou engine integrada por contrato (**decisão adotada:** **CapyJS** em `CapyBrowser v0.7.0`, C11 freestanding pure-arena sem libc `malloc`/POSIX/syscalls; eventuais ports pesados de engines/browsers externos ficam diferidos para o **Horizonte Pós-1.0** via camadas opcionais em userland).
 - Bridge DOM controlada e budget de execução no sistema base (`capy-js-dom-bridge` ABI v1 + capability bitmask + allow-list de atributos + `browser_pipeline` / `capygfx`).
 - Sem syscalls diretas a partir do script (estruturalmente garantido por ausência de headers/símbolos OS em `CapyBrowser/src/js/`, auditado via `nm -u`).
 
@@ -1116,400 +1095,283 @@ Esta fundacao nao fecha os criterios de bateria, WiFi ou suspend abaixo.
 
 - `make smoke-x64-vmware-browser-js-dom` — **APROVADO** em VMware Workstation 26.0.1 (`[smoke] browser-media ready` + `[smoke] browser-js-dom ready`) e QEMU/OVMF (`make smoke-x64-qemu-browser-js-dom`), além das suítes (`make test-browser-js-dom`, `make test-browser-media`, `CapyBrowser v0.8.0` `make release-check`, `CapyCodecs v0.2.0` `make validate`). Evidências em [Etapa 12](../../operations/etapa12-capyjs-sandbox-20261210.md) e [Etapa 12B](../../operations/etapa12b-browser-rich-media-video-20261210.md).
 
-## 16. Etapa 13 — CapyLX L0-L5 unificado
+## 16. Etapa 13 — Instalador & Provisionamento Paralelo de Alta Velocidade + UI de Downloads Detalhada
 
-**Objetivo:** iniciar e expandir compatibilidade Linux estilo WSL1, sem kernel Linux. Une os antigos níveis L0-L2 (CLI estático) e L3-L5 (POSIX amplo) em uma etapa única, agora rebaixada para depois das prioridades do desktop comum. Esta etapa também cria a base técnica para, no futuro, avaliar ports grandes de browsers Linux/Mozilla sem transformar a ABI Linux na base do CapyOS.
+**Objetivo:** eliminar a espera sequencial durante a instalação e o provisionamento de módulos (`capypkg` e chunks do FunctionGemma), baixando múltiplos arquivos em paralelo com uso eficiente da banda e oferecendo ao usuário uma lista viva, clara e detalhada de tudo que está acontecendo em tempo real.
 
-**ROI:** médio — público power user e ferramentas Linux; não é exigência do desktop comum.
+**ROI:** altíssimo — resolve diretamente o principal gargalo percebido de instalação e primeira inicialização, além de criar a infraestrutura assíncrona que alimentará o gerenciador de pacotes nativo e atualizações futuras.
+
+### Diagnóstico do gargalo atual
+
+Hoje em [`src/config/first_boot/modules.c`](../../../src/config/first_boot/modules.c), [`src/config/first_boot/modules_progress.c`](../../../src/config/first_boot/modules_progress.c), [`src/config/internal/modules_progress.h`](../../../src/config/internal/modules_progress.h) e [`src/services/capypkg/capypkg_install.c`](../../../src/services/capypkg/capypkg_install.c):
+
+- cada pacote e cada um dos `149` chunks do modelo CapyAI (`selector-full-v2`) são baixados de forma estritamente sequencial (1 conexão HTTPS por vez), pagando latência de TCP/TLS/HTTP por arquivo;
+- a interface de instalação (`modules_progress.c`) exibe apenas progresso superficial agregado e a etapa de um item único por vez, sem lista detalhada de fila, taxa por worker, estado individual nem histórico imediato dos concluídos/em andamento.
 
 ### Entregáveis
 
-- `linux_personality` por processo.
-- Loader ELF64 Linux com stack `argc/argv/envp/auxv`.
-- Dispatcher Linux syscall auditável.
-- Syscalls mínimas: read/write/openat/close/fstat/lseek/mmap/munmap/brk, exit/exit_group/getpid/clock_gettime/uname/getrandom.
-- `clone`, `futex`, sinais, `wait4`, `execve`, `pipe2`, `dup3`, poll/epoll.
-- Sockets Linux ABI traduzidos para a rede CapyOS.
-- App bundles com bibliotecas empacotadas.
-- Perfil de compatibilidade para browsers Linux grandes: `mmap`/`mprotect`, pthread/futex, sockets, epoll, `/proc`, `/dev`, dynamic loader e limites de sandbox documentados como pré-requisitos antes de qualquer tentativa de Firefox/Mozilla.
-- `/dev`, `/proc`, `/tmp` e `/etc` mínimos.
-- Rootfs Linux-like opcional e isolado.
+- **Pool de Download Concorrente (`capy-fetch-pool` em rede/TLS + `capypkg`):**
+  - `4` workers paralelos por padrão (configurável entre `2` e `6` conforme memória livre e NIC), reutilizando sessões TCP/BearSSL (keep-alive / session ticket quando suportado pelo servidor) para reduzir overhead de handshake.
+  - Buffers de streaming estritamente limitados por slot/worker gravando direto em staging no `CapyFS v3`, sem explodir o uso de RAM no perfil de instalação.
+- **Pipeline Sobreposto (*Download → SHA-256 → Staging/Install*):**
+  - Verificação incremental de hash SHA-256 em streaming conforme os chunks chegam; aplicação em disco desacoplada da recepção de rede dos outros workers.
+  - Política **fail-closed por item**: retentativa automática com *backoff* exponencial e retomada HTTP `Range` quando disponível; falha persistente em um pacote opcional fica isolada e reportada sem abortar nem corromper os pacotes íntegros (mantendo proteção Ed25519 + manifesto).
+- **UI de Lista Rica de Downloads na Instalação (`first_boot` & `Software Center`):**
+  - Substitui o status superficial por painel dividido sem flicker (*dirty-rect throttling*):
+    - **Resumo global superior:** barra total, velocidade agregada (`KB/s` ou `MB/s`), ETA estimada, conexões ativas (`ex.: 4/4 workers ativos`) e contagem (`concluídos / em andamento / na fila / falhas`).
+    - **Lista detalhada rolável por item/pacote:** nome amigável + id canônico, estado explícito colorido (`Na fila`, `Conectando`, `Baixando`, `Verificando SHA-256`, `Instalando`, `Concluído`, `Tentando novamente`, `Falhou`), barra de progresso individual (`%`), bytes recebidos/total (`ex.: 1.8 / 4.2 MiB`) e taxa do item.
+    - Para pacotes particionados (como os `149` chunks do CapyAI), agrega na linha principal do grupo enquanto exibe os slots ativos em sub-linhas de worker.
 
 ### Critérios de aceite
 
-- [ ] Binário Linux estático simples executa e retorna código correto.
-- [ ] Ferramentas CLI Linux dinâmicas simples rodam em app bundle.
-- [ ] Threads/futex funcionam para libc/pthread comum.
-- [ ] Syscall desconhecida retorna `-ENOSYS` de forma previsível.
-- [ ] CapyLX permanece módulo de compatibilidade, não base do sistema.
-- [ ] Roadmap de port Mozilla/Firefox via ABI Linux fica explicitamente bloqueado até CapyLX, Wayland bridge, multimídia e hardening de sandbox terem gates próprios.
+- [ ] Instalação Full + módulos baixa múltiplos pacotes/chunks simultaneamente via pool concorrente, mantendo integridade Ed25519 e SHA-256 100% preservada.
+- [ ] Tempo total de download sobre servidor HTTP/HTTPS multi-arquivo cai significativamente (`>= 2.5x` de ganho sobre o modo sequencial em cenário controlado multi-arquivo com RTT simulado).
+- [ ] UI exibe em tempo real a lista elaborada com progresso individual por pacote, estado por worker, velocidade e resumo global sem corrupção visual nem travamento do console/janela.
+- [ ] Falha injetada em um pacote ou queda transitória aciona retry/backoff e isolamento de falha sem crash e sem corromper o `CapyFS v3`.
 
 ### Gates externos recomendados
 
-- `make smoke-x64-vmware-capylx-binary-static` (novo).
-- `make smoke-x64-vmware-capylx-pthread` (novo).
-- `make smoke-x64-vmware-capylx-browser-primitives` (novo): valida primitives POSIX mínimas exigidas por browsers grandes sem ainda portar Firefox.
+- `make test-capypkg-parallel` (ASan/UBSan: concorrência do pool, ordem de staging, retentativa e SHA-256 fail-closed).
+- `make smoke-x64-qemu-parallel-install` (instalação paralela contra servidor multi-arquivo hermeticamente instrumentado no host).
+- `make smoke-x64-vmware-installer-parallel` (regressão completa no VMware Workstation validando lista detalhada e instalação multi-stream).
 
-## 17. Etapa 14 — Wayland bridge + apps Linux GUI
+---
 
-**Objetivo:** rodar apps gráficos Linux modernos sem X11 inicial, integrados ao compositor CapyOS.
+## 17. Etapa 14 — SMP Multicore, Containers por Aplicação e Reserva Obrigatória Anti-Travamento (Core + Desktop QoS)
 
-**ROI:** médio-alto — expande ecossistema gráfico para milhares de apps Linux já existentes.
+**Objetivo:** extrair performance real de todos os núcleos da CPU e eliminar estruturalmente qualquer travamento do sistema ou da interface gráfica causados por aplicações pesadas ou mal-comportadas — garantindo por projeto que o núcleo e o desktop tenham recursos fisicamente reservados e que qualquer app possa ser encerrado instantaneamente pelo usuário.
 
-### Entregáveis
+**ROI:** máximo — é a fundação de estabilidade e responsividade de nível sistema operacional maduro; sem isso, qualquer aplicativo com pico de CPU ou vazamento de RAM trava o mouse, o compositor e o comando de fechar janela, exatamente o problema que se quer erradicar.
 
-- Servidor/proxy Wayland mínimo: `wl_compositor`, `wl_shm`, input e `xdg_shell` básico.
-- Ponte entre Wayland surfaces e compositor CapyOS.
-- Clipboard e resize/focus básicos.
+### Arquitetura de Isolamento e Reserva (4 Tiers QoS + Containers)
+
+1. **SMP Multicore Real (`arch/x86_64/smp` + `scheduler`):**
+   - Descoberta completa via ACPI `MADT` (`LAPIC` por núcleo + `IOAPIC` + interrupções IPI), inicialização de *Application Processors* (APs) com pilhas/TSS/GDT isoladas por CPU.
+   - Filas de execução por núcleo (*per-CPU runqueues*), rebalanceamento leve consciente de cache e afinidade de IRQs de storage/rede/input.
+   - Sincronização granular (spinlocks curtos sem estrela única global; preempção limpa em kernel e Ring-3).
+2. **Hierarquia Obrigatória de 4 Tiers (CPU + Memória):**
+   - **`Tier 0 — CORE_CRITICAL`:** kernel, drivers críticos de disco/rede, roteador de interrupções, alocador físico, watchdog de responsividade e manipulador de encerramento de emergência. Possui reserva física intocável (`core_reserve_ram`, ex.: mínimo `64 MiB` + tabelas críticas) e prioridade absoluta de CPU.
+   - **`Tier 1 — DESKTOP_INTERACTIVE`:** compositor `CapyDisplay`, thread de despacho de entrada (teclado/mouse/HID), shell de sessão `CapyUI` (menu superior, dock, gerenciador de janelas) e o utilitário **Forçar Encerramento / Monitor do Sistema**. Recebe reserva física obrigatória (`desktop_reserve_ram`, dimensionada pela resolução e superfícies ativas do sistema) + orçamento garantido de CPU interativa (`>= 20%` por ciclo ou núcleo dedicado / preempção imediata em `< 1 ms` quando há eventos de input/compositor pendentes).
+   - **`Tier 2 — APP_CONTAINER` (`capy-container-v1`):** todo aplicativo aberto pelo usuário executa dentro de um **container de aplicação próprio** com:
+     - espaço de endereçamento virtual privado e alocador de memória Ring-3 nativo completo (`vmm_user_map` / `unmap` / `protect` por demanda);
+     - cota rígida de memória física/virtual (`max_ram_bytes`) e limite de páginas compartilhadas de superfície;
+     - peso e teto de CPU (`cpu_shares` / `cpu_quota_pct`, impedindo que um loop 100% em um app faminto tire ciclos do `Tier 0/1`);
+     - tabela isolada de handles/FDs, limites de janelas/timers, política de acesso ao VFS (`capability` de pasta/arquivo) e namespace de IPC próprio.
+   - **`Tier 3 — BACKGROUND_WORKER`:** indexação, downloads em segundo plano, pré-carregamentos e worker sob demanda do `CapyAI` (sempre abaixo do `Tier 1` e do app em foco, com teto estrito de RAM liberável).
+3. **Mecanismos Determinísticos Anti-Travamento:**
+   - **OOM Seletivo por Container:** se um app atingir sua cota (`max_ram_bytes`) ou houver pressão de memória no pool de usuário, o kernel **recusa alocações apenas daquele container ou encerra exclusivamente o container infrator**; os pools de `Tier 0` e `Tier 1` nunca são violados.
+   - **Detector de Travamento de UI (*Heartbeat Watchdog*):** o compositor monitora resposta ao evento `PING` de cada janela de container; janelas que não respondem por `> N ms` são marcadas visualmente sem congelar o arrasto/fechamento pelo gerenciador de janelas.
+   - **Forçar Encerramento Garantido (`< 100 ms`):** comando direto de teclado (`Ctrl+Alt+Esc` / modal de Forçar Encerramento no `Tier 1`) ou botão no Monitor do Sistema derruba o container inteiro (`SIGKILL`/teardown atômico do processo + threads + superfícies + FDs + páginas virtuais), recuperando 100% dos recursos imediatamente.
+4. **Primitivas Nativas de Concorrência e I/O de Alto Desempenho:**
+   - Threads nativas Ring-3 (`capy_thread_create`/`join`/`exit`), espera/acordar em endereço de usuário (`capy_wait`/`capy_wake`), fila nativa assíncrona de eventos multi-fonte (`capy_eventq_*`, unificando rede, IPC, janela e timers sem *busy-wait*), e drivers NVMe/AHCI não-bloqueantes.
 
 ### Critérios de aceite
 
-- [ ] App Wayland simples abre janela, recebe input e fecha.
-- [ ] Falha do app Linux não derruba compositor.
+- [ ] Sistema inicializa todos os núcleos virtuais configurados (SMP 2/4+ cores) com balanceamento e estabilidade sob carga prolongada.
+- [ ] **Teste hostil anti-travamento:** container com workload `CPU-burn` em todos os threads disponíveis + `RAM-bomb` até exceder a cota + flood de eventos de UI mantém latência de cursor e compositor `Tier 1` `< 16 ms` (`>= 60 Hz` de resposta de entrada), sem afetar outros containers nem o núcleo.
+- [ ] Ao acionar **Forçar Encerramento** sobre container travado/abusivo, todos os recursos (RAM, threads, superfícies gráficas, handles) retornam a `0` de vazamento em `< 100 ms`.
+- [ ] OOM de container mata apenas o container culpado com erro diagnosticável ao usuário e mantém desktop operacional.
 
 ### Gates externos recomendados
 
-- `make smoke-x64-vmware-wayland-roundtrip` (novo).
+- `make test-container-quotas` e `make test-smp-scheduler` (ASan/UBSan + modelo formal de reserva de páginas e quotas).
+- `make smoke-x64-vmware-smp-stress` (stress multi-core em VMware Workstation com 4 vCPUs).
+- `make smoke-x64-vmware-antifreeze-container` (dispara container hostil CPU+RAM no desktop vivo, verifica responsividade do `Tier 1`, dispara Force-Quit e valida reclaim integral de RAM).
 
-## 18. Etapa 15 — Mesa/Vulkan path + CapyLang
+---
 
-**Objetivo:** abrir rota gráfica software via Mesa/lavapipe e introduzir CapyLang como linguagem própria de automação e apps. CapyLang foi rebaixada nesta reorganização por ter baixo ROI direto ao desktop comum, ainda que seja identidade de longo prazo do projeto.
+## 18. Etapa 15 — Motor Gráfico Nativo de Alta Performance (`CapyDisplay 2.0`) & Fundação Visual Moderna para `CapyUI`
 
-**ROI:** médio — gráficos software permitem demos; CapyLang é identidade do projeto.
+**Objetivo:** entregar um compositor e pipeline gráfico nativo 100% próprio, rápido e visualmente refinado — capaz de sustentar a autonomia estética e organizacional do `CapyUI` inspirada nos sistemas **macOS** modernos (vidro fosco, profundidade, barras globais, dock vivo, controles organizados e animações fluidas a 60 FPS) **sem depender de Wayland, Mesa, Linux ou qualquer pilha externa**.
+
+**ROI:** altíssimo — eleva drasticamente a percepção de qualidade, organização e fluidez no uso diário sem importar milhões de linhas de complexidade externa.
 
 ### Entregáveis
 
-- Mesa software/lavapipe para Vulkan software inicial.
-- VirGL/Venus sobre VirtIO-gpu quando disponível.
-- Política clara: Vulkan real exige driver/memory manager/sync antes.
-- Integração do CapyLang core desenvolvido fora do sistema conforme contrato de host ABI.
-- Loader CapyOS para bytecode `.capyscript`/artefato equivalente, com versão e checksum.
-- Bindings FS/config/shell seguros.
-- Bindings gráficos 2D/input/timer mínimos para apps CapyLang sandboxed.
-- Apps benchmark/demo em CapyLang: `Snake` e `Asteroids`, com modo interativo e modo determinístico para medir FPS, input latency, uso de CPU e throughput da VM bytecode.
-- Módulos, FFI controlada, formatter e LSP em ondas posteriores (não bloqueiam a etapa).
+- **Compositor Retido por Camadas (`capy-compositor-v2`):**
+  - Árvore de camadas compositoras com *triple buffering*, sincronização por *frame pacing* / VSync e recálculo estrito apenas de *damage regions* sujas.
+  - Primitivas nativas aceleradas:
+    - *alpha blending* pré-multiplicado com gamma correto;
+    - cantos arredondados anti-serrilhados (*SDF / analytic AA*);
+    - ***backdrop blur* (vidro fosco / *vibrancy*)** em tempo real cacheado por região para menus, dock, painel de controle e janelas translúcidas;
+    - sombras suaves de profundidade (*elevated drop shadows*) e bordas de contraste nítidas;
+    - transformações 2D suaves (escala, translação, opacidade interpoladas no compositor para abertura/minimização/troca de espaços).
+  - Tipografia nítida multi-tamanho e anti-serrilhada com cache de glifos no compositor.
+- **Backend Dual GPU Nativa + SIMD Multi-Core (`capy-gpu-v1`):**
+  - Caminho acelerado nativo **VirtIO-GPU** (2D resource flush + DMA scanout e comandos nativos sem Mesa/DRM Linux) e suporte a framebuffer UEFI GOP *write-combining* (WC MTRR/PAT) de alta vazão.
+  - Pipeline de composição software vetorizado por tiles usando **SSE2 / AVX2** distribuído entre núcleos SMP (`Tier 1`), garantindo visual e fluidez excelentes em VMware, Hyper-V e hardware sem driver 3D dedicado.
+- **Evolução Autônoma do `CapyUI` (`capy-compositor-v2` + `capy-ui-widget v3`, 100% no repo `CapyUI`):**
+  - Organização e linguagem visual inspirada no macOS moderno mantendo identidade CapyOS:
+    - **Barra de Menu Global no Topo** (menu da app em foco + relógio + bateria/rede/som + botão de Busca/AI + Central de Controle unificada com brilho, volume, WiFi e energia);
+    - **Dock Flutuante Centralizado** com ícones vetoriais/nítidos, indicadores de container ativo/pausado e pré-visualização rápida;
+    - **Busca Unificada (*CapySearch* / Spotlight)** integrada ao `CapyAI` para abrir apps, arquivos e comandos instantaneamente;
+    - **Visão de Janelas & Espaços de Trabalho (*Mission Control*):** alternância rápida, organização lado a lado e acesso ao **Monitor de Containers / Forçar Encerramento**;
+    - **Temas Claro / Escuro com Vidro Fosco** + chave de acessibilidade *"Reduzir Transparência / Modo Desempenho Máximo"* para hardware mais antigo.
 
 ### Critérios de aceite
 
-- [ ] Demo gráfica software roda via caminho Mesa controlado.
-- [ ] Fallback 2D continua estável quando aceleração indisponível.
-- [ ] Script CapyLang de automação roda em ring 3.
-- [ ] Bindings respeitam permissões do usuário.
-- [ ] `Snake` e `Asteroids` em CapyLang rodam sem acesso privilegiado, reportam métricas determinísticas e não derrubam desktop em erro de script.
-- [ ] CapyLang core permanece portátil e testável fora do CapyOS; integração oficial usa apenas host ABI versionada.
+- [ ] Compositor renderiza efeitos completos (vidro fosco, sombras, cantos arredondados, transparência e animações de janela) mantendo frame pacing estável em 60 FPS dentro do orçamento do `Tier 1`.
+- [ ] Modo *reduce-transparency* e fallback SSE2/AVX2 preservam layout e responsividade idênticos quando GPU dedicada não estiver presente.
+- [ ] Barra global, Central de Controle, Dock e Busca Unificada em `CapyUI` operam sobre display-list/camadas versionadas (`capy-compositor-v2`), com falhas de apps individuais incapazes de corromper ou travar o shell.
 
 ### Gates externos recomendados
 
-- `make smoke-x64-vmware-mesa-software-demo` (novo).
-- `make smoke-x64-vmware-capylang-automation` (novo).
-- `make smoke-x64-vmware-capylang-bench-games` (novo): executa `Snake` e `Asteroids` em modo benchmark determinístico e coleta FPS/latência/CPU sem promover regressão como sucesso silencioso.
+- `make test-compositor-v2-effects` (testes determinísticos de blending, SDF rounded-rect, backdrop blur e invariantes de damage rect em host).
+- `make smoke-x64-qemu-virtio-gpu-effects` (exercita scanout/flush VirtIO-GPU com efeitos de camadas ativos).
+- `make smoke-x64-vmware-compositor-60fps` (valida sessões `CapyUI` com menu global, dock, Central de Controle e animações de abertura/fechamento em VMware Workstation).
 
-## 19. Etapa 16 — Plataforma 1.0 hardening
+---
 
-**Objetivo:** consolidar CapyOS como sistema sólido para uso contínuo. É o fechamento de release 1.0.
+## 19. Etapa 16 — Ecossistema Nativo Autônomo: `CapyLang` Runtime, SDK Nativo v1 e Maximização de Hardware
 
-**ROI:** alto (qualidade de produção) — auditável e estável para uso real prolongado.
+**Objetivo:** consolidar o ambiente nativo próprio de desenvolvimento e execução de aplicações no CapyOS — integrando `CapyLang`, `CapyBenchmark` e o **SDK Nativo v1** sobre containers (Etapa 14) e `CapyDisplay 2.0` (Etapa 15) — e extrair o máximo de vazão real de disco, rede e áudio do hardware.
+
+**ROI:** alto — fecha o ciclo autônomo do sistema operacional: desenvolvedores e todos os módulos do ecossistema passam a construir aplicativos nativos rápidos, seguros e portáveis sem depender de nenhuma toolchain ou libc Linux externa.
 
 ### Entregáveis
 
-- Secure Boot e measured boot.
-- SMP/multicore.
-- Firewall mínimo.
-- Compatibilidade oficial Hyper-V: boot UEFI, VMBus/synthetic input, storage e
-  rede com fallback diagnosticável, sem regredir VMware.
-- Hardening do navegador nativo: limites por origem/página, isolamento de cache/cookies, política de certificados, auditoria de parser HTML/CSS e regressões contra páginas hostis.
-- Decisão formal de produto sobre continuar evoluindo browser nativo leve, portar engine intermediária (ex.: NetSurf/WebKit) ou tentar Mozilla/Firefox via CapyLX, baseada em gates e não em promessa antecipada.
-- Baseline regressivo dos benchmarks CapyLang (`Snake`/`Asteroids`) para detectar regressões de render, input, scheduler e VM bytecode antes da promoção 1.0.
-- USB completo, polish final.
-- Suíte Office/IDE opcional via package manager.
+- **`CapyLang` Integrado por Contrato (`capy-lang-host` v1 em Container Nativo):**
+  - Loader de bytecode `.capyscript`/binário com verificação de versão e SHA-256 em Ring-3, executando estritamente dentro de um container `Tier 2` (Etapa 14).
+  - Bindings nativos seguros para VFS (capabilities), configuração, rede TLS, áudio e **superfícies/camadas do `CapyDisplay 2.0`** (Etapa 15).
+  - Apps benchmark interativos e determinísticos (`Snake`, `Asteroids`, demo interativa de UI/vidro fosco) medindo FPS, latência de input, uso de CPU e alocação de RAM via **`CapyBenchmark` (`capy-benchmark-report` v1)**.
+- **SDK Nativo v1 (`sdk-capyos-v1` via `capypkg`):**
+  - Cabeçalhos estáveis, `libcapyos` estática/modular cobrindo threads, containers/capabilities, eventos assíncronos, `CapyDisplay 2.0`, TLS, `CapyCodecs` e áudio.
+  - CLI unificada para compilar, empacotar (`.bin` + `.manifest` assinado), instalar e perfilar aplicativos nativos CapyOS.
+- **Maximização de Performance de Hardware no Core:**
+  - **Storage:** múltiplas filas de submissão/conclusão no driver NVMe (`multi-queue` por núcleo SMP) e NCQ otimizado no AHCI + *read-ahead* adaptativo no `CapyFS v3`.
+  - **Rede & TLS:** escalonamento de janela TCP, cópia zero/reduzida no caminho RX/TX das placas (`E1000`, `VirtIO-Net`, `RTL8821CE`, `NetVSC`) e cache/retomada de sessão TLS no BearSSL userland.
+  - **Áudio:** ring-buffer DMA de baixa latência no driver HDA/USB sem *dropouts* sob carga gráfica simultânea.
 
 ### Critérios de aceite
 
-- [ ] Plataforma tem boot/update/rollback/GUI/apps/compatibilidade auditáveis.
-- [ ] Segurança e performance têm gates regressivos documentados.
-- [ ] SMP roda sob workload sintético sem regressão observável.
-- [ ] Hyper-V sobe como plataforma oficialmente compatível com boot, input,
-      storage e rede validados por smoke dedicado, preservando VMware como
-      plataforma de validação primária até a promoção explícita.
-- [ ] Benchmarks CapyLang têm baseline registrada, limites de variação definidos
-      e falham de forma explícita quando render/input/scheduler regredirem.
+- [ ] Aplicações nativas em C e em `CapyLang` (`Snake`, `Asteroids` e apps `CapyUI`) rodam dentro de containers isolados com métricas determinísticas reportadas pelo `CapyBenchmark`.
+- [ ] Erro ou loop infinito em script/app nativa é contido pelo container/VM sem afetar o desktop nem outros processos.
+- [ ] SDK Nativo v1 gera e executa pacotes `capypkg` nativos ponta a ponta sem nenhum header, compilador ou biblioteca Linux no alvo.
+
+### Gates externos recomendados
+
+- `make test-sdk-native-v1` (compila e valida app de amostra via SDK nativo + empacotamento `capypkg`).
+- `make smoke-x64-vmware-capylang-container` (execução sandboxed com bindings de VFS/UI/áudio e contenção de erro).
+- `make smoke-x64-vmware-capylang-bench-games` (`Snake` e `Asteroids` medindo FPS, latência e throughput com baseline `CapyBenchmark`).
+
+---
+
+## 20. Etapa 17 — Plataforma 1.0 Hardening, Segurança Total e Certificação de Hardware
+
+**Objetivo:** consolidar o CapyOS como sistema operacional nativo, autônomo, seguro e auditável pronto para lançamento **1.0** em uso contínuo e multi-plataforma.
+
+**ROI:** máximo para produção — transforma toda a base construída em produto sólido, certificando segurança criptográfica, resistência a falhas, desempenho sob estresse prolongado e compatibilidade em hardware real.
+
+### Entregáveis
+
+- **Segurança & Defesa em Profundidade:**
+  - **UEFI Secure Boot + Measured Boot** validando bootloader, kernel e manifesto antes do handoff.
+  - **Firewall com estado (*stateful*) por container:** controle explícito de portas/endereços/protocolos por aplicativo `Tier 2` e por rede/WiFi confiável ou pública.
+  - Auditoria integral do conjunto criptográfico e de isolamento: `Argon2id` + `AES-XTS` em disco, integridade Merkle `CapyFS v3`, assinaturas `Ed25519` em updates A/B e `capypkg`, isolamento por origem e container no `CapyBrowser`, *fuzzing* contínuo de parsers e syscalls.
+- **Suíte Nativa 1.0 e Experiência Polida:**
+  - **Central de Software & Atualizações** usando o pool de downloads paralelo (Etapa 13) com histórico visual, progresso por pacote e rollback seguro.
+  - **Monitor de Sistema & Containers** em tempo real exibindo uso de CPU por núcleo SMP, consumo por Tier (`Core`, `Desktop`, cada `App Container`), rede/disco/bateria e botão de Forçar Encerramento garantido.
+  - Suite completa nativa polida (`File Manager`, `Terminal`, `Editor`, `Music/Media`, `Browser`, `CapyAI`, `Ajustes`).
+- **Certificação Multi-Plataforma & Baseline Regressiva `CapyBenchmark`:**
+  - Plataforma primária certificada: **VMware Workstation + UEFI + NVMe/E1000**.
+  - Compatibilidade oficial certificada: **Hyper-V Geração 2 (`VMBus`, `StorVSC`, `NetVSC`, `SynthHID`)** com todos os gates verdes sem regredir VMware.
+  - Certificação em **Hardware Físico de Referência** (`ASUS H510M-E`, Intel CPU, `I219-V`, GPU/UEFI GOP scanout, `NVMe`, `USB HID`, áudio HDA/USB e placa WiFi RTL8821CE / bateria ACPI em notebook de teste).
+  - Baseline regressiva congelada no `CapyBenchmark` cobrindo tempo de boot, latência anti-travamento sob estresse, 60 FPS no `CapyDisplay 2.0`, throughput do instalador paralelo e *soak test* prolongado.
+
+### Critérios de aceite
+
+- [ ] Auditoria completa de segurança (Secure Boot, firewall por container, `release-check`, CodeQL/sanitizadores e fuzzing de fronteira) verde sem achados críticos ou médios abertos.
+- [ ] Gates VMware, Hyper-V Gen2 e checklist de hardware físico aprovados integralmente com evidência reproduzível.
+- [ ] Nenhum bloqueador de performance nos baselines do `CapyBenchmark` (`boot`, `60 FPS`, `latência Tier 1 < 16 ms sob carga`, `reclaim < 100 ms`).
 
 ### Gates externos recomendados
 
 - `make release-check` em pipeline CI oficial.
-- `make smoke-x64-vmware-smp-stress` (novo).
-- `make smoke-x64-vmware-firewall-block` (novo).
-- `make smoke-x64-hyperv-boot` (novo).
-- `make smoke-x64-hyperv-input-storage-net` (novo).
-- `make smoke-x64-vmware-capylang-benchmark-regression` (novo).
+- `make smoke-x64-vmware-1.0-soak` (carga prolongada combinando browser, mídia, downloads paralelos, áudio e múltiplos containers).
+- `make smoke-x64-vmware-firewall-block` (valida bloqueio por container e isolamento de rede).
+- `make smoke-x64-hyperv-boot` e `make smoke-x64-hyperv-input-storage-net`.
+- `make smoke-x64-vmware-capylang-benchmark-regression`.
 
-## 20. Módulos — etapas e critérios de desenvolvimento por módulo
+---
 
-Esta seção enriquece o plano com a **trilha de desenvolvimento de cada módulo**
-do workspace, sem violar a regra sequencial das Etapas 1-16 (§3). As Etapas
-governam o que o **CapyOS core** integra e quando; esta seção governa como cada
-**projeto desacoplado** evolui internamente até estar pronto para a integração
-por contrato. A fonte de verdade de versões e ABIs continua sendo
-[`../../reference/integration/compatibility-matrix.md`](../../reference/integration/compatibility-matrix.md)
-e o [`VERSION.yaml`](../../../VERSION.yaml).
+## 21. Horizonte Pós-1.0 — Camadas Opcionais de Tradução em Userland (`CapyLX` & `CapyWX`)
 
-### 20.0 Critérios de desenvolvimento comuns (todos os módulos desacoplados)
+**Princípio inviolável:** após a entrega estável e autônoma do **CapyOS 1.0**, caso o usuário queira executar aplicativos de outros ecossistemas (ferramentas CLI/GUI Linux, aplicações Windows `.exe`, ou ports futuros de navegadores pesados como Firefox/Chromium), isso será oferecido **exclusivamente como pacotes opcionais instaláveis em espaço de usuário via `capypkg`**, nunca como parte do kernel nem do sistema base:
 
-Estes gates valem para **CapyUI, CapyBrowser, CapyCodecs, CapyAgent, CapyAI,
-CapyLang e CapyBenchmark** e são pré-condição para qualquer promoção de módulo a integração
-oficial de Etapa:
+- **Primitiva Única e Agnóstica no Núcleo:** um pequeno mecanismo de *Userland ABI/Syscall Dispatch* (`~50` linhas) que apenas encaminha syscalls não-nativas de um processo marcado para seu próprio tradutor em Ring-3, **sem conter tabelas Linux ou Windows no kernel**.
+- **`org.capyos.compat.linux` (`CapyLX` — Pós-1.0, opcional):** loader ELF64 + tradutor Linux→CapyOS em espaço de usuário rodando dentro de container `Tier 2` com prefixo isolado (`/var/compat/linux/...`) e ponte opcional de display sobre o `CapyDisplay 2.0`.
+- **`org.capyos.compat.windows` (`CapyWX` — Pós-1.0, opcional):** loader PE64 + bibliotecas de tradução (`ntdll`, `kernel32`, `user32`, `gdi32` → API nativa CapyOS / `CapyDisplay 2.0`) em espaço de usuário dentro de container `Tier 2` e prefixo isolado (estilo Wine).
+- **Autonomia preservada:** quem não instalar nenhum pacote de compatibilidade roda um sistema operacional 100% puro CapyOS, sem nenhuma linha de código Linux ou Windows carregada.
 
-1. **Desacoplamento total** — `src/` do módulo nunca inclui headers do
-   kernel/runtime do CapyOS nem chama rede/TLS/FS/compositor/input/syscalls
-   diretamente; serviços de plataforma entram por **callbacks de host adapter
-   injetados**.
-2. **Fail-closed + determinístico** — mesma entrada `(bytes, config, limites)`
-   ⇒ mesma saída, mesma sequência de warnings e mesmo veredito; entrada
-   malformada vira diagnóstico tipado recuperável, nunca crash do host.
-3. **ABI aditiva dentro de uma major** — novos campos/códigos/tipos são
-   permitidos; renomear, reordenar ou remover semântica existente exige bump de
-   major explícito autorizado pela Etapa correspondente.
-4. **Ownership de memória injetado** — o módulo não aloca por APIs de plataforma
-   escondidas; toda memória é fornecida/limitada pelo chamador, com testes de
-   ownership e de reset-em-falha para cada entry point.
-5. **Limites declarados** — memória, tempo e tamanho de entrada documentados e
-   testados; defaults conservadores até benchmark justificar aumento.
-6. **Testabilidade fora do CapyOS** — runner host ou biblioteca com golden tests
-   sob `tests/`; bugs de segurança viram **fixtures de regressão permanentes**.
-7. **Gate de release do módulo** — `make validate` (warnings estritos, testes de
-   contrato, metadados de release, flags endurecidas) verde **e** `make package`
-   gera `<name>.bin` + `<name>.manifest` aceitos pelo parser `services/capypkg`.
-8. **Governança cross-repo** — qualquer mudança que afete um contrato/ABI ou o
-   comportamento consumido pelo CapyOS exige: bump de versão do módulo,
-   atualização do `docs/compatibility.md` do módulo **e** registro na
-   compatibility-matrix do CapyOS (workflow `bump-capyos-pin`), antes de contar
-   como progresso oficial de Etapa.
+---
 
-A promoção de "host-provado" → "integrado" só ocorre por **adaptador CapyOS
-pequeno e versionado + gate externo aprovado** na Etapa em que o módulo é aceito
-(§5 da matriz de compatibilidade).
+## 22. Módulos — etapas e critérios de desenvolvimento por módulo
 
-### 20.1 CapyOS (core) — `0.9.2+20260826`
+Esta seção acompanha a **trilha de desenvolvimento de cada módulo desacoplado** do workspace, alinhada às Etapas 1–17 (§3). A fonte de verdade de versões e ABIs permanece em [`../../reference/integration/compatibility-matrix.md`](../../reference/integration/compatibility-matrix.md) e no [`VERSION.yaml`](../../../VERSION.yaml).
 
-**Papel:** base do sistema (boot, kernel, drivers, storage, rede/TLS,
-compositor, input, timers, sandbox, package install real, APIs nativas, gates de
-release). ABIs `capyos-base` v3 + `capyos-package-apply` v1.
+### 22.0 Critérios de desenvolvimento comuns (todos os módulos desacoplados)
 
-**Trilha de desenvolvimento:** governada integralmente pela sequência
-bloqueante de Etapas 1-16 (§3-§19). Etapas 1-8 concluídas; Etapa 9 é a próxima.
+Estes gates valem para **`CapyUI`, `CapyBrowser`, `CapyCodecs`, `CapyAgent`, `CapyAI`, `CapyLang` e `CapyBenchmark`**:
 
-**Critérios de desenvolvimento específicos:**
+1. **Desacoplamento total** — `src/` do módulo nunca inclui headers do kernel do CapyOS nem depende de headers/ABIs Linux/Windows/macOS; serviços de plataforma entram por **callbacks de host adapter injetados**.
+2. **Fail-closed + determinístico** — mesma entrada `(bytes, config, limites)` ⇒ mesma saída, mesma sequência de warnings e mesmo veredito; entrada malformada vira diagnóstico tipado recuperável.
+3. **ABI aditiva dentro de uma major** — novos campos/códigos/tipos são permitidos; quebras exigem bump de major explícito.
+4. **Ownership de memória injetado** — toda memória é fornecida/limitada pelo chamador (e respeita cotas do container a partir da Etapa 14).
+5. **Limites declarados e host tests** — `make validate` + `make package` gerando artefatos `.bin` + `.manifest` válidos para `capypkg`.
+6. **Governança cross-repo** — bump de versão + `docs/compatibility.md` + registro na matriz de compatibilidade antes de contar como progresso oficial.
 
-- Nenhuma dependência Linux no kernel base (compatibilidade Linux isolada em
-  CapyLX, Etapa 13).
-- Toda fatia é vertical e testada: código + host tests + `make layout-audit`
-  limpo + `make all64` verde + smoke QEMU quando houver caminho de runtime.
-- `make test` (agregado host) e `make release-check` verdes antes de tag.
-- Plataforma oficial de validação permanece `VMware + UEFI + E1000`; Hyper-V só
-  é promovido após gates dedicados (Etapa 16).
-- Seções críticas de mutação de estado global (tabela de processos, tabelas de
-  página, fila do scheduler) executadas fora do boot devem ser atômicas por
-  `cli()/sti()` ou syscall gate — invariante reforçada em `alpha.306`/`alpha.307`
-  após a corrida do `kernel_spawn_capygfx_desktop`.
-- Estado compartilhado sem lock (fila `gui_event`, tabela de janelas do
-  compositor) só é seguro sob a disciplina do preempt guard do frame do desktop
-  (`alpha.309`); qualquer novo produtor/consumidor fora dessa disciplina precisa
-  de fila própria ou lock — ver os débitos técnicos da Etapa 7 (§10) registrados
-  pela RE pós-`alpha.309` (fila single-consumer, instância única do `capygfx`,
-  guard do `task_sleep` em host sem tick, reserva dos frames de page-table do
-  firmware), que devem ser fechados antes do gate VMware do navegador gráfico.
+### 22.1 `CapyOS` (core) — `0.15.0+20261210`
 
-**Critérios de aceite:** os de cada Etapa (§4-§19).
+- **Papel:** núcleo autônomo (boot UEFI, drivers, SMP/QoS/containers, `CapyFS v3`, rede/TLS, compositor `CapyDisplay`, input, áudio, `capypkg`, segurança, SDK e gates).
+- **Trilha ativa:** Etapas 1–12 entregues (Etapa 11 validada em VMware/QEMU com pendência física aberta); próxima etapa oficial: **Etapa 13** (downloads paralelos no instalador + UI de fila detalhada).
+- **Invariantes permanentes:** zero dependência Linux/Windows/macOS no core; toda mutação crítica atômica/protegida; `audit_source_layout.py --strict` sem avisos; `build/capyos64.bin` respeitando limites de boot/update (`<= 8 MiB`).
 
-### 20.2 CapyUI — `2.24.2` (ABIs `capy-ui-widget` v2.22 + `capy-ui-desktop-session` v1)
+### 22.2 `CapyUI` — `2.28.0` (ABIs `capy-ui-widget` v2.22 + `capy-ui-desktop-session` v1)
 
-**Papel:** dono do modelo de widget retido portátil e da sessão de desktop
-(window manager + apps básicos). Publica `org.capyos.ui.widget-core` e
-`org.capyos.ui.desktop-session`.
+- **Papel:** shell desktop, window manager, tema e apps essenciais do usuário (`org.capyos.ui.widget-core` + `org.capyos.ui.desktop-session`).
+- **Entregue:** tema clássico moderno, taskbar, launcher, desktop session, 5 apps, `TaskPlan v1` com `CapyAI`, indicador real de bateria ACPI no tray e responsividade de cursor.
+- **Trilha autônoma (Etapas 13–17):**
+  - **Etapa 13:** componentes visuais reutilizáveis para lista viva de downloads paralelos (`Software Center` / progresso rico).
+  - **Etapa 14:** integração ao `Tier 1 (DESKTOP_INTERACTIVE)` com Monitor de Sistema/Containers e fluxo instantâneo de **Forçar Encerramento**.
+  - **Etapa 15+:** evolução visual de alto nível **estilo macOS moderno** sobre `capy-compositor-v2` e `capy-ui-widget v3` — barra de menu global, Central de Controle, Dock vivo com indicadores de container, busca unificada (*CapySearch*), Mission Control / espaços de trabalho, vidro fosco, temas claro/escuro e modo de acessibilidade/desempenho máximo.
 
-**Trilha de desenvolvimento:**
+### 22.3 `CapyBrowser` — `0.8.0` (ABI `capy-browser-core` v1)
 
-- **Entregue:** widget model/layout/display-list (schema v7); trilha 2.x
-  completa (2.0-2.13) + estado dos advanced widgets (2.14-2.21) + multi-touch
-  gestures (2.22); desktop session + 5 apps básicos com `apps-basic-roundtrip`
-  smoke surface (Slice 6.6).
-- **Entregue (2.22.7–2.23.1, Etapa 7):** ponte de eventos de input para janelas
-  ring-3 (`gfx_owned_redirect`, `gfx_owner_pid`), launcher com registro de apps +
-  entrada "Navegador" (hook `kernel_desktop_open_browser_graphical`), `exit` do
-  terminal fecha só a janela + scroll de scrollback, e o **preempt guard no frame
-  do desktop** (`scheduler_preempt_disable/enable`, exige CapyOS ≥ alpha.309) que
-  torna o frame uma unidade atômica de escalonamento — fix da tela azul do VMware
-  ao coexistir com o `capygfx` ring-3.
-- **Entregue (Etapa 7 fechada):** launcher, browser gráfico estático e chat
-  CapyAI assíncrono foram integrados; regressões de dispatcher/session continuam
-  exigindo teste, bump e matriz quando alterarem contrato.
-- **Entregue (`2.24.2`):** hardening de supply chain no workflow de release,
-  com referência/tag/`VERSION`/`PUBLISH_TAG` coerentes e actions pinadas; nenhum
-  código C ou ABI do payload mudou desde `2.24.1`.
-- **Planejado (por contrato):** focus, text-edit, animation, theme-tokens,
-  accessibility, locale/RTL, theme-serialization, transforms, plugin-ABI.
+- **Papel:** core HTML/CSS/layout/display-list e JS sandboxed (`CapyJS`) 100% independente de engine Linux/WebKit/Gecko (`org.capyos.browser.text` + `org.capyos.browser.core`).
+- **Entregue (`0.8.0`):** parser/display-list com `CAPY_DL_VIDEO`, `data:image/`, fallback shorthand `background:`, `CapyJS` (`querySelector`, `createElement`, `appendChild`, `className`, `.length`, `<video>.play/pause/paused`) sob `capy-js-dom-bridge` v1.
+- **Trilha autônoma (Etapas 14–17):** isolamento completo por aba/origem em containers `Tier 2` (Etapa 14), renderização acelerada em `CapyDisplay 2.0` (Etapa 15), expansão incremental de layout Flexbox/Grid nativo, WebSockets/Storage por origem e políticas estritas na Etapa 17.
 
-**Critérios de aceite do módulo:**
+### 22.4 `CapyCodecs` — `0.2.0` (ABIs `capy-codec-image` v2 + `capy-codec-audio` v1 + `capy-codec-video` v1)
 
-- [ ] `capy-ui-widget` permanece frozen desde 1.0 (minors aditivos; breaking = major).
-- [ ] `make validate` verde (348+ contratos de widget) e `make package` gera os
-      dois módulos capypkg.
-- [ ] Nenhuma chamada direta a internals do compositor do CapyOS.
-- [ ] Mudança de dispatcher (ex.: input bridge ring-3) travada por teste de
-      regressão + bump de versão + matriz atualizada antes de virar contrato.
+- **Papel:** decoders puros freestanding em C11 sem syscalls (`BMP/PNG/JPEG/QOI/ICO/GIF`, `WAV/OGG-Vorbis`, `Y4M/MJPEG/AVI-MJPEG/GIF animado`).
+- **Trilha autônoma (Etapas 14–17):** otimização SIMD SSE2/AVX2 para decodificação rápida paralela em múltiplos núcleos (Etapas 14–15) e avaliação de containers/codecs livres de áudio/vídeo adicionais sob orçamento rígido por container.
 
-### 20.3 CapyBrowser — `0.6.8` (ABI `capy-browser-core` v1)
+### 22.5 `CapyAgent` — `0.1.0` (ABI `capy-agent-component-index` v2)
 
-**Papel:** core HTML/CSS/layout/display-list e subset text-to-HTML, todo
-host-injected. Publica `org.capyos.browser.text`; o core gráfico (display-list)
-é consumido pelo backend de render do CapyOS na Etapa 7.
+- **Papel:** formato de pacote, resolver SemVer/ABI, índice e assinador Ed25519 consumidos pelo `capypkg`.
+- **Trilha autônoma:** na **Etapa 13**, suportar metadados de múltiplos fluxos paralelos, hashes de chunk e verificação em streaming sem quebrar compatibilidade do índice assinado atual.
 
-**Trilha de desenvolvimento:**
+### 22.6 `CapyAI` — `0.3.1` (ABI `capy-ai-core` artifact v0)
 
-- **Entregue:** URL + HTML-to-text + links + modelo de erro/warning
-  determinístico; DOM M1, CSS M2, block layout M3a, display-list versionado
-  `capy_dl` M3b; nó IMAGE carrega `src` resolvido (aditivo, `CAPY_DL_VERSION`
-  inalterado).
-- **Etapa 7 entregue:** core estático textual/gráfico integrado por adapters
-  versionados; streaming/incremental parse e nós adicionais são evolução futura.
-- **Bloqueado até Etapa 12:** JavaScript (nunca executa script nas Etapas 6-7).
+- **Papel:** encoder nativo on-device e orquestrador governado (`org.capyos.ai.assistant`, FunctionGemma `selector-full-v2` + `TaskPlan v1`).
+- **Trilha autônoma:** na **Etapa 13**, acelerar drasticamente a entrega dos `149` chunks via pool paralelo com progresso granular; na **Etapa 14**, operar em container `Tier 3` sob cota rígida sem jamais travar o `Tier 1`; na **Etapa 15**, integrar-se nativamente à Busca Unificada (*CapySearch*) do `CapyUI`.
 
-**Critérios de aceite do módulo:**
+### 22.7 `CapyLang` — `0.1.13` (ABI `capy-lang-host` v0 → integrada na Etapa 16)
 
-- [ ] HTTPS-first: nunca auto-degrada para HTTP nem segue redirect não-HTTPS.
-- [ ] Parser tolerante mas reproduzível byte a byte em HTML malformado.
-- [ ] Sem rede/TLS/cache/cookies/sandbox/janela/codec próprios (tudo via adapter
-      ou de outros módulos: `capy-codec-image` é do CapyCodecs).
-- [ ] Golden fixtures de host + `test-browser-pipeline` (CapyOS-side) verdes.
+- **Papel:** linguagem nativa própria + VM bytecode determinística (workspace Rust puro, sem acoplamento Linux/Mesa).
+- **Trilha autônoma:** evoluir módulos, structs/enums, FFI controlada e bindings seguros (`VFS`, `CapyDisplay 2.0`, input, timers) para integração oficial como linguagem de apps nativos em container na **Etapa 16** (`Snake` e `Asteroids`).
 
-### 20.4 CapyCodecs — `0.0.13` (ABI `capy-codec-image` v2)
+### 22.8 `CapyBenchmark` — `0.0.12` (ABI `capy-benchmark-report` v1 → integrada nas Etapas 16–17)
 
-**Papel:** biblioteca portátil de cores de codec. Não vira subsistema de IO,
-render, áudio, sandbox ou package do CapyOS.
+- **Papel:** harness portátil determinístico de relatórios, thresholds e regressões de performance.
+- **Trilha autônoma:** medir na **Etapa 14** latência anti-travamento de `Tier 1` sob carga hostil, na **Etapa 15** estabilidade 60 FPS do `CapyDisplay 2.0`, e nas **Etapas 16–17** governar os gates de aceite da versão `1.0`.
 
-**Trilha de desenvolvimento:**
+---
 
-- **Entregue/curto prazo:** endurecer `capy-codec-image` (query de versão/feature
-  de ABI, enum de erro oficial, struct de limites explícita, política de canal
-  alpha documentada, testes de ownership de allocator e de reset-em-falha);
-  BMP/PNG/JPEG/QOI/ICO.
-- **Médio/longo prazo (ABIs separadas, roadmap):** `capy-codec-audio` (PCM +
-  streaming), `capy-codec-container` (packets/timestamps), `capy-codec-video`
-  (frames incrementais) — integração gated pelas Etapas 10 (áudio) e além.
+## 23. Próximo passo esperado
 
-**Critérios de aceite do módulo:**
+As **Etapas 1–12** estão implementadas e validadas em `0.15.0+20261210` (com pendências de hardware físico da Etapa 11 documentadas em aberto para certificação em hardware). A próxima etapa oficial do plano mestre é a **Etapa 13 — Instalador & Provisionamento Paralelo de Alta Velocidade + UI de Downloads Detalhada** (§16):
 
-- [ ] Callers existentes continuam compilando (evolução aditiva).
-- [ ] Todos os caminhos de falha resetam saídas válidas.
-- [ ] Nenhum decoder aloca por API de plataforma escondida.
-- [ ] Harness de validação executável (golden + fuzz) cobre cada contrato novo.
-
-### 20.5 CapyAgent — `0.1.0` (ABI `capy-agent-component-index` v2)
-
-**Papel:** dono do formato de pacote, component-index, resolver e signer Ed25519
-que produzem os artefatos consumidos pelo adapter in-tree `services/capypkg`.
-
-**Trilha de desenvolvimento:**
-
-- **Entregue:** descritor de componente (JSON), regras de validação tag/sha256,
-  matching de `required_abis`, planejamento dry-run ordenado por dependência,
-  mapeamento JSON → manifest line-oriented; **signer Ed25519 host-side**
-  publicado; verifier CapyOS-side registrado + KAT host-validado (fail-closed
-  até o trust anchor de produção).
-- **Entregue na Etapa 9:** KAT externo do signer, chave offline de publisher
-  pinada, resolver publish-time SemVer/ABI/known-good e índice **assinado e
-  endereçado por token de ABI** com guarda anti-drift no `version-audit` (§11).
-
-**Critérios de aceite do módulo:**
-
-- [ ] Índice/manifest/resolver host-testáveis fora do CapyOS; o core só aplica
-      plano validado.
-- [ ] Assinatura Ed25519 obrigatória no payload do adapter; repos `signed`
-      permanecem fail-closed sem trust anchor pinado.
-- [ ] Resolução escolhe a versão **mais nova assinada + compatível + known-good**,
-      nunca a mais nova cega.
-
-### 20.6 CapyAI — `0.2.2` (ABI `capy-ai-core` artifact v0)
-
-**Papel:** core/modelo on-device reproduzível e orquestrador governado. CapyOS e
-CapyUI possuem os adapters de kernel, capability e UI; o pacote publicado é
-`org.capyos.ai.assistant`.
-
-**Trilha de desenvolvimento:**
-
-- **Entregue na Etapa 7:** TaskPlan, grants/audit, adapters tipados de arquivo,
-  aplicativo e energia, chat gráfico assíncrono e modelo fixed-point embutível.
-- **Entregue em 0.2.1:** split sem leakage e campanha massiva de comando/risco
-  promovida a gate de release, sem mudança do artifact v0.
-- **Entregue em 0.2.2:** metadados capypkg de ABI/faixa compatível exigidos
-  pelo índice assinado da Etapa 9, sem mudança dos bytes do modelo.
-- **Entregue em 0.9.0:** publicação coordenada no índice imutável e validação
-  remota dos nove assets por URL, tamanho e SHA-256.
-- **Concluído na Etapa 8:** autenticação Ed25519 de produção e ciclo A/B oficial;
-  o KAT externo do signer segue como condição da integração de pacotes na Etapa 9.
-
-**Critérios de aceite do módulo:**
-
-- [x] Modelo/pacote reproduzíveis e ABI artifact v0 preservada.
-- [x] Ações passam por grants, confirmação e audit; capabilities ausentes falham
-      fechadas.
-- [x] Índice 0.9.0 e seus nove assets publicados e consumidos pelo gate
-      networked oficial, com URL, tamanho e SHA-256 validados.
-
-### 20.7 CapyLang — `0.1.13` (ABI `capy-lang-host` v0, roadmap-blocked)
-
-**Papel:** linguagem própria + VM bytecode; workspace Rust puro, desacoplado.
-Integração oficial só na **Etapa 15**.
-
-**Trilha de desenvolvimento:**
-
-- **Entregue (S1-S7):** lexer, parser + AST com spans, diagnostics estruturados,
-  container de bytecode v0 (header congelado + seções tipadas), opcode set v0 +
-  verificador de balanço de pilha, emitter AST→bytecode, VM stack-machine
-  determinística com budget e `HostAdapter`; pipeline `source → tokens → AST →
-  bytecode → execução` end-to-end.
-- **Em andamento:** assignment/compound-assign, `for` sobre ranges, bitwise/shift,
-  `Str + Str`, structs/enums (S6.3), métodos de array, CLI `capyc` (`check`/`repl`).
-- **Planejado:** módulos, FFI controlada, formatter, LSP; bindings gráficos
-  2D/input/timer sandboxed para os benchmarks Snake/Asteroids.
-
-**Critérios de aceite do módulo:**
-
-- [ ] Aditivo dentro de v0 (TokenKind/AST/opcode/error-code nunca renomeados).
-- [ ] VM nunca faz panic em entrada de usuário; artefatos e traces determinísticos.
-- [ ] `make rust-validate` (fmt + clippy `-D warnings` + tests + doctests) verde.
-- [ ] Sem kernel headers/syscalls; integração só por host ABI versionada na Etapa 15.
-
-### 20.8 CapyBenchmark — `0.0.12` (ABI `capy-benchmark-report` v1, roadmap-blocked)
-
-**Papel:** harness portátil de benchmark, modelo de report e lógica de baseline.
-Não possui relógios reais, instrumentação de scheduler nem orquestração de gate
-de release. Integração gated pelas **Etapas 15-16**.
-
-**Trilha de desenvolvimento:**
-
-- **Entregue/planejado:** modelo de report (workload, canal, baseline, métricas,
-  pass/fail), modelo de threshold por workload, metadados de replay (seed, frame
-  budget, trajetória de input), avaliação determinística pass/fail, query de
-  todas as violações (`capy_benchmark_failing_metrics`).
-- **Pendente (Etapas 15-16):** baseline regressiva dos benchmarks CapyLang
-  (Snake/Asteroids) para detectar regressão de render/input/scheduler/VM.
-
-**Critérios de aceite do módulo:**
-
-- [ ] Mesmos inputs ⇒ mesmo veredito (determinístico e portátil).
-- [ ] Não instrumenta relógio/scheduler reais; recebe métricas por injeção.
-- [ ] Baseline com limites de variação definidos; regressão falha explicitamente.
-
-## 21. Próximo comando esperado
-
-Etapas 1-9 estão fechadas. A release `0.11.1+20261004` está publicada
-como Latest imutável com 12 assets assinados e o índice agregado imutável
-`modules-capyos-base-v3-r2` resolve oito módulos oficiais pelos releases dos
-respectivos produtores.
-
-**Próxima ação:** resolver a migracao dos clientes 0.10.0: o payload de
-7.400.072 bytes verifica corretamente, mas excede o limite de 4.243.456 bytes
-por arquivo do cache CapyFS legado. Nao houve update aplicado. Preservar a
-release imutavel e validar uma nova estrategia antes de fechar o A/B publico.
-A Etapa 11 (§14) permanece liberada em engenharia, nao como substituto do gate.
+1. Projetar e implementar o pool de downloads paralelos no `capypkg` e no fluxo `first_boot` (`4–6` fluxos simultâneos, streaming limitado em `CapyFS v3`, retry/resume e falha isolada por item).
+2. Construir a UI detalhada com lista viva de downloads (estado por item, barra individual, taxa KB/s, trabalhadores ativos e resumo global) em [`modules_progress.c`](../../../src/config/first_boot/modules_progress.c).
+3. Validar com novos testes host ASan/UBSan + smokes QEMU/VMware antes de avançar para a **Etapa 14 (SMP + Containers por App + Reserva Obrigatória Core/Desktop)**.
