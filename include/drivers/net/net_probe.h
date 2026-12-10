@@ -12,6 +12,7 @@ enum net_nic_kind {
   NET_NIC_KIND_TULIP = 5,
   NET_NIC_KIND_VMXNET3 = 6,
   NET_NIC_KIND_EFI_SNP = 7,
+  NET_NIC_KIND_WIFI_RTL8821CE = 8,
 };
 
 struct net_nic_probe {

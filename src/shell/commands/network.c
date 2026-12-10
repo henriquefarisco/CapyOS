@@ -1,6 +1,6 @@
 #include "internal/network_internal.h"
 
-static struct shell_command g_network_commands[11];
+static struct shell_command g_network_commands[15];
 static int g_network_commands_initialized = 0;
 
 static int net_cmd_ping_entry(struct shell_context *ctx, int argc, char **argv) {
@@ -74,13 +74,21 @@ static void init_network_commands(void) {
   g_network_commands[9].handler = net_cmd_mode_entry;
   g_network_commands[10].name = "net-fetch";
   g_network_commands[10].handler = net_cmd_fetch_entry;
+  g_network_commands[11].name = "wifi-status";
+  g_network_commands[11].handler = net_cmd_wifi_status;
+  g_network_commands[12].name = "wifi-scan";
+  g_network_commands[12].handler = net_cmd_wifi_scan;
+  g_network_commands[13].name = "wifi-connect";
+  g_network_commands[13].handler = net_cmd_wifi_connect;
+  g_network_commands[14].name = "wifi-disconnect";
+  g_network_commands[14].handler = net_cmd_wifi_disconnect;
   g_network_commands_initialized = 1;
 }
 
 const struct shell_command *shell_commands_network(size_t *count) {
   init_network_commands();
   if (count) {
-    *count = 11;
+    *count = 15;
   }
   return g_network_commands;
 }

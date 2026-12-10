@@ -352,11 +352,13 @@ def render_update_ab_vmx(
     """
     if boot_from not in ("cdrom", "hdd"):
         raise ValueError("boot_from must be 'cdrom' or 'hdd'")
+    pipe_path = pipe_name if pipe_name.startswith("/") else "\\\\.\\pipe\\" + pipe_name
     values = {
         "display_name": display_name,
         "iso": str(iso_path),
         "target": str(target_descriptor),
         "pipe": pipe_name,
+        "pipe_path": pipe_path,
     }
     for key, value in values.items():
         if not value or any(char in value for char in ('"', "\n", "\r")):
@@ -387,7 +389,7 @@ def render_update_ab_vmx(
         'serial0.present = "TRUE"\n'
         'serial0.startConnected = "TRUE"\n'
         'serial0.fileType = "pipe"\n'
-        f'serial0.fileName = "\\\\.\\pipe\\{values["pipe"]}"\n'
+        f'serial0.fileName = "{values["pipe_path"]}"\n'
         'serial0.pipe.endPoint = "server"\n'
         'serial0.tryNoRxLoss = "TRUE"\n'
         'serial0.yieldOnMsrRead = "TRUE"\n'

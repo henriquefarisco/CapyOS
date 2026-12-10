@@ -4,7 +4,9 @@ import argparse
 import ctypes
 import os
 import re
+import select
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -41,6 +43,15 @@ from smoke_x64_vmware_installer_contract import (
 )
 
 SERIAL_CHAR_DELAY = 0.002
+
+
+def _default_vmware_bin(name: str) -> Path:
+    if os.name == "nt":
+        return Path(r"C:\Program Files\VMware\VMware Workstation") / f"{name}.exe"
+    discovered = shutil.which(name)
+    if discovered:
+        return Path(discovered)
+    return Path("/usr/bin") / name
 
 
 def parse_vmrun_list(text: str) -> tuple[Path, ...]:
@@ -96,7 +107,7 @@ class WindowsPipeConsole:
         secrets: tuple[str, ...] = (),
         verbose: bool = False,
     ) -> None:
-        self.pipe_path = "\\\\.\\pipe\\" + pipe_name
+        self.pipe_path = pipe_name if pipe_name.startswith("/") else "\\\\.\\pipe\\" + pipe_name
         self.log_path = log_path
         self.secrets = secrets
         self.verbose = verbose
@@ -105,6 +116,7 @@ class WindowsPipeConsole:
         self._lock = threading.Lock()
         self._buffer = bytearray()
         self._pipe: int | None = None
+        self._sock: socket.socket | None = None
         self._reader: threading.Thread | None = None
 
     def connect(self) -> None:
@@ -114,7 +126,14 @@ class WindowsPipeConsole:
 
     def disconnect(self) -> None:
         self.ended.set()
-        if self._pipe is not None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+            self._pipe = None
+        elif self._pipe is not None:
             try:
                 os.close(self._pipe)
             except OSError:
@@ -132,7 +151,20 @@ class WindowsPipeConsole:
         os.replace(temporary, self.log_path)
 
     def _open_pipe(self, timeout: float):
-        if os.name != "nt" or msvcrt is None:
+        if os.name != "nt":
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    sock.connect(self.pipe_path)
+                    sock.setblocking(True)
+                    self._sock = sock
+                    return sock.fileno()
+                except OSError:
+                    sock.close()
+                time.sleep(0.1)
+            raise TimeoutError(f"timeout opening serial unix socket {self.pipe_path}")
+        if msvcrt is None:
             raise RuntimeError("Win32 named-pipe console requires Windows Python")
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.WaitNamedPipeW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD)
@@ -171,8 +203,11 @@ class WindowsPipeConsole:
             if available == 0:
                 time.sleep(0.01)
                 continue
+            pipe_fd = self._pipe
+            if pipe_fd is None or self.ended.is_set():
+                return
             try:
-                data = os.read(self._pipe, min(4096, available))
+                data = os.read(pipe_fd, min(4096, available))
             except OSError:
                 self.ended.set()
                 return
@@ -196,6 +231,9 @@ class WindowsPipeConsole:
         """
         if self._pipe is None:
             return 0
+        if os.name != "nt":
+            readable, _, _ = select.select([self._pipe], [], [], 0.01)
+            return 4096 if readable else 0
         if msvcrt is None:
             raise RuntimeError("VMware named-pipe polling requires Windows Python")
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -312,6 +350,8 @@ class VmwareConsole(WindowsPipeConsole):
         self.vmx = vmx
 
     def start(self) -> None:
+        if os.name != "nt" and self.pipe_path.startswith("/"):
+            Path(self.pipe_path).unlink(missing_ok=True)
         command = [str(self.vmrun), "-T", "ws", "start", str(self.vmx), "nogui"]
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         self.write_vmrun_log("start", result)
@@ -349,6 +389,8 @@ class VmwareConsole(WindowsPipeConsole):
         )
         self.write_vmrun_log("list-after-stop", list_result)
         self.disconnect()
+        if os.name != "nt" and self.pipe_path.startswith("/"):
+            Path(self.pipe_path).unlink(missing_ok=True)
         if list_result.returncode != 0:
             raise RuntimeError("vmrun list failed after stopping disposable VM")
         running = parse_vmrun_list(list_result.stdout)
@@ -369,8 +411,8 @@ class VmwareConsole(WindowsPipeConsole):
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="CapyOS VMware installer wizard gate")
     parser.add_argument("--iso", type=Path, required=True)
-    parser.add_argument("--vmrun", type=Path, default=Path(r"C:\Program Files\VMware\VMware Workstation\vmrun.exe"))
-    parser.add_argument("--vdiskmanager", type=Path, default=Path(r"C:\Program Files\VMware\VMware Workstation\vmware-vdiskmanager.exe"))
+    parser.add_argument("--vmrun", type=Path, default=_default_vmware_bin("vmrun"))
+    parser.add_argument("--vdiskmanager", type=Path, default=_default_vmware_bin("vmware-vdiskmanager"))
     parser.add_argument("--work-root", type=Path, default=Path("build/ci/vmware-installer"))
     parser.add_argument("--evidence", type=Path, default=Path("build/ci/installer-wizard-evidence.manifest"))
     parser.add_argument("--target-size", default="2GB")
@@ -450,13 +492,10 @@ def reset_evidence_output(path: Path) -> None:
 
 def main() -> int:
     args = parse_args()
-    if os.name != "nt":
-        print("[err] VMware installer gate must run with Windows Python", file=sys.stderr)
-        return 2
     repo_root = Path(__file__).resolve().parents[2]
     iso = args.iso.resolve()
-    vmrun = args.vmrun.resolve()
-    vdiskmanager = args.vdiskmanager.resolve()
+    vmrun = Path(os.path.abspath(args.vmrun))
+    vdiskmanager = Path(os.path.abspath(args.vdiskmanager))
     work_root = (repo_root / args.work_root).resolve() if not args.work_root.is_absolute() else args.work_root.resolve()
     evidence_path = (repo_root / args.evidence).resolve() if not args.evidence.is_absolute() else args.evidence.resolve()
     safe_root = (repo_root / "build/ci").resolve()
@@ -478,7 +517,7 @@ def main() -> int:
     except FileExistsError:
         print("[err] VMware scratch run directory already exists", file=sys.stderr)
         return 2
-    pipe_name = f"capyos-installer-{run_id}"
+    pipe_name = f"capyos-installer-{run_id}" if os.name == "nt" else f"/tmp/capyos-installer-{run_id}.sock"
     target_descriptor = run_root / "target.vmdk"
     guard_descriptor = run_root / "guard.vmdk"
     vmx = run_root / "CapyOS-Installer.vmx"

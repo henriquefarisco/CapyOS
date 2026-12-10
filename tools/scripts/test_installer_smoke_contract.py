@@ -612,6 +612,17 @@ def main() -> int:
         if "e1000e" in vmx or 'bios.bootOrder = "cdrom"' not in vmx:
             print("[FAIL] VMware scratch VMX boot/NIC contract changed")
             return 1
+        vmx_posix = render_scratch_vmx(
+            display_name="CapyOS Scratch POSIX",
+            iso_path=Path("/tmp/CapyOS.iso"),
+            target_descriptor=Path("/tmp/target.vmdk"),
+            guard_descriptor=Path("/tmp/guard.vmdk"),
+            pipe_name="/tmp/capyos-test.sock",
+            boot_from="cdrom",
+        )
+        if 'serial0.fileName = "/tmp/capyos-test.sock"' not in vmx_posix:
+            print("[FAIL] VMware scratch VMX did not preserve POSIX socket path")
+            return 1
         raw_secret = "ABCD-EFGH-IJKL-MNOP-QRST-UVWX"
         sanitized = sanitize_public_text(f"key={raw_secret}\n")
         if contains_recovery_key(sanitized) or raw_secret in sanitized:

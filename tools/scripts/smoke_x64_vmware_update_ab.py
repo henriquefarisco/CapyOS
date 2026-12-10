@@ -116,7 +116,18 @@ PRODUCTION_SOURCE = "github:henriquefarisco/CapyOS"
 def default_vmware_program_data() -> Path:
     if os.name == "nt":
         return Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "VMware"
+    if Path("/etc/vmware/networking").is_file():
+        return Path("/etc/vmware")
     return Path("/mnt/c/ProgramData/VMware")
+
+
+def _default_vmware_bin(name: str) -> Path:
+    if os.name == "nt":
+        return Path(r"C:\Program Files\VMware\VMware Workstation") / f"{name}.exe"
+    discovered = shutil.which(name)
+    if discovered:
+        return Path(discovered)
+    return Path("/usr/bin") / name
 
 
 VMWARE_PROGRAM_DATA = default_vmware_program_data()
@@ -139,14 +150,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--vmrun",
         type=Path,
-        default=Path(r"C:\Program Files\VMware\VMware Workstation\vmrun.exe"),
+        default=_default_vmware_bin("vmrun"),
     )
     parser.add_argument(
         "--vdiskmanager",
         type=Path,
-        default=Path(
-            r"C:\Program Files\VMware\VMware Workstation\vmware-vdiskmanager.exe"
-        ),
+        default=_default_vmware_bin("vmware-vdiskmanager"),
     )
     parser.add_argument("--work-root", default="build/ci/vmware-update-ab", type=Path)
     parser.add_argument(
@@ -173,15 +182,25 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--offline-recovery-wsl", help="WSL distribution for signed offline bootstrap")
     parser.add_argument("--expected-iso-sha256")
     parser.add_argument("--vmnet", default="VMnet8")
+    nat_default = (
+        VMWARE_PROGRAM_DATA / "vmnet8" / "nat" / "nat.conf"
+        if (VMWARE_PROGRAM_DATA / "vmnet8" / "nat" / "nat.conf").is_file()
+        else VMWARE_PROGRAM_DATA / "vmnetnat.conf"
+    )
+    dhcp_default = (
+        VMWARE_PROGRAM_DATA / "vmnet8" / "dhcpd" / "dhcpd.conf"
+        if (VMWARE_PROGRAM_DATA / "vmnet8" / "dhcpd" / "dhcpd.conf").is_file()
+        else VMWARE_PROGRAM_DATA / "vmnetdhcp.conf"
+    )
     parser.add_argument(
         "--vmnet-nat-config",
         type=Path,
-        default=VMWARE_PROGRAM_DATA / "vmnetnat.conf",
+        default=nat_default,
     )
     parser.add_argument(
         "--vmnet-dhcp-config",
         type=Path,
-        default=VMWARE_PROGRAM_DATA / "vmnetdhcp.conf",
+        default=dhcp_default,
     )
     parser.add_argument(
         "--production-dns",
@@ -741,12 +760,6 @@ def assert_production_runtime(console, timeout: float, expected_version: str) ->
 
 def main() -> int:
     args = parse_args()
-    if os.name != "nt":
-        print(
-            "[err] VMware signed A/B gate must run with Windows Python",
-            file=sys.stderr,
-        )
-        return 2
 
     safe_root = (REPO_ROOT / "build" / "ci").resolve()
     work_root = (REPO_ROOT / args.work_root).resolve()
@@ -797,7 +810,7 @@ def main() -> int:
     run_id = uuid.uuid4().hex[:12]
     run_root = work_root / run_id
     run_root.mkdir(parents=True, exist_ok=False)
-    pipe_name = f"capyos-update-ab-{run_id}"
+    pipe_name = f"capyos-update-ab-{run_id}" if os.name == "nt" else f"/tmp/capyos-update-ab-{run_id}.sock"
     logs = {
         phase: safe_root / f"smoke_x64_vmware_update_ab_{run_id}.{phase}.log"
         for phase in ("installer", "boot1", "boot1b", "bridge", "boot2", "boot3", "boot4")

@@ -112,7 +112,7 @@ def render_scratch_vmx(
     if any(not value or "\n" in value or "\r" in value or '"' in value for value in values):
         raise ValueError("VMX values contain unsupported characters")
     boot_order = "cdrom" if boot_from == "cdrom" else "hdd"
-    pipe_path = "\\\\.\\pipe\\" + pipe_name
+    pipe_path = pipe_name if pipe_name.startswith("/") else "\\\\.\\pipe\\" + pipe_name
     lines = (
         '.encoding = "UTF-8"',
         'config.version = "8"',
