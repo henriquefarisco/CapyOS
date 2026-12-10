@@ -127,6 +127,7 @@ size_t capyos_browser_render_text(const struct capy_dl *dl, char *out,
       stats->text_nodes++;
       break;
     case CAPY_DL_IMAGE:
+    case CAPY_DL_VIDEO:
       stats->image_nodes++;
       break;
     case CAPY_DL_LINK:

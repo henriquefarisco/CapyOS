@@ -1026,11 +1026,14 @@ channels:
         date: 2024-02-18
         summary: "Primeira build beta com suporte a multiplos usuarios"
   stable:
-    current: 0.14.0
-    extended: 0.14.0+20261210
+    current: 0.15.0
+    extended: 0.15.0+20261210
     stability: production
-    current_summary: "0.14.0+20261210 entrega a Etapa 12 com engine JavaScript sandboxed CapyJS (CapyBrowser v0.7.0, pure C11 freestanding, zero syscalls diretas), bridge DOM versionada (`capy-js-dom-bridge` ABI v1) com capability bitmask, allow-list de atributos e budgets deterministicos de passos/profundidade/memoria/mutacoes integrados ao runtime Ring-3 (`capygfx` + `browser_pipeline`), alem dos novos gates host ASan/UBSan (`test-browser-js-dom`), QEMU e VMware Workstation 26.0.1 (`smoke-x64-vmware-browser-js-dom`)."
+    current_summary: "0.15.0+20261210 evolui a Etapa 12 do navegador nativo integrando CapyCodecs v0.2.0 (GIF87a/89a LZW + capy-codec-video v1: Y4M, MJPEG, AVI-MJPEG, GIF animado) e CapyBrowser v0.8.0 (CAPY_DL_VIDEO, data:image/ base64, shorthand CSS background, querySelector, createElement/appendChild, className, video.play/pause/paused) no runtime de producao capygfx (browser_image 4 MiB/1024x1024, browser_video 4 MiB, browser_media com fetch progressivo de CSS externo, imagens e video sem travar a UI). Validado em host (`make test-browser-media`), QEMU e VMware Workstation 26.0.1 (`[smoke] browser-media ready` + `[smoke] browser-js-dom ready`)."
     history:
+      - version: 0.14.0+20261210
+        date: 2026-12-10
+        summary: "0.14.0+20261210 entrega a Etapa 12 com engine JavaScript sandboxed CapyJS (CapyBrowser v0.7.0, pure C11 freestanding, zero syscalls diretas), bridge DOM versionada (`capy-js-dom-bridge` ABI v1) com capability bitmask, allow-list de atributos e budgets deterministicos de passos/profundidade/memoria/mutacoes integrados ao runtime Ring-3 (`capygfx` + `browser_pipeline`), alem dos novos gates host ASan/UBSan (`test-browser-js-dom`), QEMU e VMware Workstation 26.0.1 (`smoke-x64-vmware-browser-js-dom`)."
       - version: 0.13.1+20261210
         date: 2026-12-10
         summary: "0.13.1+20261210 fecha a Etapa 11E com stack IEEE 802.11, cifra CCMP-128 AEAD anti-replay, criptografia WPA2-PSK/WPA2-SHA256 e WPA3-SAE Dragonfly P-256 via BearSSL, supplicant EAPOL 4-way handshake, driver PCIe Realtek RTL8821CE, comandos CLI `wifi-*`, binario ring-3 `capywpa.elf` e port nativo dos gates VMware Workstation 26.0.1 para Linux (`AF_UNIX`, no-UART, wizard, host-suspend e WiFi CLI)."

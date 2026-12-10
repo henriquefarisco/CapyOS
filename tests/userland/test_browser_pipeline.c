@@ -149,6 +149,8 @@ int run_browser_pipeline_tests(void) {
       o.link = 0xFF1A4FD0u;
       o.resolve_image = 0;
       o.image_ctx = 0;
+      o.resolve_video = 0;
+      o.video_ctx = 0;
       rc = capyos_browser_render_pixels(dl, g_px, 200u, 120u, &o, &ps);
       CHECK(rc == 0, "rasterize the real display list");
       CHECK(ps.glyphs_drawn > 0u, "glyphs drawn from the real page");
@@ -236,6 +238,8 @@ int run_browser_pipeline_tests(void) {
       o.link = 0xFF1A4FD0u;
       o.resolve_image = test_resolve_image;
       o.image_ctx = 0;
+      o.resolve_video = 0;
+      o.video_ctx = 0;
       CHECK(capyos_browser_render_pixels(dl, g_px, 200u, 120u, &o, &ps) == 0 &&
                 ps.images_decoded >= 1u,
             "IMAGE node drawn from a decoded image (not placeholder)");

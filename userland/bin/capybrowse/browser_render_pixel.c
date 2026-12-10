@@ -204,6 +204,8 @@ int capyos_browser_render_pixels_scrolled(
   uint32_t cw, ch, bg, fg, link;
   capyos_browser_image_resolver resolve_image = (opts) ? opts->resolve_image : 0;
   void *image_ctx = (opts) ? opts->image_ctx : 0;
+  capyos_browser_video_resolver resolve_video = (opts) ? opts->resolve_video : 0;
+  void *video_ctx = (opts) ? opts->video_ctx : 0;
   size_t n;
   int clipped_ignore = 0;
 
@@ -216,6 +218,8 @@ int capyos_browser_render_pixels_scrolled(
   stats->glyphs_drawn = 0u;
   stats->clipped = 0;
   stats->truncated = 0;
+  stats->video_nodes = 0u;
+  stats->videos_decoded = 0u;
 
   if (out == NULL || out_w == 0u || out_h == 0u) {
     stats->truncated = 1;
@@ -335,6 +339,101 @@ int capyos_browser_render_pixels_scrolled(
                    1;
       stats->link_nodes++;
       px_fill(out, out_w, out_h, px, uy, w, 1, link, &stats->clipped);
+      break;
+    }
+    case CAPY_DL_VIDEO: {
+      int64_t w = (int64_t)(nd->width > 0 ? nd->width : 32) * (int64_t)cw;
+      int64_t h = (int64_t)(nd->height > 0 ? nd->height : 12) * (int64_t)ch;
+      int drawn_frame = 0;
+      int playing = 0;
+      uint32_t fidx = 0u;
+      uint32_t fcnt = 0u;
+      int64_t bar_h = (h >= 24) ? 14 : 0;
+      int64_t content_h = h - bar_h;
+      stats->video_nodes++;
+      if (resolve_video != 0 && nd->url_len > 0u) {
+        const char *src = dl_slice(dl, nd->url_off, nd->url_len);
+        const uint32_t *vpx = 0;
+        uint32_t vw = 0u, vh = 0u;
+        if (src != 0 &&
+            resolve_video(video_ctx, src, nd->url_len, nd->dom_node,
+                          nd->media_flags, &vpx, &vw, &vh, &playing, &fidx,
+                          &fcnt) == 1 &&
+            vpx != 0 && vw > 0u && vh > 0u) {
+          px_blit_scaled(out, out_w, out_h, px, py, w, content_h, vpx, vw, vh,
+                         &stats->clipped);
+          stats->videos_decoded++;
+          drawn_frame = 1;
+        }
+      }
+      if (!drawn_frame && resolve_image != 0 && nd->poster_len > 0u) {
+        const char *psrc = dl_slice(dl, nd->poster_off, nd->poster_len);
+        const uint32_t *ipx = 0;
+        uint32_t iw = 0u, ih = 0u;
+        if (psrc != 0 &&
+            resolve_image(image_ctx, psrc, nd->poster_len, &ipx, &iw, &ih) == 1 &&
+            ipx != 0 && iw > 0u && ih > 0u) {
+          px_blit_scaled(out, out_w, out_h, px, py, w, content_h, ipx, iw, ih,
+                         &stats->clipped);
+          drawn_frame = 1;
+        }
+      }
+      if (!drawn_frame) {
+        static const char tag[] = "VIDEO";
+        size_t i;
+        px_fill(out, out_w, out_h, px, py, w, content_h, 0xFF1E2430u,
+                &stats->clipped);
+        for (i = 0u; i < 5u; ++i) {
+          int64_t gx = px + 8 + (int64_t)i * (int64_t)cw;
+          if (gx + (int64_t)cw <= px + w &&
+              px_glyph(out, out_w, out_h, gx, py + 6, cw, ch,
+                       (unsigned char)tag[i], 0xFFE2E8F0u)) {
+            stats->glyphs_drawn++;
+          }
+        }
+      }
+      px_fill(out, out_w, out_h, px, py, w, 1, 0xFF475569u, &clipped_ignore);
+      px_fill(out, out_w, out_h, px, py + h - 1, w, 1, 0xFF475569u,
+              &clipped_ignore);
+      px_fill(out, out_w, out_h, px, py, 1, h, 0xFF475569u, &clipped_ignore);
+      px_fill(out, out_w, out_h, px + w - 1, py, 1, h, 0xFF475569u,
+              &clipped_ignore);
+      if (bar_h > 0 && ((nd->media_flags & CAPY_DL_MEDIA_CONTROLS) != 0u ||
+                        !drawn_frame || fcnt > 0u)) {
+        int64_t by = py + content_h;
+        const char *lbl = playing ? "PAUSE" : "PLAY";
+        uint32_t pill = playing ? 0xFF16A34Au : 0xFF2563EBu;
+        size_t i;
+        int64_t track_x = px + 56;
+        int64_t track_w = w - 64;
+        px_fill(out, out_w, out_h, px + 1, by, w - 2, bar_h - 1, 0xFF0F172Au,
+                &clipped_ignore);
+        px_fill(out, out_w, out_h, px + 4, by + 2, 46, bar_h - 5, pill,
+                &clipped_ignore);
+        for (i = 0u; lbl[i]; ++i) {
+          int64_t gx = px + 7 + (int64_t)i * (int64_t)cw;
+          if (gx + (int64_t)cw <= px + 50 &&
+              px_glyph(out, out_w, out_h, gx, by + 3, cw,
+                       (uint32_t)(bar_h - 5), (unsigned char)lbl[i],
+                       0xFFFFFFFFu)) {
+            stats->glyphs_drawn++;
+          }
+        }
+        if (track_w > 8) {
+          int64_t prog = 0;
+          px_fill(out, out_w, out_h, track_x, by + 5, track_w, 3, 0xFF334155u,
+                  &clipped_ignore);
+          if (fcnt > 1u) {
+            prog = (track_w * (int64_t)((fidx % fcnt) + 1u)) / (int64_t)fcnt;
+          } else if (fcnt == 1u) {
+            prog = track_w;
+          }
+          if (prog > 0) {
+            px_fill(out, out_w, out_h, track_x, by + 5, prog, 3, 0xFF38BDF8u,
+                    &clipped_ignore);
+          }
+        }
+      }
       break;
     }
     default:

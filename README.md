@@ -7,14 +7,16 @@ CapyOS e um sistema operacional experimental, open source, focado na trilha
 grafico, login, shell, filesystem CAPYFS, rede, criptografia e um pipeline de
 release validado por testes automatizados.
 
-Versao de referencia: `0.14.0` (build `0.14.0+20261210`; canal `stable`; ver `VERSION.yaml`)
+Versao de referencia: `0.15.0` (build `0.15.0+20261210`; canal `stable`; ver `VERSION.yaml`)
 
 A versao integra CapyFS v3 (`CPY3`), FunctionGemma 270M (`selector-full-v2`,
-CapyAI `0.3.1`), CapyUI `2.28.0`, CapyBrowser `0.7.0` com engine JS sandboxed
-`CapyJS` + `capy-js-dom-bridge v1` (Etapa 12), gerenciamento ACPI de energia
-(AML, EC, bateria/AC/thermal e Suspend-to-RAM/Resume S3), stack IEEE 802.11 +
-WPA2-PSK/WPA3-SAE (`RTL8821CE` / `capywpa`) e gates VMware nativos no Linux.
-[Notas da release](docs/releases/capyos-0.14.0+20261210.md)
+CapyAI `0.3.1`), CapyUI `2.28.0`, CapyBrowser `0.8.0` (`CapyJS` + DOM/media
+`querySelector`/`createElement`/`video.play`), CapyCodecs `0.2.0` (PNG/JPEG/BMP/
+QOI/ICO/GIF + video `Y4M`/`MJPEG`/`AVI-MJPEG`/`GIF animado` no runtime `capygfx`),
+gerenciamento ACPI de energia (AML, EC, bateria/AC/thermal e Suspend-to-RAM/Resume
+S3), stack IEEE 802.11 + WPA2-PSK/WPA3-SAE (`RTL8821CE` / `capywpa`) e gates
+VMware nativos no Linux.
+[Notas da release](docs/releases/capyos-0.15.0+20261210.md)
 
 Clientes 0.10.0 continuam exigindo a recuperacao offline assinada pela ponte
 0.11.2 antes de receber kernels maiores.

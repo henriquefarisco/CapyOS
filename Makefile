@@ -1288,7 +1288,20 @@ CAPYCODECS_IMAGE_SRCS := \
 	$(CAPYCODECS_DIR)/src/image/png_decode.c \
 	$(CAPYCODECS_DIR)/src/image/jpeg_decode.c \
 	$(CAPYCODECS_DIR)/src/image/qoi_decode.c \
-	$(CAPYCODECS_DIR)/src/image/ico_decode.c
+	$(CAPYCODECS_DIR)/src/image/ico_decode.c \
+	$(CAPYCODECS_DIR)/src/image/gif_decode.c
+
+CAPYCODECS_VIDEO_AVAILABLE :=
+CAPYCODECS_VIDEO_CFLAGS :=
+ifneq ($(strip $(CAPYCODECS_DIR)),)
+  ifneq ($(wildcard $(CAPYCODECS_DIR)/src/video/capy_video.h),)
+    CAPYCODECS_VIDEO_AVAILABLE := 1
+    CAPYCODECS_VIDEO_CFLAGS := -DCAPYOS_HAVE_CAPYCODECS_VIDEO \
+                               -I$(CAPYCODECS_DIR)/src/video
+    $(info [build] CapyCodecs video core (capy-codec-video v1) detected; video decode enabled)
+  endif
+endif
+CAPYCODECS_VIDEO_SRCS := $(CAPYCODECS_DIR)/src/video/video_decode.c
 
 # Etapa 10: pure bounded WAV codec consumed by the CapyOS audio service. The
 # codec owns no file/device I/O; CapyOS supplies the allocator, policy and HDA
@@ -1330,6 +1343,7 @@ CAPYCODECS_IMAGE_GFX_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/jpeg_decode.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/qoi_decode.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/ico_decode.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/gif_decode.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/tinflate.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/tinfzlib.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/adler32.o
@@ -1343,6 +1357,19 @@ $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: $(CAPYCODECS_DIR)/src/image/%.c
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: third_party/tinf/%.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYCODECS_IMAGE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+endif
+
+ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
+CAPYCODECS_VIDEO_GFX_OBJS := \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_video.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/video_decode.o
+
+$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_video.o: $(USERLAND_DIR)/bin/capybrowse/browser_video.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/video_decode.o: $(CAPYCODECS_DIR)/src/video/video_decode.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 endif
 
 # Cross-repo compile rules: build the CapyBrowser text-core TUs as ring-3
@@ -1785,15 +1812,26 @@ endif
 
 # ── User binary: capyjs_smoke (Etapa 12, ring-3 CapyJS + DOM bridge gate) ────
 CAPYJS_SMOKE_ELF = $(CAPYLIBC_BUILD_DIR)/bin/capyjs_smoke/capyjs_smoke.elf
-$(CAPYLIBC_BUILD_DIR)/capyjs_smoke/%.o: $(USERLAND_DIR)/bin/capyjs_smoke/%.c
-	@mkdir -p $(dir $@)
-	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYBROWSER_PIPELINE_CFLAGS) -Iuserland/bin/capybrowse $(DEPFLAGS64) -c $< -o $@
+CAPYJS_SMOKE_CFLAGS := $(CAPYBROWSER_PIPELINE_CFLAGS) -Iuserland/bin/capybrowse
 CAPYJS_SMOKE_OBJS = \
 	$(CAPYLIBC_BUILD_DIR)/capyjs_smoke/main.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_pipeline.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_render_pixel.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/font8x8_data.o \
 	$(CAPYBROWSER_PIPELINE_OBJS) \
 	$(CAPYLIBC_OBJS) \
 	$(CAPYLIBC_STRING_OBJS)
+ifneq ($(strip $(CAPYCODECS_IMAGE_AVAILABLE)),)
+CAPYJS_SMOKE_CFLAGS += $(CAPYCODECS_IMAGE_CFLAGS)
+CAPYJS_SMOKE_OBJS += $(CAPYCODECS_IMAGE_GFX_OBJS)
+endif
+ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
+CAPYJS_SMOKE_CFLAGS += $(CAPYCODECS_VIDEO_CFLAGS)
+CAPYJS_SMOKE_OBJS += $(CAPYCODECS_VIDEO_GFX_OBJS)
+endif
+$(CAPYLIBC_BUILD_DIR)/capyjs_smoke/%.o: $(USERLAND_DIR)/bin/capyjs_smoke/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYJS_SMOKE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 
 $(CAPYJS_SMOKE_ELF): $(CAPYJS_SMOKE_OBJS)
 	@mkdir -p $(dir $@)
@@ -1844,6 +1882,7 @@ ifneq ($(strip $(CAPYBROWSER_CORE_AVAILABLE)),)
 CAPYGFX_EXTRA_CFLAGS := $(CAPYBROWSER_PIPELINE_CFLAGS) -Iuserland/bin/capybrowse
 CAPYGFX_OBJS += \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_media.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_pipeline.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_navigation.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_render_pixel.o \
@@ -1858,6 +1897,10 @@ CAPYGFX_OBJS += \
 ifneq ($(strip $(CAPYCODECS_IMAGE_AVAILABLE)),)
 CAPYGFX_EXTRA_CFLAGS += $(CAPYCODECS_IMAGE_CFLAGS)
 CAPYGFX_OBJS += $(CAPYCODECS_IMAGE_GFX_OBJS)
+endif
+ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
+CAPYGFX_EXTRA_CFLAGS += $(CAPYCODECS_VIDEO_CFLAGS)
+CAPYGFX_OBJS += $(CAPYCODECS_VIDEO_GFX_OBJS)
 endif
 # Etapa 7 / Slice 7.5 (alpha.303): now that the graphical core's own
 # `capy_url_parse` is renamed (CAPYBROWSER_GFX_RENAME, above), capygfx can also
@@ -2939,6 +2982,11 @@ test: $(TEST_BIN) test-capyai test-browser-shell test-modules-index-assets test-
 ifneq ($(strip $(CAPYBROWSER_CORE_AVAILABLE)),)
 	@$(MAKE) --no-print-directory test-browser-pipeline
 	@$(MAKE) --no-print-directory test-browser-js-dom
+ifneq ($(strip $(CAPYCODECS_IMAGE_AVAILABLE)),)
+ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
+	@$(MAKE) --no-print-directory test-browser-media
+endif
+endif
 endif
 
 .PHONY: test-modules-index-assets
@@ -3459,6 +3507,47 @@ test-browser-js-dom: $(TEST_BROWSER_JS_DOM_BIN)
 $(TEST_BROWSER_JS_DOM_BIN): $(TEST_BROWSER_JS_DOM_SRCS) | $(BUILD)
 	@mkdir -p $(BUILD)/tests
 	$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) -o $@ $(TEST_BROWSER_JS_DOM_SRCS)
+
+ifneq ($(strip $(CAPYCODECS_IMAGE_AVAILABLE)),)
+ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
+TEST_BROWSER_MEDIA_BIN := $(BUILD)/tests/browser_media_tests
+TEST_BROWSER_MEDIA_SRCS := \
+	tests/net/test_browser_media.c \
+	userland/bin/capybrowse/browser_pipeline.c \
+	userland/bin/capybrowse/browser_render_pixel.c \
+	userland/bin/capybrowse/browser_image.c \
+	userland/bin/capybrowse/browser_video.c \
+	src/gui/core/font8x8_data.c \
+	$(CAPYCODECS_IMAGE_SRCS) \
+	$(TINF_IMAGE_SRCS) \
+	$(CAPYCODECS_VIDEO_SRCS) \
+	$(CAPYBROWSER_DIR)/src/url/url_parse.c \
+	$(CAPYBROWSER_DIR)/src/url/url_normalize.c \
+	$(CAPYBROWSER_DIR)/src/url/origin.c \
+	$(CAPYBROWSER_DIR)/src/text/html_entities.c \
+	$(CAPYBROWSER_DIR)/src/text/html_tokenizer.c \
+	$(CAPYBROWSER_DIR)/src/html/dom.c \
+	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/cascade.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout.c \
+	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_vm.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_eval.c \
+	$(CAPYBROWSER_DIR)/src/page/page_render.c
+
+.PHONY: test-browser-media
+test-browser-media: $(TEST_BROWSER_MEDIA_BIN)
+	@echo "Executando testes rich media (GIF, data:image, video Y4M/GIF, CAPY_DL_VIDEO)..."
+	$(TEST_BROWSER_MEDIA_BIN)
+
+$(TEST_BROWSER_MEDIA_BIN): $(TEST_BROWSER_MEDIA_SRCS) | $(BUILD)
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) $(CAPYCODECS_VIDEO_CFLAGS) -o $@ $(TEST_BROWSER_MEDIA_SRCS)
+endif
+endif
 endif
 
 # Etapa 7: pure browser-shell state machines. Navigation is independent of the

@@ -34,6 +34,8 @@ int main(int argc, char **argv) {
   opts.link = 0xff1a4fd0u;
   opts.resolve_image = 0;
   opts.image_ctx = 0;
+  opts.resolve_video = 0;
+  opts.video_ctx = 0;
   if (capyos_browser_render_pixels(display_list, g_pixels, PROBE_W, PROBE_H,
                                    &opts, &pixels) != 0)
     return 4;

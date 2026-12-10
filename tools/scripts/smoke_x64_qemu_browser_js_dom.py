@@ -22,6 +22,7 @@ from smoke_x64_common import (  # noqa: E402
 )
 
 READY_MARKER = "[smoke] browser-js-dom ready"
+MEDIA_MARKER = "[smoke] browser-media ready"
 FAILURE_MARKERS = (
     "panic:",
     "PANIC:",
@@ -102,12 +103,16 @@ def main() -> int:
 
     rc = 1
     try:
-        print(f"[info] waiting for browser-js-dom ready (<= {args.timeout:.0f}s)")
+        print(f"[info] waiting for browser-media + browser-js-dom ready (<= {args.timeout:.0f}s)")
+        session.wait_for(MEDIA_MARKER, timeout=args.timeout)
         session.wait_for(READY_MARKER, timeout=args.timeout)
         captured = session.text()
+        if debugcon_log.exists():
+            captured += "\n" + debugcon_log.read_text(encoding="utf-8", errors="replace")
         for marker in FAILURE_MARKERS:
             if marker in captured:
                 raise RuntimeError(f"failure marker present: {marker!r}")
+        print(f"[ok]   + {MEDIA_MARKER!r}")
         print(f"[ok]   + {READY_MARKER!r}")
         print("[ok] qemu-browser-js-dom smoke passed")
         rc = 0

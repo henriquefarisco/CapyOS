@@ -301,6 +301,8 @@ int main(int rank) {
     o.link = 0xFF1A4FD0u;
     o.resolve_image = 0;
     o.image_ctx = 0;
+    o.resolve_video = 0;
+    o.video_ctx = 0;
 #ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
     o.resolve_image = cb_resolve_image; /* decode the embedded image in ring-3 */
 #endif

@@ -16,7 +16,10 @@
 
 #include <capylibc/capylibc.h>
 
+#include "browser_image.h"
 #include "browser_pipeline.h"
+#include "browser_render_pixel.h"
+#include "browser_video.h"
 
 static size_t sm_len(const char *s) {
   size_t n = 0u;
@@ -185,12 +188,114 @@ static int verify_capabilities_and_abi(void) {
   return 1;
 }
 
+static uint32_t g_smoke_fb[320u * 240u];
+
+static const uint8_t k_smoke_y4m[] = {
+    'Y','U','V','4','M','P','E','G','2',' ',
+    'W','2',' ','H','2',' ','F','2','5',':','1',' ',
+    'I','p',' ','A','1',':','1',' ','C','4','2','0','j','p','e','g','\n',
+    'F','R','A','M','E','\n',
+    0x10,0x10,0x10,0x10, 0x80, 0x80,
+    'F','R','A','M','E','\n',
+    0xEB,0xEB,0xEB,0xEB, 0x80, 0x80
+};
+
+static int smoke_resolve_img(void *ctx, const char *src, size_t len,
+                             const uint32_t **px, uint32_t *w, uint32_t *h) {
+  static struct capyos_image img;
+  (void)ctx;
+  if (capyos_image_decode_data_uri(src, len, &img) != 0) return 0;
+  *px = img.pixels;
+  *w = img.width;
+  *h = img.height;
+  return 1;
+}
+
+static int smoke_resolve_vid(void *ctx, const char *src, size_t len,
+                             size_t dom_node, uint32_t media_flags,
+                             const uint32_t **px, uint32_t *w, uint32_t *h,
+                             int *playing, uint32_t *fidx, uint32_t *fcnt) {
+  static struct capyos_video_frame vf;
+  (void)ctx;
+  (void)src;
+  (void)len;
+  (void)dom_node;
+  (void)media_flags;
+  if (capyos_video_decode_frame(k_smoke_y4m, sizeof(k_smoke_y4m), 1u, &vf) != 0)
+    return 0;
+  *px = vf.pixels;
+  *w = vf.width;
+  *h = vf.height;
+  if (playing) *playing = 1;
+  if (fidx) *fidx = 1u;
+  if (fcnt) *fcnt = 2u;
+  return 1;
+}
+
+static int verify_rich_media(void) {
+  static const char html[] =
+      "<!doctype html><html><body class=\"box\">"
+      "<img width=\"32\" height=\"32\" alt=\"Dot\" "
+      "src=\"data:image/gif;base64,"
+      "R0lGODlhAQABAIAAAP8AAAAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==\">"
+      "<video controls><source src=\"https://capy.example/clip.y4m\"></video>"
+      "<script>"
+      "var b = document.querySelector(\".box\");"
+      "var p = document.createElement(\"p\");"
+      "p.textContent = \"RichMediaOK\";"
+      "b.appendChild(p);"
+      "var v = document.querySelector(\"video\");"
+      "v.play();"
+      "</script></body></html>";
+  struct capy_js_policy policy;
+  struct capy_js_report rep;
+  struct capyos_browser_pipeline_stats st;
+  struct capyos_browser_pixel_opts opts;
+  struct capyos_browser_pixel_stats rstats;
+  struct capyos_video_info vi;
+  const struct capy_dl *dl;
+  size_t k;
+  uint8_t *op = (uint8_t *)&opts;
+
+  capyos_browser_default_js_policy(&policy);
+  dl = capyos_browser_build_display_list_js(
+      html, sizeof(html) - 1u, "", 0u, "https://capy.example/", 40, &policy,
+      &st, &rep);
+  if (!dl || rep.status != CAPY_JS_OK || rep.media_play_requests != 1u ||
+      !sm_dl_has_text(dl, "RichMediaOK")) {
+    sm_out("capyjs_smoke: rich media DOM check failed\n");
+    return 0;
+  }
+  if (capyos_video_probe(k_smoke_y4m, sizeof(k_smoke_y4m), &vi) != 0 ||
+      vi.frame_count != 2u) {
+    sm_out("capyjs_smoke: video probe failed\n");
+    return 0;
+  }
+  for (k = 0u; k < sizeof(opts); ++k) op[k] = 0u;
+  opts.cell_w = 8u;
+  opts.cell_h = 16u;
+  opts.bg = 0xFFFFFFFFu;
+  opts.fg = 0xFF111111u;
+  opts.link = 0xFF1A4FD0u;
+  opts.resolve_image = smoke_resolve_img;
+  opts.resolve_video = smoke_resolve_vid;
+  if (capyos_browser_render_pixels(dl, g_smoke_fb, 320u, 240u, &opts,
+                                   &rstats) != 0 ||
+      rstats.images_decoded < 1u || rstats.videos_decoded < 1u) {
+    sm_out("capyjs_smoke: rich media pixel raster failed\n");
+    return 0;
+  }
+  sm_out("[smoke] browser-media ready\n");
+  return 1;
+}
+
 int main(int rank) {
   (void)rank;
   if (!verify_mutable_dom()) capy_exit(1);
   if (!verify_loop_budget()) capy_exit(2);
   if (!verify_hostile_sandbox()) capy_exit(3);
   if (!verify_capabilities_and_abi()) capy_exit(4);
+  if (!verify_rich_media()) capy_exit(5);
   sm_out("[smoke] browser-js-dom ready\n");
   capy_exit(0);
   return 0;

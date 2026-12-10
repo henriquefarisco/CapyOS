@@ -26,6 +26,7 @@ from smoke_x64_vmware_installer import (
 from smoke_x64_vmware_installer_contract import exact_extent_size_mib
 
 READY_MARKER = "[smoke] browser-js-dom ready"
+MEDIA_MARKER = "[smoke] browser-media ready"
 FAILURE_MARKERS = (
     "panic:",
     "PANIC:",
@@ -136,10 +137,13 @@ def main() -> int:
             for marker in FAILURE_MARKERS:
                 if marker in captured:
                     raise RuntimeError(f"failure marker detected: {marker}")
+            if MEDIA_MARKER not in captured:
+                raise RuntimeError(f"missing media marker: {MEDIA_MARKER!r}")
         finally:
             console.stop()
 
         success = True
+        print(f"[ok]   + {MEDIA_MARKER!r}")
         print(f"[ok]   + {READY_MARKER!r}")
         print("[ok] vmware-browser-js-dom smoke passed.")
         return 0
