@@ -649,6 +649,8 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/kernel/capygfx_smoke_io.o \
 	$(BUILD)/x86_64/kernel/capymultifetch_smoke.o \
 	$(BUILD)/x86_64/kernel/capymultifetch_smoke_io.o \
+	$(BUILD)/x86_64/kernel/capyjs_smoke.o \
+	$(BUILD)/x86_64/kernel/capyjs_smoke_io.o \
 	$(BUILD)/x86_64/kernel/apps_roundtrip_smoke.o \
 	$(BUILD)/x86_64/kernel/apps_roundtrip_smoke_io.o \
 	$(BUILD)/x86_64/kernel/spinlock.o \
@@ -1164,6 +1166,7 @@ ifneq ($(strip $(CAPYBROWSER_DIR)),)
                                -I$(CAPYBROWSER_DIR)/src/displaylist \
                                -I$(CAPYBROWSER_DIR)/src/css \
                                -I$(CAPYBROWSER_DIR)/src/html \
+                               -I$(CAPYBROWSER_DIR)/src/js \
                                -I$(CAPYBROWSER_DIR)/src/layout \
                                -I$(CAPYBROWSER_DIR)/src/page
     $(info [build] CapyBrowser graphical core (display list) detected; browser_render enabled)
@@ -1208,6 +1211,10 @@ CAPYBROWSER_PIPELINE_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/cascade.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/layout.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/display_list.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_lexer.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_bridge.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_vm.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_eval.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/page_render.o
 
 # One rule per sibling source dir feeding the shared output dir; Make selects the
@@ -1219,6 +1226,9 @@ $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: $(CAPYBROWSER_DIR)/src/text/%.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYBROWSER_PIPELINE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: $(CAPYBROWSER_DIR)/src/html/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYBROWSER_PIPELINE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: $(CAPYBROWSER_DIR)/src/js/%.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYBROWSER_PIPELINE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: $(CAPYBROWSER_DIR)/src/css/%.c
@@ -1771,6 +1781,42 @@ capymultifetch-blob: $(CAPYMULTIFETCH_BLOB_OBJ)
 # unchanged image.
 ifdef CAPYOS_MULTIFETCH_SMOKE
 CAPYOS64_OBJS += $(CAPYMULTIFETCH_BLOB_OBJ)
+endif
+
+# ── User binary: capyjs_smoke (Etapa 12, ring-3 CapyJS + DOM bridge gate) ────
+CAPYJS_SMOKE_ELF = $(CAPYLIBC_BUILD_DIR)/bin/capyjs_smoke/capyjs_smoke.elf
+$(CAPYLIBC_BUILD_DIR)/capyjs_smoke/%.o: $(USERLAND_DIR)/bin/capyjs_smoke/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYBROWSER_PIPELINE_CFLAGS) -Iuserland/bin/capybrowse $(DEPFLAGS64) -c $< -o $@
+CAPYJS_SMOKE_OBJS = \
+	$(CAPYLIBC_BUILD_DIR)/capyjs_smoke/main.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_pipeline.o \
+	$(CAPYBROWSER_PIPELINE_OBJS) \
+	$(CAPYLIBC_OBJS) \
+	$(CAPYLIBC_STRING_OBJS)
+
+$(CAPYJS_SMOKE_ELF): $(CAPYJS_SMOKE_OBJS)
+	@mkdir -p $(dir $@)
+	$(LD64) -nostdlib -static -e _start -o $@ $(CAPYJS_SMOKE_OBJS)
+
+.PHONY: capyjs-smoke-elf capyjs-smoke-blob
+capyjs-smoke-elf: $(CAPYJS_SMOKE_ELF)
+	@echo "[ok] user binary linked: $(CAPYJS_SMOKE_ELF)"
+
+CAPYJS_SMOKE_BLOB_OBJ = $(CAPYLIBC_BUILD_DIR)/bin/capyjs_smoke/capyjs_smoke_elf_blob.o
+
+$(CAPYJS_SMOKE_BLOB_OBJ): $(CAPYJS_SMOKE_ELF)
+	@mkdir -p '$(dir $@)'
+	cd '$(dir $<)' && $(OBJCOPY64) -I binary -O elf64-x86-64 \
+		-B i386:x86-64 \
+		--rename-section .data=.rodata,alloc,load,readonly,data,contents \
+		'$(notdir $<)' '$(abspath $@)'
+
+capyjs-smoke-blob: $(CAPYJS_SMOKE_BLOB_OBJ)
+	@echo "[ok] capyjs_smoke blob ready for kernel link: $(CAPYJS_SMOKE_BLOB_OBJ)"
+
+ifdef CAPYOS_BROWSER_JS_DOM_SMOKE
+CAPYOS64_OBJS += $(CAPYJS_SMOKE_BLOB_OBJ)
 endif
 
 # ── User binary: capygfx (Etapa 7 / Slice 7.2.2, ring-3 graphical surface smoke) ──
@@ -2892,6 +2938,7 @@ test: $(TEST_BIN) test-capyai test-browser-shell test-modules-index-assets test-
 	$(TEST_BIN)
 ifneq ($(strip $(CAPYBROWSER_CORE_AVAILABLE)),)
 	@$(MAKE) --no-print-directory test-browser-pipeline
+	@$(MAKE) --no-print-directory test-browser-js-dom
 endif
 
 .PHONY: test-modules-index-assets
@@ -3350,11 +3397,16 @@ TEST_PIPELINE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_vm.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_eval.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 TEST_PIPELINE_MAIN := $(BUILD)/tests/browser_pipeline_main.c
 TEST_PIPELINE_INCLUDES := \
 	-I$(CAPYBROWSER_DIR)/src/url -I$(CAPYBROWSER_DIR)/src/text \
 	-I$(CAPYBROWSER_DIR)/src/html -I$(CAPYBROWSER_DIR)/src/css \
+	-I$(CAPYBROWSER_DIR)/src/js \
 	-I$(CAPYBROWSER_DIR)/src/layout -I$(CAPYBROWSER_DIR)/src/displaylist \
 	-I$(CAPYBROWSER_DIR)/src/page \
 	-Iuserland/bin/capybrowse
@@ -3377,6 +3429,36 @@ $(TEST_PIPELINE_BIN): $(TEST_PIPELINE_SRCS) | $(BUILD)
 	@mkdir -p $(BUILD)/tests
 	@printf '#include <stdint.h>\nint run_browser_pipeline_tests(void);\nint main(void){return run_browser_pipeline_tests();}\n' > $(TEST_PIPELINE_MAIN)
 	$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) -o $@ $(TEST_PIPELINE_SRCS) $(TEST_PIPELINE_MAIN)
+
+TEST_BROWSER_JS_DOM_BIN := $(BUILD)/tests/browser_js_dom_tests
+TEST_BROWSER_JS_DOM_SRCS := \
+	tests/net/test_browser_js_dom.c \
+	userland/bin/capybrowse/browser_pipeline.c \
+	$(CAPYBROWSER_DIR)/src/url/url_parse.c \
+	$(CAPYBROWSER_DIR)/src/url/url_normalize.c \
+	$(CAPYBROWSER_DIR)/src/url/origin.c \
+	$(CAPYBROWSER_DIR)/src/text/html_entities.c \
+	$(CAPYBROWSER_DIR)/src/text/html_tokenizer.c \
+	$(CAPYBROWSER_DIR)/src/html/dom.c \
+	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/cascade.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout.c \
+	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_vm.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_eval.c \
+	$(CAPYBROWSER_DIR)/src/page/page_render.c
+
+.PHONY: test-browser-js-dom
+test-browser-js-dom: $(TEST_BROWSER_JS_DOM_BIN)
+	@echo "Executando testes CapyJS sandbox + bridge DOM (Etapa 12)..."
+	$(TEST_BROWSER_JS_DOM_BIN)
+
+$(TEST_BROWSER_JS_DOM_BIN): $(TEST_BROWSER_JS_DOM_SRCS) | $(BUILD)
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) -o $@ $(TEST_BROWSER_JS_DOM_SRCS)
 endif
 
 # Etapa 7: pure browser-shell state machines. Navigation is independent of the
@@ -5152,4 +5234,24 @@ smoke-x64-vmware-wifi-dhcp-roundtrip:
 	  py.exe -3 "$$SCRIPT_WIN" $(SMOKE_X64_VMWARE_WIFI_ARGS); \
 	else \
 	  python3 tools/scripts/smoke_x64_vmware_wifi_cli.py $(SMOKE_X64_VMWARE_WIFI_ARGS); \
+	fi
+
+.PHONY: smoke-x64-qemu-browser-js-dom smoke-x64-vmware-browser-js-dom
+smoke-x64-qemu-browser-js-dom:
+	$(MAKE) clean
+	$(MAKE) all64 PROFILE=full CAPYOS_BROWSER_JS_DOM_SMOKE=1 EXTRA_CFLAGS64='-DCAPYOS_BROWSER_JS_DOM_SMOKE'
+	$(MAKE) iso-uefi ISO_REUSE_X64_VARIANT=1
+	$(MAKE) manifest64
+	python3 tools/scripts/smoke_x64_qemu_browser_js_dom.py $(SMOKE_X64_QEMU_BROWSER_JS_DOM_ARGS)
+
+smoke-x64-vmware-browser-js-dom:
+	$(MAKE) clean
+	$(MAKE) all64 PROFILE=full CAPYOS_BROWSER_JS_DOM_SMOKE=1 EXTRA_CFLAGS64='-DCAPYOS_BROWSER_JS_DOM_SMOKE'
+	$(MAKE) iso-uefi ISO_REUSE_X64_VARIANT=1
+	$(MAKE) manifest64
+	@if command -v wslpath >/dev/null 2>&1 && command -v py.exe >/dev/null 2>&1; then \
+	  SCRIPT_WIN="$$(wslpath -w tools/scripts/smoke_x64_vmware_browser_js_dom.py)"; \
+	  py.exe -3 "$$SCRIPT_WIN" $(SMOKE_X64_VMWARE_BROWSER_JS_DOM_ARGS); \
+	else \
+	  python3 tools/scripts/smoke_x64_vmware_browser_js_dom.py $(SMOKE_X64_VMWARE_BROWSER_JS_DOM_ARGS); \
 	fi

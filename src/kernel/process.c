@@ -27,6 +27,10 @@
 #include "kernel/capymultifetch_smoke.h"
 #endif
 
+#ifdef CAPYOS_BROWSER_JS_DOM_SMOKE
+#include "kernel/capyjs_smoke.h"
+#endif
+
 /* 2026-05-02: FD type and pipe direction constants now live in
  * include/kernel/process.h (FD_TYPE_*, FD_PIPE_FLAG_*). Removed
  * the local copies that duplicated them. */
@@ -357,6 +361,11 @@ void process_exit(int code) {
 #ifdef CAPYOS_MULTIFETCH_SMOKE
   if (capymultifetch_smoke_try_latch_exit_global((int32_t)code)) {
     capymultifetch_smoke_emit_marker();
+  }
+#endif
+#ifdef CAPYOS_BROWSER_JS_DOM_SMOKE
+  if (capyjs_smoke_try_latch_exit_global((int32_t)code)) {
+    capyjs_smoke_emit_marker();
   }
 #endif
   task_exit(code);

@@ -1,5 +1,17 @@
 # Cross-repo compatibility matrix
 
+**Release 0.14.0+20261210 (2026-12-10 — Etapa 12):** atualiza o pin de produção
+para `CapyBrowser v0.7.0`, introduzindo a engine JavaScript sandboxed **CapyJS**
+(`src/js/`, C11 freestanding, zero syscalls diretas) e a bridge versionada
+`capy-js-dom-bridge` ABI v1 (`CAPY_JS_DOM_BRIDGE_ABI_VERSION == 1`) sobre
+o pipeline gráfico (`capy_page_render_with_js` em `capygfx` / `browser_pipeline`),
+validados em host ASan/UBSan (`make test-browser-js-dom`), QEMU e VMware Workstation
+26.0.1 (`make smoke-x64-vmware-browser-js-dom`). Todos os demais pins
+(`CapyUI v2.28.0`, `CapyAI v0.3.1`, `CapyAgent v0.1.0`, `CapyCodecs v0.1.1`,
+`CapyLang v0.1.13`, `CapyBenchmark v0.0.12`) permanecem inalterados.
+[Notas 0.14.0+20261210](../../releases/capyos-0.14.0+20261210.md) |
+[Evidência Etapa 12](../../operations/etapa12-capyjs-sandbox-20261210.md).
+
 **Release candidata 0.13.0+20261209 (2026-12-09):** atualiza os pins de
 produção para `CapyUI v2.28.0` (`org.capyos.ui.desktop-session` e
 `org.capyos.ui.widget-core` com ABIs `capy-ui-desktop-session v1` e

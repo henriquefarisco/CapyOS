@@ -498,10 +498,15 @@ static int app_build_page(uint32_t page_width, uint32_t page_height) {
   }
 #endif
 
-  if (capy_page_render((const char *)g_navigation.body, g_navigation.body_len,
-                       g_css, g_css_len, g_navigation.current_url, viewport,
-                       &g_page) != CAPY_PAGE_OK)
-    return -1;
+  {
+    struct capy_js_policy js_policy;
+    capy_js_policy_init_default(&js_policy);
+    if (capy_page_render_with_js((const char *)g_navigation.body,
+                                 g_navigation.body_len, g_css, g_css_len,
+                                 g_navigation.current_url, viewport,
+                                 &js_policy, &g_page) != CAPY_PAGE_OK)
+      return -1;
+  }
   g_display_list = &g_page.display_list;
   g_scroll_y = 0;
   g_max_scroll_y =
