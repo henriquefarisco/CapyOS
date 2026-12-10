@@ -88,5 +88,9 @@ int net_cmd_gw(struct shell_context *ctx, int argc, char **argv);
 int net_cmd_set(struct shell_context *ctx, int argc, char **argv);
 int net_cmd_ping(struct shell_context *ctx, int argc, char **argv);
 int net_cmd_fetch(struct shell_context *ctx, int argc, char **argv);
+int net_cmd_wifi_status(struct shell_context *ctx, int argc, char **argv);
+int net_cmd_wifi_scan(struct shell_context *ctx, int argc, char **argv);
+int net_cmd_wifi_connect(struct shell_context *ctx, int argc, char **argv);
+int net_cmd_wifi_disconnect(struct shell_context *ctx, int argc, char **argv);
 
 #endif

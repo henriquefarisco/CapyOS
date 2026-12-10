@@ -1,5 +1,5 @@
 meta:
-  generated: 2026-12-09
+  generated: 2026-12-10
   maintainer: Henrique
   product: CapyOS
   execution_track: UEFI/GPT/x86_64
@@ -1026,11 +1026,14 @@ channels:
         date: 2024-02-18
         summary: "Primeira build beta com suporte a multiplos usuarios"
   stable:
-    current: 0.13.0
-    extended: 0.13.0+20261209
+    current: 0.13.1
+    extended: 0.13.1+20261210
     stability: production
-    current_summary: "0.13.0+20261209 entrega CapyFS v3 (CPY3 64-bit, extents B+ Merkle, reflink CoW, fsck streaming em RAM constante e migracao v2->v3), CapyAI 0.3.1 (FunctionGemma v2 selector-full-v2 + TaskPlan v1 + worker sob demanda), CapyUI 2.28.0 (TaskPlan v1, badge de bateria no tray, responsividade de cursor/I/O) e Etapa 11B/11C/11D (avaliador AML ACPI, EC, bateria/AC/thermal e Suspend-to-RAM/Resume ACPI S3 com restauracao AHCI)."
+    current_summary: "0.13.1+20261210 fecha a Etapa 11E com stack IEEE 802.11, cifra CCMP-128 AEAD anti-replay, criptografia WPA2-PSK/WPA2-SHA256 e WPA3-SAE Dragonfly P-256 via BearSSL, supplicant EAPOL 4-way handshake, driver PCIe Realtek RTL8821CE, comandos CLI `wifi-*`, binario ring-3 `capywpa.elf` e port nativo dos gates VMware Workstation 26.0.1 para Linux (`AF_UNIX`, no-UART, wizard, host-suspend e WiFi CLI)."
     history:
+      - version: 0.13.0+20261209
+        date: 2026-12-09
+        summary: "0.13.0+20261209 entrega CapyFS v3 (CPY3 64-bit, extents B+ Merkle, reflink CoW, fsck streaming em RAM constante e migracao v2->v3), CapyAI 0.3.1 (FunctionGemma v2 selector-full-v2 + TaskPlan v1 + worker sob demanda), CapyUI 2.28.0 (TaskPlan v1, badge de bateria no tray, responsividade de cursor/I/O) e Etapa 11B/11C/11D (avaliador AML ACPI, EC, bateria/AC/thermal e Suspend-to-RAM/Resume ACPI S3 com restauracao AHCI)."
       - version: 0.12.1+20261202
         date: 2026-12-02
         summary: "Corrige o travamento no boot durante a entrega do FunctionGemma e reduz o tempo em que o download pode bloquear o acesso ao disco."

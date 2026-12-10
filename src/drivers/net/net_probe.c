@@ -55,6 +55,10 @@ static uint8_t match_nic_kind(uint16_t vendor, uint16_t device) {
   if (vendor == 0x15ADu && device == 0x07B0u) {
     return NET_NIC_KIND_VMXNET3;
   }
+  if (vendor == 0x10ECu &&
+      (device == 0xC821u || device == 0xB822u || device == 0xC822u)) {
+    return NET_NIC_KIND_WIFI_RTL8821CE;
+  }
   return NET_NIC_KIND_UNKNOWN;
 }
 
@@ -135,6 +139,7 @@ int net_probe_kind_runtime_supported(uint8_t kind) {
   case NET_NIC_KIND_RTL8139:
   case NET_NIC_KIND_VMXNET3:
   case NET_NIC_KIND_EFI_SNP:
+  case NET_NIC_KIND_WIFI_RTL8821CE:
     return 1;
   default:
     return 0;
@@ -224,12 +229,14 @@ int net_probe_first_supported(struct net_nic_probe *out) {
         if (kind != NET_NIC_KIND_UNKNOWN) {
           struct net_nic_probe candidate;
           probe_fill_candidate(&candidate, vendor, device_id, bus, dev, func);
-          if (candidate.runtime_supported) {
+          if (candidate.runtime_supported &&
+              kind != NET_NIC_KIND_WIFI_RTL8821CE) {
             *out = candidate;
             probe_enable_selected_device(out);
             return 0;
           }
-          if (!have_fallback) {
+          if (!have_fallback ||
+              (!fallback.runtime_supported && candidate.runtime_supported)) {
             fallback = candidate;
             have_fallback = 1;
           }
@@ -273,6 +280,8 @@ const char *net_probe_kind_name(uint8_t kind) {
     return "vmxnet3";
   case NET_NIC_KIND_EFI_SNP:
     return "efi-snp";
+  case NET_NIC_KIND_WIFI_RTL8821CE:
+    return "rtl8821ce-wifi";
   default:
     return "unknown";
   }

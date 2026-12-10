@@ -5,6 +5,7 @@
 #include "kernel/log/klog.h"
 #include "core/system_init.h"
 #include "net/stack.h"
+#include "net/wifi.h"
 
 static void network_bootstrap_try_runtime_budget(
     const struct network_bootstrap_io *io,
@@ -71,7 +72,9 @@ void network_bootstrap_run(const struct network_bootstrap_io *io,
   }
 
   io->print("[net] Initializing TCP/IP stack...\n");
+  (void)wifi_init();
   (void)net_stack_init();
+  wifi_set_rx_eth_callback(net_stack_receive_frame);
   system_runtime_platform_get(&runtime_platform);
   network_bootstrap_try_runtime_budget(io, &runtime_platform);
   network_bootstrap_apply_settings(io, settings);

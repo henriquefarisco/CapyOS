@@ -490,6 +490,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/drivers/net/virtio_net.o \
 	$(BUILD)/x86_64/drivers/net/rtl8139.o \
 	$(BUILD)/x86_64/drivers/net/vmxnet3.o \
+	$(BUILD)/x86_64/drivers/net/rtl8821ce.o \
 	$(BUILD)/x86_64/drivers/net/net_probe.o \
 	$(BUILD)/x86_64/drivers/nvme/nvme.o \
 	$(BUILD)/x86_64/drivers/nvme/nvme_commands.o \
@@ -546,6 +547,12 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/net/core/stack_selftest.o \
 	$(BUILD)/x86_64/net/core/stack_utils.o \
 	$(BUILD)/x86_64/net/core/stack.o \
+	$(BUILD)/x86_64/net/wifi/wpa_crypto.o \
+	$(BUILD)/x86_64/net/wifi/wifi_ccmp.o \
+	$(BUILD)/x86_64/net/wifi/wpa3_sae.o \
+	$(BUILD)/x86_64/net/wifi/wpa_supplicant.o \
+	$(BUILD)/x86_64/net/wifi/wifi_80211.o \
+	$(BUILD)/x86_64/net/wifi/wifi_core.o \
 	$(BUILD)/x86_64/fs/cache/buffer_cache.o \
 	$(BUILD)/x86_64/fs/storage/block_device.o \
 	$(BUILD)/x86_64/fs/storage/offset_wrapper.o \
@@ -616,6 +623,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/shell/commands/network_diag.o \
 	$(BUILD)/x86_64/shell/commands/network_config.o \
 	$(BUILD)/x86_64/shell/commands/network_query.o \
+	$(BUILD)/x86_64/shell/commands/network_wifi.o \
 	$(BUILD)/x86_64/shell/commands/network.o \
 	$(BUILD)/x86_64/shell/commands/user_manage.o \
 	$(BUILD)/x86_64/shell/commands/filesystem_navigation.o \
@@ -1667,6 +1675,36 @@ ifdef CAPYOS_CAPYBROWSE_SMOKE
 CAPYOS64_OBJS += $(CAPYBROWSE_BLOB_OBJ)
 endif
 endif
+
+# ── User binary: capywpa (Etapa 11E, ring-3 WPA2-PSK/WPA3-SAE supplicant) ───
+CAPYWPA_ELF = $(CAPYLIBC_BUILD_DIR)/bin/capywpa/capywpa.elf
+CAPYWPA_BEARSSL_OBJS = $(patsubst $(BEARSSL_DIR)/%.c,$(CAPYLIBC_BUILD_DIR)/third_party/bearssl/%.o,$(WIFI_TEST_BEARSSL))
+CAPYWPA_OBJS = \
+	$(CAPYLIBC_BUILD_DIR)/bin/capywpa/capywpa.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capywpa/wpa_crypto.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capywpa/wifi_ccmp.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capywpa/wpa3_sae.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capywpa/wpa_supplicant.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capywpa/wifi_80211.o \
+	$(CAPYLIBC_OBJS) \
+	$(CAPYLIBC_STRING_OBJS) \
+	$(CAPYWPA_BEARSSL_OBJS)
+
+$(CAPYLIBC_BUILD_DIR)/bin/capywpa/capywpa.o: $(USERLAND_DIR)/bin/capywpa/capywpa.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(BEARSSL_USERLAND_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+
+$(CAPYLIBC_BUILD_DIR)/bin/capywpa/%.o: $(SRC_DIR)/net/wifi/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(BEARSSL_USERLAND_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+
+$(CAPYWPA_ELF): $(CAPYWPA_OBJS)
+	@mkdir -p $(dir $@)
+	$(LD64) -nostdlib -static -e _start -o $@ $(CAPYWPA_OBJS)
+
+.PHONY: capywpa-elf
+capywpa-elf: $(CAPYWPA_ELF)
+	@echo "[ok] user binary linked: $(CAPYWPA_ELF)"
 
 # ── User binary: capymultifetch (Etapa 7 / Slice 7.5, ring-3 multi-fetch) ──────
 # Ring-3 ELF proving the persistent multi-fetch runtime (browser_fetch.c) builds
@@ -5020,7 +5058,7 @@ clean:
 
 -include $(CAPYOS64_DEPS) $(UEFI_LOADER_DEPS)
 
-.PHONY: test-acpi-power smoke-x64-qemu-acpi-power smoke-x64-qemu-acpi-battery smoke-x64-vmware-acpi-power smoke-x64-vmware-acpi-battery-readout
+.PHONY: test-acpi-power test-wifi smoke-x64-qemu-acpi-power smoke-x64-qemu-acpi-battery smoke-x64-vmware-acpi-power smoke-x64-vmware-acpi-battery-readout smoke-x64-vmware-wifi-dhcp-roundtrip
 test-acpi-power:
 	@mkdir -p $(BUILD)/tests
 	$(HOST_CC) -std=c99 -Wall -Wextra -Werror -Iinclude -Isrc/drivers/acpi $(ACPI_TEST_FLAGS) -DACPI_TABLES_TEST_MAIN tests/drivers/test_acpi_tables.c src/drivers/acpi/acpi_tables.c src/drivers/acpi/acpi.c src/drivers/acpi/acpi_aml.c src/drivers/acpi/acpi_aml_eval.c src/drivers/acpi/acpi_ec.c src/drivers/acpi/acpi_power_devices.c src/drivers/acpi/acpi_s3.c -o $(BUILD)/tests/acpi_power_tests
@@ -5037,7 +5075,31 @@ test-acpi-power:
 	$(HOST_CC) $(EFI_CFLAGS) -ffunction-sections -fdata-sections $(ACPI_TEST_FLAGS) tests/boot/test_uefi_acpi.c src/boot/uefi_loader/acpi_log_gop.c -Wl,--gc-sections -L$(EFI_LIB_DIR) -lefi -lgnuefi -o $(BUILD)/tests/uefi_acpi_tests
 	$(BUILD)/tests/uefi_acpi_tests
 
-test: test-acpi-power
+WIFI_TEST_BEARSSL = \
+	third_party/bearssl/src/codec/ccopy.c \
+	third_party/bearssl/src/codec/dec32be.c \
+	third_party/bearssl/src/codec/enc32be.c \
+	third_party/bearssl/src/hash/sha1.c \
+	third_party/bearssl/src/hash/sha2small.c \
+	third_party/bearssl/src/mac/hmac.c \
+	third_party/bearssl/src/symcipher/aes_common.c \
+	third_party/bearssl/src/symcipher/aes_ct.c \
+	third_party/bearssl/src/symcipher/aes_ct_enc.c \
+	third_party/bearssl/src/symcipher/aes_ct_dec.c \
+	third_party/bearssl/src/symcipher/aes_ct_cbcenc.c \
+	third_party/bearssl/src/symcipher/aes_ct_cbcdec.c \
+	third_party/bearssl/src/ec/ec_p256_m31.c
+
+WIFI_TEST_FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -DUNIT_TEST -DBR_LE_UNALIGNED=0 -DBR_BE_UNALIGNED=0 -DBR_AES_X86NI=0 -DBR_SSE2=0 -Iinclude -Isrc -Ithird_party/bearssl/inc -Ithird_party/bearssl/src
+
+test-wifi:
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror $(WIFI_TEST_FLAGS) tests/net/test_wifi_crypto.c src/net/wifi/wpa_crypto.c src/net/wifi/wifi_ccmp.c src/net/wifi/wpa3_sae.c src/net/wifi/wpa_supplicant.c src/net/wifi/wifi_80211.c $(WIFI_TEST_BEARSSL) -o $(BUILD)/tests/wifi_crypto_tests
+	$(BUILD)/tests/wifi_crypto_tests
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror $(WIFI_TEST_FLAGS) tests/net/test_wifi_wpa_stack.c src/net/wifi/wpa_crypto.c src/net/wifi/wifi_ccmp.c src/net/wifi/wpa3_sae.c src/net/wifi/wpa_supplicant.c src/net/wifi/wifi_80211.c src/net/wifi/wifi_core.c src/drivers/net/rtl8821ce.c src/net/core/stack_services.c src/net/core/dhcp_options.c src/net/core/stack_utils.c src/net/services/dns.c $(WIFI_TEST_BEARSSL) -o $(BUILD)/tests/wifi_wpa_stack_tests
+	$(BUILD)/tests/wifi_wpa_stack_tests
+
+test: test-acpi-power test-wifi
 
 smoke-x64-qemu-acpi-power:
 	$(MAKE) all64
@@ -5060,7 +5122,34 @@ smoke-x64-qemu-acpi-s3:
 	python3 tools/scripts/smoke_x64_qemu_acpi_s3.py --log build/ci/smoke_x64_qemu_acpi_s3.log --disk build/ci/smoke_x64_qemu_acpi_s3.img $(SMOKE_X64_ACPI_S3_ARGS)
 
 smoke-x64-vmware-acpi-power:
-	@SCRIPT_WIN="$$(wslpath -w tools/scripts/smoke_x64_vmware_acpi_power.py)"; \
-	py.exe -3 "$$SCRIPT_WIN" $(SMOKE_X64_VMWARE_ACPI_ARGS)
+	@if command -v wslpath >/dev/null 2>&1 && command -v py.exe >/dev/null 2>&1; then \
+	  SCRIPT_WIN="$$(wslpath -w tools/scripts/smoke_x64_vmware_acpi_power.py)"; \
+	  py.exe -3 "$$SCRIPT_WIN" $(SMOKE_X64_VMWARE_ACPI_ARGS); \
+	else \
+	  python3 tools/scripts/smoke_x64_vmware_acpi_power.py $(SMOKE_X64_VMWARE_ACPI_ARGS); \
+	fi
+
+.PHONY: smoke-x64-vmware-acpi-s3
+smoke-x64-vmware-acpi-s3:
+	$(MAKE) all64
+	$(MAKE) iso-uefi ISO_REUSE_X64_VARIANT=1
+	$(MAKE) manifest64
+	@if command -v wslpath >/dev/null 2>&1 && command -v py.exe >/dev/null 2>&1; then \
+	  SCRIPT_WIN="$$(wslpath -w tools/scripts/smoke_x64_vmware_acpi_s3.py)"; \
+	  py.exe -3 "$$SCRIPT_WIN" $(SMOKE_X64_VMWARE_ACPI_S3_ARGS); \
+	else \
+	  python3 tools/scripts/smoke_x64_vmware_acpi_s3.py $(SMOKE_X64_VMWARE_ACPI_S3_ARGS); \
+	fi
 
 smoke-x64-vmware-acpi-battery-readout: smoke-x64-vmware-acpi-power
+
+smoke-x64-vmware-wifi-dhcp-roundtrip:
+	$(MAKE) all64
+	$(MAKE) iso-uefi ISO_REUSE_X64_VARIANT=1
+	$(MAKE) manifest64
+	@if command -v wslpath >/dev/null 2>&1 && command -v py.exe >/dev/null 2>&1; then \
+	  SCRIPT_WIN="$$(wslpath -w tools/scripts/smoke_x64_vmware_wifi_cli.py)"; \
+	  py.exe -3 "$$SCRIPT_WIN" $(SMOKE_X64_VMWARE_WIFI_ARGS); \
+	else \
+	  python3 tools/scripts/smoke_x64_vmware_wifi_cli.py $(SMOKE_X64_VMWARE_WIFI_ARGS); \
+	fi

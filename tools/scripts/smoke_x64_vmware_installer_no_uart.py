@@ -30,6 +30,15 @@ SAFE_EVIDENCE_KEY_RE = re.compile(r"[a-z0-9_]+\Z")
 VNC_LISTENER_PREFIX = "MKSSocketListener: Started VNC server, listening at"
 
 
+def _default_vmware_bin(name: str) -> Path:
+    if os.name == "nt":
+        return Path(r"C:\Program Files\VMware\VMware Workstation") / f"{name}.exe"
+    discovered = shutil.which(name)
+    if discovered:
+        return Path(discovered)
+    return Path("/usr/bin") / name
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="CapyOS VMware installer no-UART input regression gate"
@@ -38,19 +47,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--vmrun",
         type=Path,
-        default=Path(r"C:\Program Files\VMware\VMware Workstation\vmrun.exe"),
+        default=_default_vmware_bin("vmrun"),
     )
     parser.add_argument(
         "--vdiskmanager",
         type=Path,
-        default=Path(
-            r"C:\Program Files\VMware\VMware Workstation\vmware-vdiskmanager.exe"
-        ),
+        default=_default_vmware_bin("vmware-vdiskmanager"),
     )
     parser.add_argument(
         "--vmcli",
         type=Path,
-        default=Path(r"C:\Program Files\VMware\VMware Workstation\vmcli.exe"),
+        default=_default_vmware_bin("vmcli"),
     )
     parser.add_argument(
         "--work-root", type=Path, default=Path("build/ci/vmware-installer-no-uart")
@@ -195,7 +202,7 @@ def query_vmrun_version(vmrun: Path, host_log: Path) -> str:
     # expose that status as either -1 or unsigned 0xffffffff.  Accept only those
     # observed usage statuses, then require one canonical version line; crashes
     # and ambiguous output still fail.
-    if result.returncode not in (0, 1, -1, 0xFFFFFFFF):
+    if result.returncode not in (0, 1, 255, -1, 0xFFFFFFFF):
         raise RuntimeError("unable to query VMware vmrun version")
     return parse_vmrun_version_output(result.stdout + "\n" + result.stderr)
 
@@ -933,9 +940,6 @@ def render_evidence(fields: tuple[tuple[str, str], ...]) -> str:
 
 def main() -> int:
     args = parse_args()
-    if os.name != "nt":
-        print("[err] VMware no-UART gate must run with Windows Python", file=sys.stderr)
-        return 2
     if args.step_timeout <= 0 or args.boot_grace < 0 or args.idle_seconds <= 0:
         print("[err] timeouts must be positive", file=sys.stderr)
         return 2
@@ -943,9 +947,9 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parents[2]
     safe_root = (repo_root / "build/ci").resolve()
     iso = args.iso.resolve()
-    vmrun = args.vmrun.resolve()
-    vdiskmanager = args.vdiskmanager.resolve()
-    vmcli = args.vmcli.resolve()
+    vmrun = Path(os.path.abspath(args.vmrun))
+    vdiskmanager = Path(os.path.abspath(args.vdiskmanager))
+    vmcli = Path(os.path.abspath(args.vmcli))
     try:
         work_root = resolve_under_safe_root(
             args.work_root if args.work_root.is_absolute() else repo_root / args.work_root,

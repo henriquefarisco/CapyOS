@@ -7,6 +7,7 @@
 #include "drivers/net/virtio_net.h"
 #include "drivers/net/rtl8139.h"
 #include "drivers/net/vmxnet3.h"
+#include "net/wifi.h"
 #ifndef UNIT_TEST
 #include "drivers/net/efi_snp.h"
 #endif
@@ -35,6 +36,9 @@ int net_stack_driver_send_frame(const struct net_nic_probe *nic,
   }
   if (nic->kind == NET_NIC_KIND_HYPERV_NETVSC) {
     return netvsc_vmbus_send_frame(frame, len);
+  }
+  if (nic->kind == NET_NIC_KIND_WIFI_RTL8821CE) {
+    return wifi_send_eth(frame, len);
   }
 #ifndef UNIT_TEST
   if (nic->kind == NET_NIC_KIND_EFI_SNP) {
@@ -66,6 +70,9 @@ int net_stack_driver_poll_frame(const struct net_nic_probe *nic, uint8_t *out,
   }
   if (nic->kind == NET_NIC_KIND_HYPERV_NETVSC) {
     return netvsc_vmbus_poll_frame(out, cap, len);
+  }
+  if (nic->kind == NET_NIC_KIND_WIFI_RTL8821CE) {
+    return wifi_poll_eth(out, cap, len);
   }
 #ifndef UNIT_TEST
   if (nic->kind == NET_NIC_KIND_EFI_SNP) {
@@ -128,6 +135,19 @@ int net_stack_driver_init_runtime(const struct net_nic_probe *nic,
       klog(KLOG_ERROR, "[drv] VMXNET3 driver init FAILED.");
       return -1;
     }
+    if (nic->kind == NET_NIC_KIND_WIFI_RTL8821CE) {
+      klog(KLOG_INFO, "[drv] Initializing RTL8821CE WiFi driver...");
+      if (wifi_init() == 0) {
+        struct wifi_status wst;
+        if (wifi_get_status(&wst) == 0) {
+          for (size_t i = 0; i < 6u; ++i) mac[i] = wst.mac[i];
+        }
+        klog(KLOG_INFO, "[drv] RTL8821CE WiFi driver ready.");
+        return 0;
+      }
+      klog(KLOG_ERROR, "[drv] RTL8821CE WiFi driver init FAILED.");
+      return -1;
+    }
 #ifndef UNIT_TEST
     if (nic->kind == NET_NIC_KIND_EFI_SNP) {
       uint16_t mtu = nic->mtu;
@@ -160,6 +180,9 @@ int net_stack_driver_data_path_ready(const struct net_nic_probe *nic) {
   }
   if (nic->kind == NET_NIC_KIND_HYPERV_NETVSC) {
     return netvsc_vmbus_data_path_ready();
+  }
+  if (nic->kind == NET_NIC_KIND_WIFI_RTL8821CE) {
+    return wifi_is_connected();
   }
 #ifndef UNIT_TEST
   if (nic->kind == NET_NIC_KIND_EFI_SNP) {

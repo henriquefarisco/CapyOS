@@ -30,8 +30,6 @@ def main() -> int:
     parser.add_argument("--user", default="admin")
     parser.add_argument("--password", default="admin", help="Disposable lab account only")
     args = parser.parse_args()
-    if os.name != "nt":
-        parser.error("Run with Windows Python for VMware named-pipe access")
     repo = Path(__file__).resolve().parents[2]
     vmx = args.vmx.resolve()
     # Fail closed on accidental selection of the user's normal VM directory.
