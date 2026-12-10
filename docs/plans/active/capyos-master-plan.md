@@ -107,7 +107,7 @@ Referências obrigatórias:
 | 9 | Package manager + SDK + ABI estável | Concluída (0.10.0) | Etapa 8 | ecossistema instalável, ABI documentada e integração de package format desacoplado |
 | 10 | Áudio + multimídia básica | Concluída e publicada (0.11.3) | Etapa 9 | [Aceite integrado](../../operations/etapa10-acceptance-20261002.md): HDA/AC97/USB, mixer, playlist WAV/OGG e medidores |
 | 11 | WiFi + power management + suspend/resume | Em andamento; 11A publicada | Etapa 10 | driver WiFi popular, WPA2/WPA3, ACPI battery, suspend S3 inicial |
-| 12 | JS engine sandboxed | Bloqueada | Etapa 11 | JavaScript isolado no browser com bridge DOM controlada e engine sem syscalls diretas |
+| 12 | JS engine sandboxed | Concluída em ambiente VMware/QEMU (`0.14.0`) | Etapa 11 | CapyJS freestanding (`CapyBrowser v0.7.0`) com `capy-js-dom-bridge v1`, zero syscalls diretas e gate `smoke-x64-vmware-browser-js-dom` |
 | 13 | CapyLX L0-L5 unificado | Bloqueada | Etapa 12 | binários Linux estáticos + POSIX amplo + threads/futex/sockets, base futura para ports Linux de browsers grandes |
 | 14 | Wayland bridge + apps Linux GUI | Bloqueada | Etapa 13 | apps Linux GUI via Wayland mínimo integrados ao compositor CapyOS |
 | 15 | Mesa/Vulkan path + CapyLang | Bloqueada | Etapa 14 | lavapipe/virgl/Venus + linguagem própria com VM bytecode, bindings seguros e benchmarks Snake/Asteroids |
@@ -1101,20 +1101,20 @@ Esta fundacao nao fecha os criterios de bateria, WiFi ou suspend abaixo.
 
 ### Entregáveis
 
-- Decisão QuickJS vs CapyJS subset como projeto desacoplado ou engine integrada por contrato.
-- Bridge DOM controlada e budget de execução no sistema base.
-- Sem syscalls diretas a partir do script.
+- Decisão QuickJS vs CapyJS subset como projeto desacoplado ou engine integrada por contrato (**decisão adotada:** **CapyJS** em `CapyBrowser v0.7.0`, C11 freestanding pure-arena sem libc `malloc`/POSIX/syscalls; QuickJS diferido até Etapa 13 `CapyLX`).
+- Bridge DOM controlada e budget de execução no sistema base (`capy-js-dom-bridge` ABI v1 + capability bitmask + allow-list de atributos + `browser_pipeline` / `capygfx`).
+- Sem syscalls diretas a partir do script (estruturalmente garantido por ausência de headers/símbolos OS em `CapyBrowser/src/js/`, auditado via `nm -u`).
 
 ### Critérios de aceite
 
-- [ ] Script básico altera título/DOM permitido.
-- [ ] Loop infinito é interrompido por budget.
-- [ ] Página com JS hostil não escapa do sandbox.
-- [ ] Engine JS não acessa syscalls diretamente; toda capacidade passa por bridge versionada.
+- [x] Script básico altera título/DOM permitido (`document.title`, `getElementById`, `textContent`, `setAttribute` allow-listed refletidos na display-list).
+- [x] Loop infinito é interrompido por budget (`CAPY_JS_ERR_BUDGET_STEPS`, `BUDGET_DEPTH`, `BUDGET_MEMORY`, `BUDGET_MUTATIONS`).
+- [x] Página com JS hostil não escapa do sandbox (`eval`, `Function`, `syscall`, `process`, `document.cookie`, `__proto__`, `innerHTML`, `onclick`, `javascript:`/URLs perigosas bloqueados com `CAPY_JS_ERR_SANDBOX` sem mutações).
+- [x] Engine JS não acessa syscalls diretamente; toda capacidade passa por bridge versionada (`capy-js-dom-bridge` ABI v1 + `nm -u` limpo).
 
 ### Gates externos recomendados
 
-- `make smoke-x64-vmware-browser-js-dom` (novo) em página de teste com DOM mutável.
+- `make smoke-x64-vmware-browser-js-dom` — **APROVADO** em VMware Workstation 26.0.1 (`[smoke] browser-js-dom ready`) e QEMU/OVMF (`make smoke-x64-qemu-browser-js-dom`), além da suíte ASan/UBSan (`make test-browser-js-dom` 19/19 checks e `CapyBrowser` `make release-check` 42/42 checks em `v0.7.0`). Evidência completa em [Etapa 12](../../operations/etapa12-capyjs-sandbox-20261210.md).
 
 ## 16. Etapa 13 — CapyLX L0-L5 unificado
 

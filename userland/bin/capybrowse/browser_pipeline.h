@@ -30,6 +30,7 @@
 
 #include <stddef.h>
 
+#include "capy_js.h"      /* capy-browser-core: sandboxed JS + DOM bridge v1 */
 #include "display_list.h" /* capy-browser-core: struct capy_dl (Fase M3b) */
 
 struct capyos_browser_pipeline_stats {
@@ -58,5 +59,20 @@ const struct capy_dl *capyos_browser_build_display_list(
     const char *html, size_t html_len, const char *css, size_t css_len,
     const char *base_url, long viewport_width,
     struct capyos_browser_pipeline_stats *stats);
+
+/* Initialize a fail-closed safe DOM-only policy for Etapa 12 JS execution. */
+void capyos_browser_default_js_policy(struct capy_js_policy *out);
+
+/* Etapa 12 variant: runs inline scripts via `capy_page_render_with_js`
+ * before CSS cascade, layout and display-list construction. */
+const struct capy_dl *capyos_browser_build_display_list_js(
+    const char *html, size_t html_len, const char *css, size_t css_len,
+    const char *base_url, long viewport_width,
+    const struct capy_js_policy *js_policy,
+    struct capyos_browser_pipeline_stats *stats,
+    struct capy_js_report *js_report);
+
+/* Copy the <title> text from the most recent built page into `out`. */
+size_t capyos_browser_last_title(char *out, size_t out_cap);
 
 #endif /* CAPYOS_BROWSER_PIPELINE_H */

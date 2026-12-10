@@ -772,6 +772,17 @@ __attribute__((noreturn)) void kernel_main64(const struct boot_handoff *h) {
          "[user_init] capymultifetch spawn returned without entering Ring 3.");
   }
 #endif
+#ifdef CAPYOS_BROWSER_JS_DOM_SMOKE
+  /* Etapa 12: boot directly into ring-3 `/bin/capyjs_smoke` to verify
+   * sandboxed JS + versioned DOM bridge v1 + budget enforcement on live COM1. */
+  dbgcon_write("[user_init] CAPYOS_BROWSER_JS_DOM_SMOKE; spawning capyjs_smoke.\n");
+  {
+    int capyjs_rc = kernel_boot_run_capyjs_smoke();
+    (void)capyjs_rc;
+    klog(KLOG_WARN,
+         "[user_init] capyjs_smoke spawn returned without entering Ring 3.");
+  }
+#endif
 #ifdef CAPYOS_GFX_SMOKE
   /* Etapa 7 / Slice 7.2.2: boot directly into the ring-3 graphical surface
    * smoke. The login/desktop path (which normally brings up the compositor) is

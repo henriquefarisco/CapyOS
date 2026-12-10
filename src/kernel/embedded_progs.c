@@ -195,6 +195,28 @@ static size_t capymultifetch_size(void) {
     return (size_t)(end - start);
 }
 #endif
+
+#ifdef CAPYOS_BROWSER_JS_DOM_SMOKE
+extern const uint8_t _binary_capyjs_smoke_elf_start[];
+extern const uint8_t _binary_capyjs_smoke_elf_end[];
+
+static const void *capyjs_smoke_data(void) {
+    const uint8_t *start;
+    __asm__ volatile("lea _binary_capyjs_smoke_elf_start(%%rip), %0"
+                     : "=r"(start));
+    return (const void *)start;
+}
+
+static size_t capyjs_smoke_size(void) {
+    const uint8_t *start;
+    const uint8_t *end;
+    __asm__ volatile("lea _binary_capyjs_smoke_elf_start(%%rip), %0"
+                     : "=r"(start));
+    __asm__ volatile("lea _binary_capyjs_smoke_elf_end(%%rip), %0"
+                     : "=r"(end));
+    return (size_t)(end - start);
+}
+#endif
 #endif
 
 static int prog_path_eq(const char *a, const char *b) {
@@ -251,6 +273,13 @@ int embedded_progs_lookup(const char *path,
     if (prog_path_eq(path, "/bin/capymultifetch")) {
         *out_data = (const uint8_t *)capymultifetch_data();
         *out_size = capymultifetch_size();
+        return 0;
+    }
+#endif
+#ifdef CAPYOS_BROWSER_JS_DOM_SMOKE
+    if (prog_path_eq(path, "/bin/capyjs_smoke")) {
+        *out_data = (const uint8_t *)capyjs_smoke_data();
+        *out_size = capyjs_smoke_size();
         return 0;
     }
 #endif

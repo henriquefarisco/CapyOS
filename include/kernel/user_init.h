@@ -105,6 +105,12 @@ int kernel_boot_run_capybrowse(void);
 int kernel_boot_run_capymultifetch(void);
 #endif
 
+#ifdef CAPYOS_BROWSER_JS_DOM_SMOKE
+/* Etapa 12: spawn the embedded `/bin/capyjs_smoke` program as the boot init
+ * process to drive the sandboxed JS + DOM bridge smoke gate. */
+int kernel_boot_run_capyjs_smoke(void);
+#endif
+
 #ifdef CAPYOS_GFX_SMOKE
 /* Etapa 7 / Slice 7.2.2: spawn the embedded `/bin/capygfx` program as the boot
  * init process to drive the ring-3 graphical surface smoke gate. The caller
