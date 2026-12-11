@@ -29,6 +29,7 @@
  * because .inc fragments are #included by this TU, not compiled separately.
  */
 #include "capypkg_test_harness.h"
+#include "services/capypkg_fetch_pool.h"
 #include "services/capypkg_network.h"
 #ifdef CAPYPKG_BOOTSTRAP_TESTS
 #include "auth/session.h"
@@ -95,6 +96,7 @@ int run_capypkg_tests(void) {
     test_install_accepts_payload_larger_than_one_mib();
     test_install_db_failure_rolls_back_and_retry_reinstalls();
     test_update_db_failure_restores_previous_payload();
+    test_prefetched_payload_preserves_signature_and_commit_gates();
     test_capypkg_network_requires_address_and_dns();
     test_capypkg_network_prepare_advances_dhcp();
     test_capypkg_network_prepare_is_bounded();

@@ -28,55 +28,29 @@ static inline const char *L(const char *language, const char *pt,
     return pt;
 }
 
-/* Shared status-bar state.
- *
- * The install screen is a redrawn "frame" (an overall progress bar plus
- * a per-package download/verify/install bar) instead of a scrolling log.
- * Two callbacks feed the same state and trigger redraws:
- *
- *   - modules_render_progress() handles the coarse bootstrap events
- *     (repo/index/package begin/ok/fail/retry) and forces a redraw;
- *   - modules_install_observer() handles the fine per-package phase +
- *     byte-level download progress from capypkg and redraws (throttled)
- *     as bytes stream in.
- *
- * The durable audit trail still lives in the kernel klog (capypkg and
- * the bootstrap both emit [audit] lines), so the live frame does not
- * need to scroll the log to the framebuffer. */
-#define MODULES_PHASE_MODEL_PARTS (-2)
+struct modules_transfer;
+struct modules_display;
+
 struct modules_ui_state {
     const char *language;
-    int pkg_index;   /* current package, 1-based (from PACKAGE_BEGIN) */
-    int pkg_total;   /* planned package count                         */
-    int ok_count;
-    int fail_count;
-    int retry_count;
-    char cur_name[CAPYPKG_NAME_MAX];
-    int phase;       /* enum capypkg_install_phase, -1 = none yet      */
-    uint64_t dl_cur; /* bytes downloaded for the current package        */
-    uint64_t dl_total;
-    int last_rc;
-    char status[128]; /* short status / last-error line                 */
-    /* model-part sub-progress state */
-    size_t model_part_done;
-    size_t model_part_total;
-    int model_sub_phase;
-    uint64_t sub_cur;
-    uint64_t sub_total;
-    /* redraw throttle */
-    int last_pct;
-    int last_phase;
-    int last_sub_phase;
-    uint64_t last_render_tick;
+    struct modules_transfer *items;
+    struct modules_display *display;
+    size_t count, capacity, total;
+    size_t completed, failed;
+    size_t page;
+    int browse, model;
+    uint64_t last_draw_us, sample_us, sample_bytes, rate;
+    unsigned active, workers;
+    char status[128];
 };
 
-/* Force a full redraw of the status-bar frame now. */
+void modules_reset_progress(struct modules_ui_state *st, int model);
+void modules_close_progress(struct modules_ui_state *st);
+void modules_invalidate_progress(struct modules_ui_state *st);
 void modules_force_render(struct modules_ui_state *st);
-
-/* capypkg per-package install observer (capypkg_set_install_observer):
- * fine phase + byte-level download progress for the current package. */
-void modules_install_observer(const char *name,
-                              enum capypkg_install_phase phase,
+void modules_pool_sample(void *ctx, uint64_t received, unsigned active, unsigned workers);
+void modules_model_progress(size_t verified, size_t total, void *ctx);
+void modules_install_observer(const char *name, enum capypkg_install_phase phase,
                               uint64_t cur, uint64_t total, void *ctx);
 
 /* capypkg bootstrap coarse-event callback

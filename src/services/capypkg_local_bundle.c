@@ -60,6 +60,15 @@ int capypkg_local_bundle_available(void) {
 #endif
 }
 
+int capypkg_local_bundle_contains(const char *url) {
+#ifdef CAPYPKG_LOCAL_BUNDLE_ACTIVE
+    return local_bundle_find(url) != NULL;
+#else
+    (void)url;
+    return 0;
+#endif
+}
+
 int capypkg_local_bundle_fetch_text(const char *url, char *buffer,
                                     size_t buffer_size, size_t *out_len) {
 #ifdef CAPYPKG_LOCAL_BUNDLE_ACTIVE

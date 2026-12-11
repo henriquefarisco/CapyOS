@@ -7,7 +7,7 @@
 [Evidência 12B](../operations/etapa12b-browser-rich-media-video-20261210.md) |
 [Master Plan 1.0 Autônomo](active/capyos-master-plan.md).
 
-**Data:** 2026-12-10 | **Versao alvo:** `0.15.0+20261210` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop moderno (autonomo, estilo macOS via CapyUI)
+**Data:** 2026-12-11 | **Versao alvo:** `0.15.0+20261210` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop moderno (autonomo, estilo macOS via CapyUI)
 
 > **Fonte de verdade:** [`active/capyos-master-plan.md`](active/capyos-master-plan.md).
 > **Implementação finalizada (alpha.93):**
@@ -25,6 +25,15 @@
 ---
 
 ## Progresso global
+
+- **Etapa 13 do instalador validada em QEMU e VMware (2026-12-11).** O primeiro boot
+  provisiona os pacotes e os 149 chunks do CapyAI com quatro workers HTTPS por padrão,
+  staging em streaming, SHA-256 incremental e retomada por HTTP Range. A fila mostra
+  progresso por pacote e por chunk, velocidade agregada, ETA e workers ativos.
+  Falhas transitórias têm quatro tentativas com esperas de 1, 2 e 4 segundos.
+  A validação incluiu persistência após reboot e a regressão de encerramento da
+  sessão com o navegador aberto no VMware. A Central de Software permanece no
+  planejamento do desktop. [Aceite e capturas](../operations/etapa13-installer-parallel-20261211.md).
 
 - **Etapa 11 iniciada; validação local da fatia 11A antes da publicação (2026-11-17):**
   ACPI validada desde a selecao/copia do RSDP no loader ate FADT/DSDT no kernel;

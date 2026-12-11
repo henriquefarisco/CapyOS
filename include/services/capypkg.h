@@ -211,7 +211,11 @@ enum capypkg_install_phase {
     CAPYPKG_INSTALL_PHASE_DOWNLOAD = 1, /* streaming payload (cur/total) */
     CAPYPKG_INSTALL_PHASE_VERIFY   = 2, /* sha-256 + signature           */
     CAPYPKG_INSTALL_PHASE_STAGE    = 3, /* committing to install_root    */
-    CAPYPKG_INSTALL_PHASE_DONE     = 4  /* installed + db persisted      */
+    CAPYPKG_INSTALL_PHASE_DONE     = 4, /* installed + db persisted      */
+    CAPYPKG_INSTALL_PHASE_RETRY    = 5, /* waiting to resume the transfer */
+    CAPYPKG_INSTALL_PHASE_CONNECT  = 6,
+    CAPYPKG_INSTALL_PHASE_FETCHED  = 7,
+    CAPYPKG_INSTALL_PHASE_FAILED   = 8,
 };
 
 /* Fine-grained, per-package install progress observer. `name` is the

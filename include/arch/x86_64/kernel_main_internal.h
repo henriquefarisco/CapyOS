@@ -143,6 +143,7 @@ void fbcon_scroll(void);
 void fbcon_putch_px(uint32_t x, uint32_t y, char c);
 void fbcon_putc(char c);
 void fbcon_print(const char *s);
+void fbcon_mirror_line(const char *s);
 void fbcon_putch_at(uint32_t x, uint32_t y, char c, uint32_t fg, uint32_t bg);
 void fbcon_clear_view(void);
 void fbcon_print_hex64(uint64_t v);

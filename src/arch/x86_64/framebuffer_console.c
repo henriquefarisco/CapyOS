@@ -443,9 +443,7 @@ void fbcon_set_visual_muted(int muted) {
 
 /* ── main character output ───────────────────────────────────────────── */
 
-void fbcon_putc(char c) {
-  if (!g_con.fb || g_con.cols == 0 || g_con.rows == 0)
-    return;
+static void fbcon_mirror_char(char c) {
   if (g_serial_mirror && g_com1_ready) {
     if (c == '\n') {
       com1_putc('\r');
@@ -462,6 +460,17 @@ void fbcon_putc(char c) {
       dbgcon_putc((uint8_t)c);
     }
   }
+}
+
+void fbcon_mirror_line(const char *s) {
+  while (*s) fbcon_mirror_char(*s++);
+  fbcon_mirror_char('\n');
+}
+
+void fbcon_putc(char c) {
+  if (!g_con.fb || g_con.cols == 0 || g_con.rows == 0)
+    return;
+  fbcon_mirror_char(c);
   if (g_fbcon_visual_muted) {
     fbcon_capture_muted_char(c);
     return;

@@ -347,3 +347,106 @@ int capypkg_repo_remove(const char *name) {
     klog(KLOG_INFO, "[audit] [capypkg] repository removed");
     return save_rc;
 }
+
+static int has_text_fetcher(void) {
+    return g_capypkg_text_fetcher != NULL;
+}
+
+static int append_available(const struct capypkg_entry *entry) {
+    /* Catalog resolution has always picked the first matching name. Keep a
+     * single entry so two descriptors cannot own the same staging path. */
+    if (capypkg_find_available(entry->name)) return CAPYPKG_OK;
+    if (g_capypkg.available_count >= CAPYPKG_MAX_AVAILABLE) {
+        return CAPYPKG_ERR_QUOTA;
+    }
+    g_capypkg.available[g_capypkg.available_count++] = *entry;
+    return CAPYPKG_OK;
+}
+
+int capypkg_fetch_index(void) {
+    /* GitHub's release endpoint can transiently fail while DNS, DHCP, TLS or a
+     * redirect is being established during first boot.  Retrying here keeps
+     * that transport detail out of the wizard and makes every caller benefit.
+     * Parsing is deliberately outside this loop: malformed or untrusted bytes
+     * are never retried and never partially replace the catalog. */
+    enum { CAPYPKG_INDEX_FETCH_ATTEMPTS = 4 };
+    if (!g_capypkg.initialized) {
+        return CAPYPKG_ERR_NOT_READY;
+    }
+    if (g_capypkg.repo_count == 0u) {
+        return CAPYPKG_ERR_NO_SOURCE;
+    }
+    if (!has_text_fetcher()) {
+        return CAPYPKG_ERR_NOT_READY;
+    }
+    g_capypkg.available_count = 0u;
+    g_capypkg.catalog_fresh = 0u;
+    int last_rc = CAPYPKG_ERR_FETCH;
+    for (uint32_t r = 0u; r < g_capypkg.repo_count; ++r) {
+        const struct capypkg_repo *repo = &g_capypkg.repos[r];
+        char buffer[CAPYPKG_INDEX_BUFFER_BYTES];
+        size_t len = 0u;
+        int rc = -1;
+        for (uint32_t attempt = 0u;
+             attempt < (uint32_t)CAPYPKG_INDEX_FETCH_ATTEMPTS; ++attempt) {
+            len = 0u;
+            rc = g_capypkg_text_fetcher(repo->index_url, buffer,
+                                        sizeof(buffer), &len);
+            if (rc == 0 && len > 0u) break;
+        }
+        if (rc != 0 || len == 0u) {
+            last_rc = CAPYPKG_ERR_FETCH;
+            continue;
+        }
+        const char *catalog_text = buffer;
+        size_t catalog_len = len;
+        uint8_t catalog_authenticated = 0u;
+        if (repo->require_signature &&
+            capypkg_local_equal(repo->index_url, CAPYPKG_DEFAULT_REPO_URL)) {
+            int trust_rc = capypkg_verify_index_envelope(
+                buffer, len, &catalog_text, &catalog_len);
+            if (trust_rc != CAPYPKG_OK) {
+                last_rc = trust_rc;
+                continue;
+            }
+            catalog_authenticated = 1u;
+        }
+        size_t cursor = 0u;
+        while (cursor < catalog_len &&
+               g_capypkg.available_count < CAPYPKG_MAX_AVAILABLE) {
+            struct capypkg_entry entry;
+            size_t consumed = 0u;
+            int parse_rc = capypkg_manifest_parse_entry(
+                &catalog_text[cursor], catalog_len - cursor, &entry, &consumed);
+            if (parse_rc != CAPYPKG_OK) {
+                if (consumed == 0u) break;
+                cursor += consumed;
+                continue;
+            }
+            if (!entry.source_repo[0]) {
+                capypkg_local_copy(entry.source_repo,
+                                   sizeof(entry.source_repo), repo->name);
+            }
+            if (catalog_authenticated &&
+                !capypkg_entry_runtime_compatible(&entry)) {
+                last_rc = CAPYPKG_ERR_INCOMPATIBLE;
+                cursor += consumed;
+                continue;
+            }
+            entry.catalog_authenticated = catalog_authenticated;
+            int append_rc = append_available(&entry);
+            if (append_rc != CAPYPKG_OK) {
+                last_rc = append_rc;
+                break;
+            }
+            cursor += consumed;
+            last_rc = CAPYPKG_OK;
+        }
+    }
+    if (g_capypkg.available_count > 0u) {
+        g_capypkg.catalog_fresh = 1u;
+        (void)capypkg_catalog_persist();
+        return CAPYPKG_OK;
+    }
+    return last_rc;
+}

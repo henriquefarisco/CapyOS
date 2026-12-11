@@ -1,423 +1,510 @@
-/*
- * src/config/first_boot/modules_progress.c — alpha.256
- *
- * Live status-bar renderer for the first-boot module-install wizard.
- * Split out of modules.c (which keeps the selection menu, profile.ini
- * writer and install/retry orchestration) to stay under the 900-line
- * source-layout ceiling. The shared struct modules_ui_state and the
- * localized-string helper live in ../internal/modules_progress.h.
- *
- * Two entry points are driven by the install loop in modules.c:
- *   - modules_render_progress(): coarse capypkg bootstrap events
- *     (repo/index/package begin/ok/fail/retry/sweep);
- *   - modules_install_observer(): fine per-package phase + byte-level
- *     download progress from capypkg_set_install_observer().
- * Both update the shared state and (re)draw the frame.
- */
-
-#include "../internal/first_boot_internal.h"
+/* First-boot downloads, rendered as a fixed set of framebuffer text rows. */
 #include "../internal/modules_progress.h"
 
-#include "drivers/timer/pit.h"
+#include "arch/x86_64/kernel_main_internal.h"
+#include "arch/x86_64/timebase.h"
+#include "memory/kmem.h"
 #include "net/http.h"
 #include "security/tls.h"
-#include "services/capypkg.h"
-#include "services/capypkg_bootstrap.h"
 
-/* ~30ms at the 100 Hz PIT: caps observer-driven redraws so a fast
- * download does not flood the (slow) framebuffer with full repaints. */
-#define MODULES_RENDER_MIN_TICKS 3u
-#define MODULES_BAR_WIDTH 20
+#include <string.h>
 
-static const char *modules_model_sub_label(const char *lang, int sub_phase) {
-    switch (sub_phase) {
-    case CAPYAI_FG_PHASE_CHECK:
-        return L(lang, "Conferindo  ", "Checking    ", "Comprobando ");
-    case CAPYAI_FG_PHASE_DOWNLOAD:
-        return L(lang, "Baixando    ", "Downloading ", "Descargando ");
-    case CAPYAI_FG_PHASE_VERIFY:
-        return L(lang, "Verificando ", "Verifying   ", "Verificando ");
-    case CAPYAI_FG_PHASE_WRITE:
-        return L(lang, "Gravando    ", "Writing     ", "Escribiendo ");
-    case CAPYAI_FG_PHASE_SEAL:
-        return L(lang, "Selando     ", "Sealing     ", "Sellando    ");
-    default:
-        return L(lang, "Preparando  ", "Preparing   ", "Preparando  ");
+#define PANEL_COLUMNS 96u
+#define PANEL_ROWS 27u
+#define ITEM_ROWS 2u
+#define FIRST_ITEM_ROW 7u
+#define DRAW_INTERVAL_US 100000u
+#define RATE_INTERVAL_US 250000u
+
+enum transfer_phase {
+    TRANSFER_QUEUED, TRANSFER_CONNECTING, TRANSFER_DOWNLOADING, TRANSFER_RETRYING,
+    TRANSFER_VERIFYING, TRANSFER_STAGED, TRANSFER_INSTALLING, TRANSFER_DONE, TRANSFER_FAILED,
+};
+
+struct modules_transfer {
+    char name[CAPYPKG_NAME_MAX];
+    uint64_t received, total, sample_us, sample_bytes;
+    uint32_t rate;
+    enum transfer_phase phase;
+};
+
+struct modules_display {
+    char rows[PANEL_ROWS][PANEL_COLUMNS + 1u];
+    uint32_t colors[PANEL_ROWS];
+    unsigned cols, rows_visible;
+    int valid;
+};
+
+static unsigned min_unsigned(unsigned a, unsigned b) { return a < b ? a : b; }
+
+static int prepare_items(struct modules_ui_state *st, size_t count) {
+    if (count <= st->capacity) return 1;
+    /* The catalogue and bootstrap have bounded counts. */
+    if (count > 512u) return 0;
+    struct modules_transfer *items = kalloc(count * sizeof(*items));
+    if (!items) return 0;
+    memory_zero(items, count * sizeof(*items));
+    if (st->items) {
+        memcpy(items, st->items, st->count * sizeof(*items));
+        kfree(st->items);
+    }
+    st->items = items;
+    st->capacity = count;
+    return 1;
+}
+
+void modules_reset_progress(struct modules_ui_state *st, int model) {
+    st->total = st->count = st->completed = st->failed = st->page = 0;
+    st->sample_us = st->sample_bytes = st->rate = 0;
+    st->active = st->workers = 0;
+    st->browse = 0;
+    st->model = model;
+    st->status[0] = '\0';
+}
+
+void modules_invalidate_progress(struct modules_ui_state *st) {
+    if (st->display) st->display->valid = 0;
+}
+
+void modules_close_progress(struct modules_ui_state *st) {
+    if (st->items) kfree(st->items);
+    if (st->display) kfree(st->display);
+}
+
+static void append(char line[PANEL_COLUMNS + 1u], const char *text) {
+    config_buffer_append(line, PANEL_COLUMNS + 1u, text);
+}
+
+static void number(char line[PANEL_COLUMNS + 1u], uint64_t value) {
+    char text[12];
+    config_u32_to_string((uint32_t)(value > UINT32_MAX ? UINT32_MAX : value), text, sizeof(text));
+    append(line, text);
+}
+
+static void bar(char line[PANEL_COLUMNS + 1u], int pct) {
+    append(line, "[");
+    for (int i = 0; i < 8; ++i) append(line, i < pct * 8 / 100 ? "#" : "-");
+    append(line, "] ");
+    if (pct < 0) append(line, "--");
+    else number(line, (unsigned)pct);
+    append(line, "%");
+}
+
+static void rate_text(char line[PANEL_COLUMNS + 1u], uint64_t rate) {
+    if (rate && rate < 1024u) {
+        number(line, rate);
+        append(line, " B/s");
+    } else {
+        number(line, rate / 1024u);
+        append(line, " KiB/s");
     }
 }
 
-static const char *modules_phase_label(const struct modules_ui_state *st) {
-    const char *lang = st->language;
-    if (st->phase == MODULES_PHASE_MODEL_PARTS) {
-        return modules_model_sub_label(lang, st->model_sub_phase);
+static void draw_row(struct modules_display *view, unsigned row, const char *text, uint32_t fg) {
+    if (row >= view->rows_visible) return;
+    char next[PANEL_COLUMNS + 1u];
+    cstring_copy(next, view->cols + 1u, text);
+    char *old = view->rows[row];
+    if (strings_equal(old, next) && view->colors[row] == fg) return;
+    unsigned old_len = (unsigned)strlen(old), new_len = (unsigned)strlen(next);
+    unsigned end = old_len > new_len ? old_len : new_len;
+    /* Each differing cell is a dirty rectangle. Overpaint changed glyphs,
+     * including spaces left by shorter values, without clearing the row. */
+    for (unsigned col = 0; col < end; ++col) {
+        char previous = col < old_len ? old[col] : ' ';
+        char current = col < new_len ? next[col] : ' ';
+        if (current != previous || (current != ' ' && view->colors[row] != fg))
+            fbcon_putch_at(col * CELL_W, g_con.origin_y + row * CELL_H, current, fg, g_con.bg);
     }
-    switch (st->phase) {
-    case CAPYPKG_INSTALL_PHASE_RESOLVE:
-        return L(lang, "Dependencias", "Dependencies", "Dependencias");
-    case CAPYPKG_INSTALL_PHASE_DOWNLOAD:
-        return L(lang, "Baixando    ", "Downloading ", "Descargando ");
-    case CAPYPKG_INSTALL_PHASE_VERIFY:
-        return L(lang, "Verificando ", "Verifying   ", "Verificando ");
-    case CAPYPKG_INSTALL_PHASE_STAGE:
-        return L(lang, "Instalando  ", "Installing  ", "Instalando  ");
-    case CAPYPKG_INSTALL_PHASE_DONE:
-        return L(lang, "Concluido   ", "Done        ", "Completado  ");
-    default:
-        return L(lang, "Preparando  ", "Preparing   ", "Preparando  ");
+    cstring_copy(old, sizeof(view->rows[row]), next);
+    view->colors[row] = fg;
+    /* Serial/debugcon record only rows that changed, independently of GOP. */
+    if (text[0]) fbcon_mirror_line(text);
+}
+
+static const char *phase_text(const char *lang, enum transfer_phase phase) {
+    switch (phase) {
+    case TRANSFER_CONNECTING: return L(lang, "Conectando", "Connecting", "Conectando");
+    case TRANSFER_DOWNLOADING: return L(lang, "Baixando", "Downloading", "Descargando");
+    case TRANSFER_RETRYING: return L(lang, "Retomando", "Retrying", "Reintentando");
+    case TRANSFER_VERIFYING: return L(lang, "SHA-256", "SHA-256", "SHA-256");
+    case TRANSFER_STAGED: return L(lang, "Verificado", "Verified", "Verificado");
+    case TRANSFER_INSTALLING: return L(lang, "Instalando", "Installing", "Instalando");
+    case TRANSFER_DONE: return L(lang, "Concluido", "Done", "Completado");
+    case TRANSFER_FAILED: return L(lang, "Falhou", "Failed", "Fallo");
+    default: return L(lang, "Na fila", "Queued", "En cola");
     }
 }
 
-/* Map the current package's phase to an overall 0..100 completion, with
- * the download phase (the bulk of the work) spanning 2..82%. */
-static int modules_pkg_phase_pct(const struct modules_ui_state *st) {
-    switch (st->phase) {
-    case MODULES_PHASE_MODEL_PARTS:
-        switch (st->model_sub_phase) {
-        case CAPYAI_FG_PHASE_CHECK:
-            return 5;
-        case CAPYAI_FG_PHASE_DOWNLOAD:
-            return st->sub_total > 0u
-                       ? (5 + (int)((st->sub_cur * 75u) / st->sub_total))
-                       : 40;
-        case CAPYAI_FG_PHASE_VERIFY:
-            return 84;
-        case CAPYAI_FG_PHASE_WRITE:
-            return st->sub_total > 0u
-                       ? (86 + (int)((st->sub_cur * 14u) / st->sub_total))
-                       : 92;
-        case CAPYAI_FG_PHASE_SEAL:
-            return 99;
-        default:
-            return 0;
+static uint32_t phase_color(enum transfer_phase phase) {
+    switch (phase) {
+    case TRANSFER_DONE:
+    case TRANSFER_STAGED: return 0x008ce9ad;
+    case TRANSFER_FAILED: return 0x00ff9393;
+    case TRANSFER_RETRYING: return 0x00ffd180;
+    case TRANSFER_CONNECTING:
+    case TRANSFER_DOWNLOADING:
+    case TRANSFER_VERIFYING:
+    case TRANSFER_INSTALLING: return 0x009eddff;
+    default: return g_con.fg;
+    }
+}
+
+static int on_worker(enum transfer_phase phase) {
+    return phase >= TRANSFER_CONNECTING && phase <= TRANSFER_VERIFYING;
+}
+
+static size_t browse_items(struct modules_ui_state *st, unsigned slots, size_t indices[PANEL_ROWS]) {
+    if (!slots) return 0;
+    char key;
+    for (unsigned n = 0; n < 8u && kernel_input_trygetc(&key); ++n) {
+        if (key == '[' || key == ']') {
+            if (!st->browse) {
+                st->page = 0;
+                while (st->page < st->count && !on_worker(st->items[st->page].phase)) ++st->page;
+                st->page = min_unsigned((unsigned)st->page, st->count > slots ? (unsigned)(st->count - slots) : 0u);
+            }
+            st->browse = 1;
+            if (key == '[') st->page = st->page > slots ? st->page - slots : 0u;
+            if (key == ']' && st->page + slots < st->count) st->page += slots;
+        } else if (key == 'f' || key == 'F') {
+            st->browse = 0;
         }
-    case CAPYPKG_INSTALL_PHASE_RESOLVE:
-        return 2;
-    case CAPYPKG_INSTALL_PHASE_DOWNLOAD:
-        if (st->dl_total > 0u) {
-            return 2 + (int)((st->dl_cur * 80u) / st->dl_total);
-        }
-        return 42; /* unknown length: indeterminate midpoint */
-    case CAPYPKG_INSTALL_PHASE_VERIFY:
-        return 88;
-    case CAPYPKG_INSTALL_PHASE_STAGE:
-        return 95;
-    case CAPYPKG_INSTALL_PHASE_DONE:
-        return 100;
-    default:
-        return 0;
     }
+
+    size_t count = 0, first = st->count;
+    if (!st->browse) {
+        for (size_t i = 0; i < st->count && count < slots; ++i) {
+            if (!on_worker(st->items[i].phase) && st->items[i].phase != TRANSFER_INSTALLING)
+                continue;
+            indices[count++] = i;
+            if (first == st->count) first = i;
+        }
+        if (first == st->count) {
+            first = 0;
+            while (first < st->count && st->items[first].phase >= TRANSFER_DONE) ++first;
+        }
+    } else {
+        first = st->page;
+    }
+    if (!st->browse && first + slots > st->count)
+        first = st->count > slots ? st->count - slots : 0;
+    for (size_t i = first; i < st->count && count < slots; ++i) {
+        int present = 0;
+        for (size_t j = 0; j < count; ++j) present |= indices[j] == i;
+        if (!present) indices[count++] = i;
+    }
+    return count;
 }
 
-static void modules_append_bar(char *line, size_t size, int pct) {
-    char num[12];
-    int filled;
-    int i;
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
-    filled = (pct * MODULES_BAR_WIDTH) / 100;
-    config_buffer_append(line, size, "[");
-    for (i = 0; i < MODULES_BAR_WIDTH; ++i) {
-        config_buffer_append(line, size, i < filled ? "#" : "-");
+static void item_rows(const struct modules_ui_state *st, struct modules_display *view,
+                       unsigned row, size_t index) {
+    const struct modules_transfer *item = &st->items[index];
+    char line[PANEL_COLUMNS + 1u] = "";
+    if (st->model) {
+        append(line, L(st->language, "Chunk ", "Chunk ", "Parte "));
+        number(line, index + 1u);
+        append(line, "/");
+        number(line, st->total);
+    } else {
+        append(line, item->name);
     }
-    config_buffer_append(line, size, "] ");
-    config_u32_to_string((uint32_t)pct, num, sizeof(num));
-    config_buffer_append(line, size, num);
-    config_buffer_append(line, size, "%");
-}
-
-static void modules_render_frame(const struct modules_ui_state *st) {
-    const char *lang = st->language;
-    char line[192];
-    char num[12];
-    int completed = st->ok_count + st->fail_count;
-    int total = st->pkg_total;
-    int overall = 0;
-
-    if (st->phase == MODULES_PHASE_MODEL_PARTS) {
-        size_t done = st->model_part_total ? st->model_part_done : (size_t)st->dl_cur;
-        size_t ptot = st->model_part_total ? st->model_part_total : (size_t)st->dl_total;
-        completed = (int)done;
-        total = (int)ptot;
-        if (ptot == 0u) {
-            overall = 0;
-        } else if (done >= ptot) {
-            overall = 100;
-        } else {
-            int sub_pct = modules_pkg_phase_pct(st);
-            overall = (int)((done * 100u + (size_t)sub_pct) / ptot);
-            if (overall > 100) overall = 100;
-        }
-    } else if (total > 0) {
-        overall = (completed * 100 + modules_pkg_phase_pct(st)) / total;
-        if (overall > 100) overall = 100;
-    }
-
-    vga_clear();
-    vga_write("CAPYOS");
-    vga_newline();
-    vga_newline();
-    vga_write(L(lang, "Instalando modulos", "Installing modules",
-                "Instalando modulos"));
-    vga_newline();
-    vga_newline();
+    draw_row(view, row, line, g_con.fg);
 
     line[0] = '\0';
-    config_buffer_append(line, sizeof(line),
-                         L(lang, "Total   ", "Overall ", "Total   "));
-    modules_append_bar(line, sizeof(line), overall);
-    config_buffer_append(line, sizeof(line), "  (");
-    config_u32_to_string((uint32_t)completed, num, sizeof(num));
-    config_buffer_append(line, sizeof(line), num);
-    config_buffer_append(line, sizeof(line), "/");
-    config_u32_to_string((uint32_t)(total > 0 ? total : 0), num, sizeof(num));
-    config_buffer_append(line, sizeof(line), num);
-    config_buffer_append(line, sizeof(line),
-                         st->phase == MODULES_PHASE_MODEL_PARTS
-                             ? L(lang, " partes)", " parts)", " partes)")
-                             : L(lang, " pacotes)", " packages)", " paquetes)"));
-    vga_write(line);
-    vga_newline();
-    vga_newline();
-
-    if (st->cur_name[0]) {
-        line[0] = '\0';
-        config_buffer_append(line, sizeof(line),
-                             L(lang, "Pacote: ", "Package: ", "Paquete: "));
-        config_buffer_append(line, sizeof(line), st->cur_name);
-        vga_write(line);
-        vga_newline();
-
-        line[0] = '\0';
-        config_buffer_append(line, sizeof(line), "  ");
-        config_buffer_append(line, sizeof(line), modules_phase_label(st));
-        config_buffer_append(line, sizeof(line), " ");
-        if (st->phase == MODULES_PHASE_MODEL_PARTS) {
-            int sub_pct = (st->sub_total > 0u &&
-                           (st->model_sub_phase == CAPYAI_FG_PHASE_DOWNLOAD ||
-                            st->model_sub_phase == CAPYAI_FG_PHASE_WRITE))
-                              ? (int)((st->sub_cur * 100u) / st->sub_total)
-                              : modules_pkg_phase_pct(st);
-            modules_append_bar(line, sizeof(line), sub_pct);
-        } else if (st->phase == CAPYPKG_INSTALL_PHASE_DOWNLOAD && st->dl_total > 0u) {
-            modules_append_bar(line, sizeof(line),
-                               (int)((st->dl_cur * 100u) / st->dl_total));
-        } else {
-            modules_append_bar(line, sizeof(line), modules_pkg_phase_pct(st));
-        }
-        vga_write(line);
-        vga_newline();
-
-        uint64_t byte_cur = (st->phase == MODULES_PHASE_MODEL_PARTS) ? st->sub_cur : st->dl_cur;
-        uint64_t byte_tot = (st->phase == MODULES_PHASE_MODEL_PARTS) ? st->sub_total : st->dl_total;
-        int show_bytes = (st->phase == CAPYPKG_INSTALL_PHASE_DOWNLOAD ||
-                          (st->phase == MODULES_PHASE_MODEL_PARTS &&
-                           (st->model_sub_phase == CAPYAI_FG_PHASE_DOWNLOAD ||
-                            st->model_sub_phase == CAPYAI_FG_PHASE_WRITE)));
-        if (show_bytes && byte_tot > 0u) {
-            line[0] = '\0';
-            config_buffer_append(line, sizeof(line), "  ");
-            config_u32_to_string((uint32_t)(byte_cur / 1024u), num, sizeof(num));
-            config_buffer_append(line, sizeof(line), num);
-            config_buffer_append(line, sizeof(line), "/");
-            config_u32_to_string((uint32_t)(byte_tot / 1024u), num, sizeof(num));
-            config_buffer_append(line, sizeof(line), num);
-            config_buffer_append(line, sizeof(line), " KiB");
-            vga_write(line);
-            vga_newline();
-        }
+    append(line, phase_text(st->language, item->phase));
+    append(line, " ");
+    const int pct = item->phase == TRANSFER_DONE || item->phase == TRANSFER_STAGED ? 100 :
+                    (item->total ? (int)(item->received * 100u / item->total) : -1);
+    bar(line, pct);
+    append(line, " ");
+    number(line, item->received / 1024u);
+    append(line, "/");
+    if (item->total) number(line, item->total / 1024u);
+    else append(line, "--");
+    append(line, " KiB");
+    if (view->cols >= 54u && item->phase == TRANSFER_DOWNLOADING && item->rate) {
+        append(line, "  ");
+        rate_text(line, item->rate);
     }
-    vga_newline();
+    draw_row(view, row + 1u, line, phase_color(item->phase));
+}
+
+static void render_overview(const struct modules_ui_state *st, struct modules_display *view) {
+    const char *lang = st->language;
+    char line[PANEL_COLUMNS + 1u] = "";
+    draw_row(view, 0, "CapyOS", g_con.fg);
+    draw_row(view, 1, st->model ? "FunctionGemma" :
+             L(lang, "Instalando modulos", "Installing modules", "Instalando modulos"), g_con.fg);
+
+    uint64_t remaining = 0;
+    size_t progress = 0;
+    size_t queued = 0;
+    int unknown = st->count < st->total;
+    for (size_t i = 0; i < st->count; ++i) {
+        const struct modules_transfer *item = &st->items[i];
+        queued += item->phase == TRANSFER_QUEUED;
+        if (item->phase == TRANSFER_DONE || item->phase == TRANSFER_FAILED) progress += 100u;
+        else if (item->phase >= TRANSFER_STAGED) progress += 95u;
+        else if (item->total) progress += (size_t)(item->received * 90u / item->total);
+        if (item->phase >= TRANSFER_STAGED) continue;
+        unknown |= item->total == 0;
+        if (item->total > item->received) remaining += item->total - item->received;
+    }
+    size_t finished = st->completed + st->failed;
+    int overall = st->total ? (int)((st->count ? progress : finished * 100u) / st->total) : 0;
+    if (st->total && finished == st->total) overall = 100;
+
+    append(line, L(lang, "Total ", "Overall ", "Total "));
+    bar(line, overall);
+    append(line, "  (");
+    number(line, finished);
+    append(line, "/");
+    number(line, st->total);
+    append(line, st->model ? L(lang, " partes)", " parts)", " partes)") :
+                            L(lang, " pacotes)", " packages)", " paquetes)"));
+    draw_row(view, 2, line, g_con.fg);
 
     line[0] = '\0';
-    config_buffer_append(line, sizeof(line),
-                         L(lang, "Concluidos: ", "Completed: ",
-                           "Completados: "));
-    config_u32_to_string((uint32_t)st->ok_count, num, sizeof(num));
-    config_buffer_append(line, sizeof(line), num);
-    config_buffer_append(line, sizeof(line),
-                         L(lang, "   Falhas: ", "   Failed: ", "   Fallos: "));
-    config_u32_to_string((uint32_t)st->fail_count, num, sizeof(num));
-    config_buffer_append(line, sizeof(line), num);
-    vga_write(line);
-    vga_newline();
-
-    if (st->status[0]) {
-        vga_newline();
-        vga_write(st->status);
-        vga_newline();
+    append(line, L(lang, "Vel: ", "Rate: ", "Vel: "));
+    rate_text(line, st->rate);
+    append(line, "   ETA: ");
+    if (unknown || (remaining && !st->rate)) {
+        append(line, "--");
+    } else {
+        uint64_t seconds = remaining ? (remaining + st->rate - 1u) / st->rate : 0u;
+        if (seconds >= 60u) {
+            number(line, seconds / 60u);
+            append(line, "m ");
+        }
+        number(line, seconds % 60u);
+        append(line, "s");
     }
+    draw_row(view, 3, line, g_con.fg);
+
+    line[0] = '\0';
+    append(line, "Workers: ");
+    number(line, st->active);
+    append(line, "/");
+    number(line, st->workers);
+    append(line, L(lang, "   Fila: ", "   Queued: ", "   Cola: "));
+    number(line, queued);
+    draw_row(view, 4, line, g_con.fg);
+
+    line[0] = '\0';
+    append(line, L(lang, "Concluidos: ", "Completed: ", "Completados: "));
+    number(line, st->completed);
+    append(line, L(lang, "   Falhas: ", "   Failed: ", "   Fallos: "));
+    number(line, st->failed);
+    draw_row(view, 5, line, g_con.fg);
 }
 
 void modules_force_render(struct modules_ui_state *st) {
-    st->last_render_tick = pit_ticks();
-    st->last_phase = st->phase;
-    st->last_sub_phase = st->model_sub_phase;
-    st->last_pct = modules_pkg_phase_pct(st);
-    modules_render_frame(st);
+    st->last_draw_us = x64_timebase_now_us();
+    if (!st->display) {
+        st->display = kalloc(sizeof(*st->display));
+        if (!st->display) return;
+        st->display->valid = 0;
+    }
+
+    struct modules_display *view = st->display;
+    const unsigned cols = min_unsigned(g_con.cols, PANEL_COLUMNS);
+    const unsigned rows = min_unsigned(g_con.rows, PANEL_ROWS);
+    if (!cols || rows < FIRST_ITEM_ROW + 3u) return;
+    if (!view->valid || view->cols != cols || view->rows_visible != rows) {
+        vga_clear();
+        memory_zero(view, sizeof(*view));
+        view->cols = cols;
+        view->rows_visible = rows;
+        view->valid = 1;
+    }
+
+    render_overview(st, view);
+    const unsigned slots = (rows - FIRST_ITEM_ROW - 3u) / ITEM_ROWS;
+    size_t indices[PANEL_ROWS];
+    size_t shown = browse_items(st, slots, indices);
+    draw_row(view, 6, st->count > slots ?
+             L(st->language, "[ ] Paginas   F Seguir", "[ ] Browse   F Follow", "[ ] Paginas   F Seguir") :
+             "", g_con.fg);
+    unsigned row = FIRST_ITEM_ROW;
+    for (size_t i = 0; i < shown; ++i, row += ITEM_ROWS)
+        item_rows(st, view, row, indices[i]);
+    for (; row < rows - 3u; ++row) draw_row(view, row, "", g_con.fg);
+    draw_row(view, row++, st->status, g_con.fg);
+    /* Keep ordinary wizard and audit output below the download panel. */
+    g_con.col = 0;
+    g_con.row = row;
 }
 
-static void modules_maybe_render(struct modules_ui_state *st) {
-    int pct = modules_pkg_phase_pct(st);
-    uint64_t now = pit_ticks();
-    if (st->phase != st->last_phase ||
-        st->model_sub_phase != st->last_sub_phase ||
-        (pct != st->last_pct &&
-         (now - st->last_render_tick) >= MODULES_RENDER_MIN_TICKS)) {
-        st->last_render_tick = now;
-        st->last_phase = st->phase;
-        st->last_sub_phase = st->model_sub_phase;
-        st->last_pct = pct;
-        modules_render_frame(st);
+static void maybe_render(struct modules_ui_state *st) {
+    if (x64_timebase_now_us() - st->last_draw_us >= DRAW_INTERVAL_US)
+        modules_force_render(st);
+}
+
+void modules_pool_sample(void *ctx, uint64_t received, unsigned active, unsigned workers) {
+    struct modules_ui_state *st = ctx;
+    uint64_t now = x64_timebase_now_us();
+    int workers_changed = st->active != active || st->workers != workers;
+    if (!received && !active) {
+        st->sample_bytes = st->rate = 0;
+        st->sample_us = now;
+    } else if (now - st->sample_us >= RATE_INTERVAL_US) {
+        uint64_t instantaneous = (received - st->sample_bytes) * 1000000u / (now - st->sample_us);
+        st->rate = st->rate ? (st->rate + instantaneous) / 2u : instantaneous;
+        st->sample_bytes = received;
+        st->sample_us = now;
     }
+    st->active = active;
+    st->workers = workers;
+    if (!active) st->rate = 0;
+    if (workers_changed) modules_force_render(st);
+    else maybe_render(st);
+}
+
+static void update_item(struct modules_transfer *item, enum transfer_phase phase,
+                         uint64_t received, uint64_t total) {
+    if (total) item->total = total;
+    if (phase == TRANSFER_CONNECTING || phase == TRANSFER_DOWNLOADING || phase == TRANSFER_RETRYING ||
+        total || received) {
+        item->received = item->total && received > item->total ? item->total : received;
+    }
+    if ((phase == TRANSFER_DONE || phase == TRANSFER_STAGED) && item->total)
+        item->received = item->total;
+    if (phase == TRANSFER_DOWNLOADING) {
+        uint64_t now = x64_timebase_now_us();
+        if (!item->sample_us || item->received < item->sample_bytes) {
+            item->sample_us = now;
+            item->sample_bytes = item->received;
+            item->rate = 0;
+        } else if (now - item->sample_us >= RATE_INTERVAL_US) {
+            item->rate = (uint32_t)((item->received - item->sample_bytes) * 1000000u /
+                                   (now - item->sample_us));
+            item->sample_us = now;
+            item->sample_bytes = item->received;
+        }
+    }
+    item->phase = phase;
+}
+
+void modules_install_observer(const char *name, enum capypkg_install_phase phase,
+                              uint64_t cur, uint64_t total, void *ctx) {
+    static const enum transfer_phase phases[] = {
+        [CAPYPKG_INSTALL_PHASE_RESOLVE] = TRANSFER_INSTALLING,
+        [CAPYPKG_INSTALL_PHASE_DOWNLOAD] = TRANSFER_DOWNLOADING,
+        [CAPYPKG_INSTALL_PHASE_VERIFY] = TRANSFER_VERIFYING,
+        [CAPYPKG_INSTALL_PHASE_STAGE] = TRANSFER_INSTALLING,
+        [CAPYPKG_INSTALL_PHASE_DONE] = TRANSFER_DONE,
+        [CAPYPKG_INSTALL_PHASE_RETRY] = TRANSFER_RETRYING,
+        [CAPYPKG_INSTALL_PHASE_CONNECT] = TRANSFER_CONNECTING,
+        [CAPYPKG_INSTALL_PHASE_FETCHED] = TRANSFER_STAGED,
+        [CAPYPKG_INSTALL_PHASE_FAILED] = TRANSFER_FAILED,
+    };
+    struct modules_ui_state *st = ctx;
+    for (size_t i = 0; i < st->count; ++i) {
+        if (!name || !strings_equal(st->items[i].name, name)) continue;
+        update_item(&st->items[i], phases[phase], cur, total);
+        break;
+    }
+    maybe_render(st);
+}
+
+void modules_model_progress(size_t verified, size_t total, void *ctx) {
+    struct modules_ui_state *st = ctx;
+    st->completed = verified;
+    st->total = total;
+    if (verified == total) modules_force_render(st);
+    else maybe_render(st);
 }
 
 void modules_model_detail_progress(size_t part, size_t total_parts,
                                    enum capyai_fg_stage_phase phase,
-                                   size_t cur_bytes, size_t total_bytes,
-                                   void *ctx) {
-    struct modules_ui_state *st = (struct modules_ui_state *)ctx;
-    if (!st) return;
-    st->phase = MODULES_PHASE_MODEL_PARTS;
-    st->model_part_done = part;
-    st->model_part_total = total_parts;
-    st->dl_cur = part;
-    st->dl_total = total_parts;
-    st->model_sub_phase = (int)phase;
-    st->sub_cur = cur_bytes;
-    st->sub_total = total_bytes;
-    cstring_copy(st->cur_name, sizeof(st->cur_name), "FunctionGemma");
-    modules_maybe_render(st);
+                                   size_t cur, size_t total, void *ctx) {
+    static const enum transfer_phase phases[] = {
+        [CAPYAI_FG_PHASE_CHECK] = TRANSFER_VERIFYING,
+        [CAPYAI_FG_PHASE_DOWNLOAD] = TRANSFER_DOWNLOADING,
+        [CAPYAI_FG_PHASE_VERIFY] = TRANSFER_VERIFYING,
+        [CAPYAI_FG_PHASE_WRITE] = TRANSFER_INSTALLING,
+        [CAPYAI_FG_PHASE_RETRY] = TRANSFER_RETRYING,
+        [CAPYAI_FG_PHASE_QUEUED] = TRANSFER_QUEUED,
+        [CAPYAI_FG_PHASE_CONNECT] = TRANSFER_CONNECTING,
+        [CAPYAI_FG_PHASE_DONE] = TRANSFER_DONE,
+        [CAPYAI_FG_PHASE_FAILED] = TRANSFER_FAILED,
+    };
+    struct modules_ui_state *st = ctx;
+    st->total = total_parts;
+    if (phase == CAPYAI_FG_PHASE_SEAL) {
+        cstring_copy(st->status, sizeof(st->status), L(st->language, "Selando modelo...", "Sealing model...", "Sellando modelo..."));
+    } else if (part < total_parts && prepare_items(st, total_parts)) {
+        if (!st->count) {
+            memory_zero(st->items, total_parts * sizeof(*st->items));
+            st->count = total_parts;
+        }
+        struct modules_transfer *item = &st->items[part];
+        if (phases[phase] == TRANSFER_FAILED && item->phase != TRANSFER_FAILED) ++st->failed;
+        update_item(item, phases[phase], cur, total);
+    }
+    maybe_render(st);
 }
 
-/* capypkg per-package install observer: fine phase + byte-level download
- * progress for the package currently being installed. */
-void modules_install_observer(const char *name,
-                                     enum capypkg_install_phase phase,
-                                     uint64_t cur, uint64_t total,
-                                     void *ctx) {
-    struct modules_ui_state *st = (struct modules_ui_state *)ctx;
-    if (!st) return;
-    if (name && name[0]) {
-        cstring_copy(st->cur_name, sizeof(st->cur_name), name);
-    }
-    st->phase = (int)phase;
-    if (phase == CAPYPKG_INSTALL_PHASE_DOWNLOAD) {
-        st->dl_cur = cur;
-        st->dl_total = total;
-    }
-    modules_maybe_render(st);
+static void status_error(struct modules_ui_state *st, const char *prefix, const char *detail) {
+    cstring_copy(st->status, sizeof(st->status), prefix);
+    config_buffer_append(st->status, sizeof(st->status), "  ");
+    config_buffer_append(st->status, sizeof(st->status), detail);
 }
 
-/* Build the localized one-line diagnostic shown at the bottom of the
- * frame for a failed stage. */
-static void modules_set_status_fail(struct modules_ui_state *st,
-                                    const char *prefix, int rc,
-                                    const char *detail) {
-    char num[12];
-    st->status[0] = '\0';
-    config_buffer_append(st->status, sizeof(st->status), prefix);
-    config_buffer_append(st->status, sizeof(st->status), " (rc=");
-    config_buffer_append(st->status, sizeof(st->status), rc < 0 ? "-" : "");
-    config_u32_to_string((uint32_t)(rc < 0 ? -rc : rc), num, sizeof(num));
-    config_buffer_append(st->status, sizeof(st->status), num);
-    config_buffer_append(st->status, sizeof(st->status), ") ");
-    if (detail) {
-        config_buffer_append(st->status, sizeof(st->status), detail);
-    }
-}
-
-/* Coarse bootstrap-event callback: updates counters/stage and forces a
- * redraw. The fine-grained per-package progress arrives separately
- * through modules_install_observer. */
-void modules_render_progress(enum capypkg_bootstrap_event event,
-                                    const char *name,
-                                    int index, int total,
-                                    int rc, void *ctx) {
-    struct modules_ui_state *st = (struct modules_ui_state *)ctx;
-    if (!st) return;
-
+void modules_render_progress(enum capypkg_bootstrap_event event, const char *name,
+                             int index, int total, int rc, void *ctx) {
+    struct modules_ui_state *st = ctx;
+    struct modules_transfer *item = index > 0 && (size_t)index <= st->count ?
+                                    &st->items[index - 1] : NULL;
+    const char *lang = st->language;
+    if (total > 0) st->total = (size_t)total;
     switch (event) {
     case CAPYPKG_BOOTSTRAP_EVENT_REPO_REGISTER:
-        cstring_copy(st->status, sizeof(st->status),
-                     L(st->language, "Registrando repositorio...",
-                       "Registering repository...",
-                       "Registrando repositorio..."));
-        modules_force_render(st);
+        cstring_copy(st->status, sizeof(st->status), L(lang, "Registrando repositorio...", "Registering repository...", "Registrando repositorio..."));
         break;
     case CAPYPKG_BOOTSTRAP_EVENT_REPO_REGISTER_FAIL:
-        st->last_rc = rc;
-        modules_set_status_fail(
-            st, L(st->language, "Falha ao registrar repositorio",
-                  "Repository registration failed",
-                  "Fallo al registrar repositorio"),
-            rc, name);
-        modules_force_render(st);
+        status_error(st, L(lang, "Falha no repositorio", "Repository failed", "Fallo en repositorio"),
+                     capypkg_result_label(rc));
         break;
     case CAPYPKG_BOOTSTRAP_EVENT_INDEX_FETCH:
-        cstring_copy(st->status, sizeof(st->status),
-                     L(st->language, "Baixando indice de modulos...",
-                       "Downloading module index...",
-                       "Descargando indice de modulos..."));
-        modules_force_render(st);
+        cstring_copy(st->status, sizeof(st->status), L(lang, "Baixando indice...", "Downloading module index...", "Descargando indice..."));
         break;
-    case CAPYPKG_BOOTSTRAP_EVENT_INDEX_FETCH_FAIL: {
-        char detail[80];
-        detail[0] = '\0';
-        config_buffer_append(detail, sizeof(detail),
-                             http_error_string(http_last_error()));
-        config_buffer_append(detail, sizeof(detail), " tls=");
-        config_buffer_append(detail, sizeof(detail),
-                             tls_state_name(tls_last_state()));
-        st->last_rc = rc;
-        modules_set_status_fail(
-            st, L(st->language, "Falha ao baixar indice",
-                  "Index download failed", "Fallo al descargar indice"),
-            rc, detail);
-        modules_force_render(st);
+    case CAPYPKG_BOOTSTRAP_EVENT_INDEX_FETCH_FAIL:
+        status_error(st, L(lang, "Falha no indice", "Index download failed", "Fallo en indice"),
+                     http_error_string(http_last_error()));
         break;
-    }
+    case CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_QUEUED:
+        if (index > 0 && (size_t)index == st->count + 1u && prepare_items(st, st->total)) {
+            struct capypkg_entry entry;
+            item = &st->items[st->count++];
+            memory_zero(item, sizeof(*item));
+            cstring_copy(item->name, sizeof(item->name), name);
+            if (capypkg_available_get(name, &entry) == CAPYPKG_OK) item->total = entry.size_bytes;
+        }
+        if (index != total) return;
+        st->status[0] = '\0';
+        break;
     case CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_BEGIN:
-        st->pkg_index = index;
-        st->pkg_total = total;
-        cstring_copy(st->cur_name, sizeof(st->cur_name), name ? name : "");
-        st->phase = -1;
-        st->dl_cur = 0u;
-        st->dl_total = 0u;
-        modules_force_render(st);
+        if (item && item->phase != TRANSFER_FAILED) item->phase = TRANSFER_INSTALLING;
+        st->status[0] = '\0';
         break;
     case CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_OK:
-        st->ok_count++;
-        st->phase = CAPYPKG_INSTALL_PHASE_DONE;
-        st->status[0] = '\0';
-        modules_force_render(st);
+        ++st->completed;
+        if (item) update_item(item, TRANSFER_DONE, item->total, item->total);
         break;
     case CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_FAIL:
-        st->fail_count++;
-        st->last_rc = rc;
-        modules_set_status_fail(
-            st, name ? name : "?", rc, capypkg_result_label(rc));
-        modules_force_render(st);
+        ++st->failed;
+        if (item) item->phase = TRANSFER_FAILED;
+        status_error(st, name, capypkg_result_label(rc));
         break;
-    case CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_RETRY: {
-        char detail[64];
-        detail[0] = '\0';
-        st->retry_count++;
-        config_buffer_append(detail, sizeof(detail), name ? name : "?");
-        modules_set_status_fail(
-            st, L(st->language, "Repetindo pacote", "Retrying package",
-                  "Reintentando paquete"),
-            rc, detail);
-        modules_force_render(st);
+    case CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_RETRY:
+        if (item) item->phase = TRANSFER_RETRYING;
         break;
-    }
     case CAPYPKG_BOOTSTRAP_EVENT_SWEEP_DONE:
-        if (total > 0) {
-            st->pkg_total = total;
-        }
-        modules_force_render(st);
         break;
-    case CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_SKIP:
     default:
-        break;
+        return;
     }
+    modules_force_render(st);
 }

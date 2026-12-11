@@ -31,6 +31,11 @@ enum capyai_fg_stage_phase {
     CAPYAI_FG_PHASE_VERIFY,
     CAPYAI_FG_PHASE_WRITE,
     CAPYAI_FG_PHASE_SEAL,
+    CAPYAI_FG_PHASE_RETRY,
+    CAPYAI_FG_PHASE_QUEUED,
+    CAPYAI_FG_PHASE_CONNECT,
+    CAPYAI_FG_PHASE_DONE,
+    CAPYAI_FG_PHASE_FAILED,
 };
 
 typedef void (*capyai_fg_progress_fn)(size_t verified, size_t total, void *ctx);
@@ -45,6 +50,24 @@ int capyai_fg_store_stage_observed(capyai_fg_fetch_fn fetch, void *ctx, void *bu
                                    size_t bytes, capyai_fg_progress_fn progress,
                                    capyai_fg_detail_progress_fn detail,
                                    void *progress_ctx);
+
+struct tls_config;
+struct capypkg_fetch_observer;
+
+struct capyai_fg_https_source {
+    int (*url)(void *ctx, const char *path, char *url, size_t capacity);
+    /* Return 0 for an embedded part, 1 for HTTPS, or -1 on local failure. */
+    capyai_fg_fetch_fn embedded;
+    const struct tls_config *tls;
+    void *ctx;
+    unsigned workers;
+    const struct capypkg_fetch_observer *observer;
+};
+
+int capyai_fg_store_stage_https(const struct capyai_fg_https_source *source,
+                                void *buffer, size_t buffer_bytes,
+                                capyai_fg_progress_fn progress,
+                                capyai_fg_detail_progress_fn detail, void *progress_ctx);
 size_t capyai_fg_store_buffer_bytes(void);
 /* Requires a system principal. Checks the durable marker, pack geometry and
  * installed worker metadata. The broker verifies the ELF bytes before launch. */
@@ -68,7 +91,7 @@ int capyai_fg_delivery_needs_prelogin_stage(void);
 int capyai_fg_install_model(capyai_fg_progress_fn progress, void *ctx);
 int capyai_fg_install_model_observed(capyai_fg_progress_fn progress,
                                      capyai_fg_detail_progress_fn detail,
-                                     void *ctx);
+                                     void *ctx, const struct capypkg_fetch_observer *observer);
 #endif
 
 /* Use only from a trusted system task on a mounted persistent root. A failed

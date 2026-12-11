@@ -1,4 +1,5 @@
 #include "security/tls.h"
+#include "security/tls_poll.h"
 #include "security/tls_hostname.h"
 
 #include "security/csprng.h"
@@ -29,6 +30,7 @@ struct tls_context {
   unsigned char *custom_anchor_key_a;
   unsigned char *custom_anchor_key_b;
   int custom_anchor_loaded;
+  int attempted_resume;
   br_ssl_client_context client;
   br_x509_minimal_context x509;
   br_sslio_context io;
@@ -573,8 +575,8 @@ int tls_handshake(struct tls_context *ctx) {
   return 0;
 }
 
-struct tls_context *tls_connect(int socket_fd, const char *hostname,
-                                const struct tls_config *config) {
+struct tls_context *tls_connect_start(int socket_fd, const char *hostname,
+                                      const struct tls_config *config) {
   struct tls_context *ctx;
   const br_x509_trust_anchor *trust_anchors;
   size_t trust_anchor_count;
@@ -638,7 +640,6 @@ struct tls_context *tls_connect(int socket_fd, const char *hostname,
                                    g_tls_alpn_protocols,
                                    sizeof(g_tls_alpn_protocols) / sizeof(g_tls_alpn_protocols[0]));
   tls_seed_engine(ctx);
-  int attempted_resume = 0;
   if (ctx->verify_peer && !ctx->custom_anchor_loaded && hostname && hostname[0]) {
     br_ssl_session_parameters cached;
     int hit = 0;
@@ -658,11 +659,11 @@ struct tls_context *tls_connect(int socket_fd, const char *hostname,
     if (hit) {
       br_ssl_engine_set_session_parameters(&ctx->client.eng, &cached);
       tls_memzero(&cached, sizeof(cached));
-      attempted_resume = 1;
+      ctx->attempted_resume = 1;
     }
   }
   if (!br_ssl_client_reset(&ctx->client, ctx->verify_peer ? hostname : NULL,
-                           attempted_resume)) {
+                           ctx->attempted_resume)) {
     tls_record_failure(ctx, tls_engine_error(ctx, BR_ERR_NO_RANDOM));
     tls_free(ctx);
     return NULL;
@@ -670,23 +671,105 @@ struct tls_context *tls_connect(int socket_fd, const char *hostname,
 
   br_sslio_init(&ctx->io, &ctx->client.eng, tls_socket_read, ctx,
                 tls_socket_write, ctx);
-  if (tls_handshake(ctx) != 0) {
-    if (attempted_resume) {
-      uint64_t flags = 0;
-      spin_lock_irqsave(&g_tls_cache_lock, &flags);
-      for (int i = 0; i < TLS_SESSION_CACHE_SLOTS; i++) {
-        if (g_tls_session_cache[i].valid &&
-            tls_streq_exact(g_tls_session_cache[i].hostname, hostname)) {
-          tls_memzero(&g_tls_session_cache[i], sizeof(g_tls_session_cache[i]));
-          break;
-        }
-      }
-      spin_unlock_irqrestore(&g_tls_cache_lock, flags);
+  return ctx;
+}
+
+static void tls_discard_resume(struct tls_context *ctx) {
+  if (!ctx->attempted_resume) return;
+  uint64_t flags;
+  spin_lock_irqsave(&g_tls_cache_lock, &flags);
+  for (int i = 0; i < TLS_SESSION_CACHE_SLOTS; i++) {
+    if (g_tls_session_cache[i].valid &&
+        tls_streq_exact(g_tls_session_cache[i].hostname, ctx->hostname)) {
+      tls_memzero(&g_tls_session_cache[i], sizeof(g_tls_session_cache[i]));
+      break;
     }
+  }
+  spin_unlock_irqrestore(&g_tls_cache_lock, flags);
+}
+
+struct tls_context *tls_connect(int socket_fd, const char *hostname,
+                                const struct tls_config *config) {
+  struct tls_context *ctx = tls_connect_start(socket_fd, hostname, config);
+  if (ctx && tls_handshake(ctx) != 0) {
+    tls_discard_resume(ctx);
     tls_free(ctx);
     return NULL;
   }
   return ctx;
+}
+
+/* Advance one record per turn. Reading application bytes is allowed only
+ * after the engine has authenticated the TLS handshake. */
+static int tls_pump_record(struct tls_context *ctx, unsigned state) {
+  br_ssl_engine_context *engine = &ctx->client.eng;
+  size_t len = 0;
+  unsigned char *buffer;
+  int moved;
+  if (state & BR_SSL_SENDREC) {
+    buffer = br_ssl_engine_sendrec_buf(engine, &len);
+    moved = socket_send(ctx->socket_fd, buffer, len, MSG_DONTWAIT);
+    if (moved > 0) br_ssl_engine_sendrec_ack(engine, (size_t)moved);
+  } else if (state & BR_SSL_RECVREC) {
+    buffer = br_ssl_engine_recvrec_buf(engine, &len);
+    moved = socket_recv(ctx->socket_fd, buffer, len, MSG_DONTWAIT);
+    if (moved > 0) br_ssl_engine_recvrec_ack(engine, (size_t)moved);
+  } else {
+    return TLS_WOULD_BLOCK;
+  }
+  if (moved > 0 || moved == SOCKET_WOULD_BLOCK) return TLS_WOULD_BLOCK;
+  tls_record_failure(ctx, tls_engine_error(ctx, BR_ERR_IO));
+  return -1;
+}
+
+int tls_connect_poll(struct tls_context *ctx) {
+  if (!ctx) return -1;
+  unsigned state = br_ssl_engine_current_state(&ctx->client.eng);
+  if (!(state & BR_SSL_SENDREC) && (state & (BR_SSL_SENDAPP | BR_SSL_RECVAPP))) {
+    tls_capture_session(ctx);
+    tls_record_success(ctx, TLS_STATE_HANDSHAKE_COMPLETE);
+    return 1;
+  }
+  if (state & BR_SSL_CLOSED) {
+    tls_record_failure(ctx, tls_engine_error(ctx, BR_ERR_IO));
+  } else if (tls_pump_record(ctx, state) == TLS_WOULD_BLOCK) {
+    return 0;
+  }
+  tls_discard_resume(ctx);
+  return -1;
+}
+
+int tls_send_poll(struct tls_context *ctx, const void *data, size_t len) {
+  if (!ctx || !data || !len || !ctx->peer_verified) return -1;
+  br_ssl_engine_context *engine = &ctx->client.eng;
+  unsigned state = br_ssl_engine_current_state(engine);
+  if (state & (BR_SSL_CLOSED | BR_SSL_RECVAPP)) return -1;
+  if (!(state & BR_SSL_SENDREC) && (state & BR_SSL_SENDAPP)) {
+    size_t capacity = 0;
+    unsigned char *buffer = br_ssl_engine_sendapp_buf(engine, &capacity);
+    if (len > capacity) len = capacity;
+    for (size_t i = 0; i < len; ++i) buffer[i] = ((const uint8_t *)data)[i];
+    br_ssl_engine_sendapp_ack(engine, len);
+    br_ssl_engine_flush(engine, 0);
+    return (int)len;
+  }
+  return tls_pump_record(ctx, state);
+}
+
+int tls_recv_poll(struct tls_context *ctx, void *data, size_t len) {
+  if (!ctx || !data || !len || !ctx->peer_verified) return -1;
+  br_ssl_engine_context *engine = &ctx->client.eng;
+  unsigned state = br_ssl_engine_current_state(engine);
+  if (state & BR_SSL_CLOSED) return br_ssl_engine_last_error(engine) == BR_ERR_OK ? 0 : -1;
+  if (state & BR_SSL_RECVAPP) {
+    size_t available = 0;
+    const unsigned char *buffer = br_ssl_engine_recvapp_buf(engine, &available);
+    if (len > available) len = available;
+    for (size_t i = 0; i < len; ++i) ((uint8_t *)data)[i] = buffer[i];
+    br_ssl_engine_recvapp_ack(engine, len);
+    return (int)len;
+  }
+  return tls_pump_record(ctx, state);
 }
 
 int tls_send(struct tls_context *ctx, const void *data, size_t len) {

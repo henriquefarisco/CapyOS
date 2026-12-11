@@ -3,6 +3,7 @@
 #include "gui/compositor.h"
 #include "gui/core/internal/compositor_internal.h"
 #include "gui/event.h"
+#include "kernel/scheduler.h"
 
 static int tests_run = 0;
 static int tests_passed = 0;
@@ -720,6 +721,35 @@ static void test_create_resets_capture_mouse_on_slot_reuse(void) {
 }
 
 static unsigned service_calls;
+static int close_was_guarded;
+
+static void probe_close_guard(struct gui_window *window) {
+  (void)window;
+  close_was_guarded = scheduler_preempt_disabled();
+}
+
+static void test_session_restart_retires_window(void) {
+  reset_fixture();
+  struct gui_window *old = compositor_create_window("Browser", 10, 30, 64, 48);
+  TEST("session shutdown protects surfaces and retires old window IDs");
+  if (!old) {
+    FAIL("create browser window");
+    shutdown_fixture();
+    return;
+  }
+  const uint32_t old_id = old->id;
+  old->on_close = probe_close_guard;
+  close_was_guarded = 0;
+  gui_event_push_window_focus(old_id, 0);
+  compositor_init(framebuffer, 320, 200, 320 * 4);
+  struct gui_window *replacement = compositor_create_window("Terminal", 10, 30, 64, 48);
+  if (close_was_guarded && !scheduler_preempt_disabled() && replacement &&
+      replacement->id != old_id && !compositor_get_window(old_id) &&
+      gui_event_pending() == 0) PASS();
+  else FAIL("window, pending event or scheduler guard survived teardown");
+  shutdown_fixture();
+}
+
 static void service_probe(void) { ++service_calls; }
 static void test_service_hook(void) {
   reset_fixture();
@@ -760,6 +790,7 @@ int test_compositor_events_run(void) {
   test_visibility_blur_events();
   test_destroy_events();
   test_create_resets_capture_mouse_on_slot_reuse();
+  test_session_restart_retires_window();
   test_service_hook();
   printf("  -> %d/%d passed\n", tests_passed, tests_run);
   return tests_run - tests_passed;

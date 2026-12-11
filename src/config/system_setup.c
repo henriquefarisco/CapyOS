@@ -1,6 +1,6 @@
 /* system_setup.c: normalizers, runtime platform, theme/keyboard/splash apply,
    login. */
-#include "internal/config_internal.h"
+#include "internal/first_boot_internal.h"
 
 /* ---- globals ---- */
 char g_boot_default_keyboard_layout[16] = "us";
@@ -357,7 +357,10 @@ int system_login(struct session_context *session,
                             "Presiona ENTER para intentar nuevamente: "),
                         retry_setup, sizeof(retry_setup), 0);
   }
-  (void)first_boot_ensure_ai_model_ready(language);
+  if (first_boot_ensure_modules_ready(language) != 0 ||
+      first_boot_ensure_ai_model_ready(language) != 0) {
+    return -1;
+  }
   const char *proc_login = "autenticacao de usuario";
   config_log_process_begin(proc_login);
   config_log_process_begin_success(proc_login);

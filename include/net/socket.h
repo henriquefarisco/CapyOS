@@ -27,6 +27,7 @@
 
 #define MSG_DONTWAIT 0x40
 #define MSG_PEEK     0x02
+#define SOCKET_WOULD_BLOCK (-2)
 
 struct sockaddr {
   uint16_t sa_family;
@@ -90,6 +91,11 @@ int socket_bind(int fd, const struct sockaddr_in *addr);
 int socket_listen(int fd, int backlog);
 int socket_accept(int fd, struct sockaddr_in *addr);
 int socket_connect(int fd, const struct sockaddr_in *addr);
+/* Start the connection without waiting for TCP. Once the caller has polled
+ * the network, poll returns 1 for established, 0 for pending, -1 on error. */
+int socket_connect_start(int fd, const struct sockaddr_in *addr);
+int socket_connect_poll(int fd);
+void socket_connect_retransmit(int fd);
 int socket_send(int fd, const void *buf, size_t len, int flags);
 int socket_recv(int fd, void *buf, size_t len, int flags);
 int socket_sendto(int fd, const void *buf, size_t len, int flags,
