@@ -65,7 +65,10 @@ enum capypkg_bootstrap_event {
      * failed). `rc` carries the failure that triggered the retry;
      * `index`/`total` keep the package counters. Independent of the
      * wizard's coarser sweep-level retry. */
-    CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_RETRY       = 10
+    CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_RETRY       = 10,
+    /* One event per planned package, in installation order and before any
+     * PACKAGE_BEGIN event. Includes dependencies selected by the planner. */
+    CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_QUEUED      = 11
 };
 
 /* Progress callback. `name` is NUL-terminated and points into
@@ -95,5 +98,12 @@ int capypkg_bootstrap_run_with_progress(
     int *out_failed,
     capypkg_bootstrap_progress_fn progress,
     void *ctx);
+
+struct capypkg_fetch_observer;
+int capypkg_bootstrap_pending(void);
+int capypkg_bootstrap_clear_marker(void);
+int capypkg_bootstrap_run_observed(int force, int *out_installed, int *out_failed,
+                                   capypkg_bootstrap_progress_fn progress, void *ctx,
+                                   const struct capypkg_fetch_observer *observer);
 
 #endif /* SERVICES_CAPYPKG_BOOTSTRAP_H */

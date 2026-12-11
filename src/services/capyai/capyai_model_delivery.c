@@ -8,6 +8,8 @@
 #include "net/http.h"
 #include "services/capyai.h"
 #include "services/install_profile.h"
+#include "services/capypkg_fetch_pool.h"
+#include "security/tls.h"
 
 #include <string.h>
 
@@ -31,17 +33,15 @@ static void trace_time(const char *asset, uint32_t ticks)
 }
 #endif
 
-static const char bundle_base[] = CAPYAI_FG_BUNDLE_BASE;
+#ifdef CAPYOS_FUNCTIONGEMMA_PARALLEL_SMOKE
+#include "functiongemma_fixture_tls.h"
+#endif
 
-struct fg_delivery_ctx {
-    unsigned requests;
-    size_t cur_part;
-    size_t total_parts;
-    size_t cur_part_bytes;
-    capyai_fg_progress_fn progress;
-    capyai_fg_detail_progress_fn detail;
-    void *user_ctx;
-};
+#ifndef CAPYOS_CAPYPKG_DOWNLOAD_WORKERS
+#define CAPYOS_CAPYPKG_DOWNLOAD_WORKERS CAPYPKG_FETCH_WORKERS_DEFAULT
+#endif
+
+static const char bundle_base[] = CAPYAI_FG_BUNDLE_BASE;
 
 static int same_text(const char *left, const char *right)
 {
@@ -49,45 +49,10 @@ static int same_text(const char *left, const char *right)
     return bytes == strlen(right) && memcmp(left, right, bytes) == 0;
 }
 
-static void delivery_progress_forward(size_t verified, size_t total, void *ctx)
+static int embedded_part(void *ctx, const char *asset, void *out,
+                          size_t capacity, size_t *bytes)
 {
-    struct fg_delivery_ctx *dctx = ctx;
-    if (!dctx) return;
-    dctx->cur_part = verified;
-    dctx->total_parts = total;
-    if (dctx->progress) {
-        dctx->progress(verified, total, dctx->user_ctx);
-    }
-}
-
-static void delivery_detail_forward(size_t part, size_t total_parts,
-                                    enum capyai_fg_stage_phase phase,
-                                    size_t cur_bytes, size_t total_bytes,
-                                    void *ctx)
-{
-    struct fg_delivery_ctx *dctx = ctx;
-    if (!dctx) return;
-    dctx->cur_part = part;
-    dctx->total_parts = total_parts;
-    if (total_bytes > 0u) dctx->cur_part_bytes = total_bytes;
-    if (dctx->detail) {
-        dctx->detail(part, total_parts, phase, cur_bytes, total_bytes,
-                     dctx->user_ctx);
-    }
-}
-
-static void delivery_http_progress(size_t received, size_t total, void *ctx)
-{
-    struct fg_delivery_ctx *dctx = ctx;
-    if (!dctx || !dctx->detail) return;
-    size_t effective_total = total ? total : dctx->cur_part_bytes;
-    dctx->detail(dctx->cur_part, dctx->total_parts, CAPYAI_FG_PHASE_DOWNLOAD,
-                 received, effective_total, dctx->user_ctx);
-}
-
-static int fetch_part(void *ctx, const char *asset, void *out,
-                      size_t capacity, size_t *bytes)
-{
+    (void)ctx;
 #ifndef UNIT_TEST
     extern const uint8_t _binary_selector_json_start[], _binary_selector_json_end[];
     extern const uint8_t _binary_selector_safetensors_start[], _binary_selector_safetensors_end[];
@@ -106,34 +71,41 @@ static int fetch_part(void *ctx, const char *asset, void *out,
         *bytes = size;
         return 0;
     }
+#else
+    (void)asset; (void)out; (void)capacity; (void)bytes;
 #endif
-    char url[320];
+    return 1;
+}
+
+static int part_url(void *ctx, const char *asset, char *url, size_t capacity)
+{
+    (void)ctx;
     const size_t path_size = strlen(asset);
     const size_t base_size = sizeof(bundle_base) - 1;
-    if (!base_size || base_size + path_size >= sizeof(url))
-        return -1;
+    if (!base_size || base_size + path_size >= capacity) return -1;
     memcpy(url, bundle_base, base_size);
-    /* GitHub release assets use flat names. Their authenticated catalogue
-     * paths are layout-independent. The publisher applies the same mapping. */
+    /* Release assets are flat; the publisher applies the same mapping. */
     for (size_t i = 0; i < path_size; ++i)
         url[base_size + i] = asset[i] == '/' ? '-' : asset[i];
     url[base_size + path_size] = '\0';
-    struct fg_delivery_ctx *dctx = ctx;
-    http_progress_fn http_cb = (dctx && dctx->detail) ? delivery_http_progress : NULL;
-    void *http_ctx = http_cb ? dctx : NULL;
+    return 0;
+}
+
 #ifdef CAPYOS_FUNCTIONGEMMA_SMOKE
-    const uint64_t started_tick = pit_ticks();
-    const int rc = base_size >= 7 && memcmp(bundle_base, "http://", 7) == 0
-                 ? http_download_progress(url, out, capacity, bytes, http_cb, http_ctx)
-                 : http_download_https_progress(url, out, capacity, bytes, http_cb, http_ctx);
-    if (dctx && ++dctx->requests <= 2)
-        trace_time(asset, (uint32_t)(pit_ticks() - started_tick));
-#else
-    const int rc = http_download_https_progress(url, out, capacity, bytes,
-                                                http_cb, http_ctx);
-#endif
+static int fetch_http_fixture(void *ctx, const char *asset, void *out,
+                              size_t capacity, size_t *bytes)
+{
+    int local = embedded_part(NULL, asset, out, capacity, bytes);
+    if (local <= 0) return local;
+    char url[320];
+    if (part_url(NULL, asset, url, sizeof(url))) return -1;
+    unsigned *requests = ctx;
+    const uint64_t started = pit_ticks();
+    int rc = http_download(url, out, capacity, bytes);
+    if (++*requests <= 2) trace_time(asset, (uint32_t)(pit_ticks() - started));
     return rc;
 }
+#endif
 
 static int valid_origin(void)
 {
@@ -198,28 +170,41 @@ static int delivery_enabled_by_vfs_profile(void)
 
 int capyai_fg_install_model_observed(capyai_fg_progress_fn progress,
                                      capyai_fg_detail_progress_fn detail,
-                                     void *ctx)
+                                     void *ctx, const struct capypkg_fetch_observer *observer)
 {
     if (!valid_origin()) return CAPYAI_FG_STAGE_INVALID;
     const size_t capacity = capyai_fg_store_buffer_bytes();
     void *buffer = kalloc(capacity);
     if (!buffer) return CAPYAI_FG_STAGE_STORAGE;
-    struct fg_delivery_ctx dctx;
-    memset(&dctx, 0, sizeof(dctx));
-    dctx.progress = progress;
-    dctx.detail = detail;
-    dctx.user_ctx = ctx;
-    int rc = capyai_fg_store_stage_observed(
-        fetch_part, &dctx, buffer, capacity,
-        progress ? delivery_progress_forward : NULL,
-        detail ? delivery_detail_forward : NULL, &dctx);
+    int rc;
+#ifdef CAPYOS_FUNCTIONGEMMA_SMOKE
+    if (memcmp(bundle_base, "http://", 7) == 0) {
+        unsigned requests = 0;
+        rc = capyai_fg_store_stage_observed(fetch_http_fixture, &requests, buffer, capacity,
+                                            progress, detail, ctx);
+        kfree(buffer);
+        return rc;
+    }
+#endif
+    const struct tls_config tls = {
+        .verify_peer = 1,
+#ifdef CAPYOS_FUNCTIONGEMMA_PARALLEL_SMOKE
+        .ca_cert = functiongemma_fixture_ca,
+        .ca_cert_len = sizeof(functiongemma_fixture_ca),
+#endif
+    };
+    const struct capyai_fg_https_source source = {
+        .url = part_url, .embedded = embedded_part, .tls = &tls,
+        .workers = CAPYOS_CAPYPKG_DOWNLOAD_WORKERS, .observer = observer,
+    };
+    rc = capyai_fg_store_stage_https(&source, buffer, capacity, progress, detail, ctx);
     kfree(buffer);
     return rc;
 }
 
 int capyai_fg_install_model(capyai_fg_progress_fn progress, void *ctx)
 {
-    return capyai_fg_install_model_observed(progress, NULL, ctx);
+    return capyai_fg_install_model_observed(progress, NULL, ctx, NULL);
 }
 
 int capyai_fg_delivery_needs_prelogin_stage(void)

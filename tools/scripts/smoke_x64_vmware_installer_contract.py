@@ -105,9 +105,13 @@ def render_scratch_vmx(
     guard_descriptor: Path,
     pipe_name: str,
     boot_from: str,
+    network: str = "nat",
+    capture_port: int | None = None,
 ) -> str:
     if boot_from not in {"cdrom", "hdd"}:
         raise ValueError("boot_from must be cdrom or hdd")
+    if network not in {"nat", "hostonly"}:
+        raise ValueError("network must be nat or hostonly")
     values = (display_name, str(iso_path), str(target_descriptor), str(guard_descriptor), pipe_name)
     if any(not value or "\n" in value or "\r" in value or '"' in value for value in values):
         raise ValueError("VMX values contain unsupported characters")
@@ -121,6 +125,8 @@ def render_scratch_vmx(
         'guestOS = "other-64"',
         'firmware = "efi"',
         'uefi.secureBoot.enabled = "FALSE"',
+        # CapyOS reads the hardware clock as UTC, including for TLS validation.
+        'rtc.startInUTC = "TRUE"',
         # The loader owns COM1 directly. Firmware serial-console redirection
         # would feed each pipe byte into both ConIn and the UART, splitting a
         # line across two independent consumers.
@@ -140,7 +146,7 @@ def render_scratch_vmx(
         f'sata0:2.fileName = "{iso_path}"',
         'sata0:2.startConnected = "TRUE"',
         'ethernet0.present = "TRUE"',
-        'ethernet0.connectionType = "nat"',
+        f'ethernet0.connectionType = "{network}"',
         'ethernet0.virtualDev = "e1000"',
         'ethernet0.addressType = "generated"',
         'serial0.present = "TRUE"',
@@ -155,6 +161,12 @@ def render_scratch_vmx(
         'floppy0.present = "FALSE"',
         'tools.syncTime = "FALSE"',
     )
+    if capture_port is not None:
+        lines += (
+            'RemoteDisplay.vnc.enabled = "TRUE"',
+            'RemoteDisplay.vnc.ip = "127.0.0.1"',
+            f'RemoteDisplay.vnc.port = "{capture_port}"',
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -226,7 +238,7 @@ def validate_evidence(fields: Mapping[str, str]) -> None:
         or fields.get("secure_boot") != "disabled"
         or fields.get("vcpu_count") != "2"
         or fields.get("memory_mib") != "1024"
-        or fields.get("network") != "nat-e1000"
+        or fields.get("network") not in {"nat-e1000", "hostonly-e1000"}
     ):
         raise ValueError("installer evidence VM topology is invalid")
     if fields.get("recovery_key_included") != "no":

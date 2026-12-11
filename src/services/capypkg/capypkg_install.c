@@ -27,6 +27,9 @@
  */
 
 #include "internal/capypkg_internal.h"
+#include "services/capypkg_fetch_pool.h"
+#include "fs/vfs.h"
+#include "security/sha256.h"
 #include "kernel/log/klog.h"
 
 #if !defined(UNIT_TEST)
@@ -38,30 +41,17 @@
 
 #define CAPYPKG_PAYLOAD_PART_BYTES (256u * 1024u)
 
-static int has_text_fetcher(void) {
-    return g_capypkg_text_fetcher != NULL;
-}
-
 static int has_bytes_fetcher(void) {
     return g_capypkg_bytes_fetcher != NULL ||
            g_capypkg_bytes_fetcher_progress != NULL;
 }
 
-/* Name of the package whose payload is currently streaming, so the
- * download-progress adapter can attribute byte counts to it. Installs
- * are serialized in the current runtime, so a single file-scope pointer
- * is sufficient; it is set immediately before the fetch and cleared
- * immediately after. */
-static const char *g_capypkg_dl_name = NULL;
-
 /* Adapter handed to the progress-aware bytes fetcher: forwards raw byte
- * counts up to the install observer as DOWNLOAD-phase progress. */
+ * counts using the requesting package's name as callback context. */
 static void capypkg_install_download_progress(uint64_t received,
                                               uint64_t total, void *ctx) {
-    (void)ctx;
-    capypkg_emit_install_phase(g_capypkg_dl_name,
-                               CAPYPKG_INSTALL_PHASE_DOWNLOAD, received,
-                               total);
+    capypkg_emit_install_phase(ctx, CAPYPKG_INSTALL_PHASE_DOWNLOAD,
+                               received, total);
 }
 
 static int has_bytes_writer(void) {
@@ -149,14 +139,6 @@ static int verify_signature_if_required(const struct capypkg_entry *entry) {
     return rc == 0 ? CAPYPKG_OK : CAPYPKG_ERR_SIGNATURE;
 }
 
-static int append_available(const struct capypkg_entry *entry) {
-    if (g_capypkg.available_count >= CAPYPKG_MAX_AVAILABLE) {
-        return CAPYPKG_ERR_QUOTA;
-    }
-    g_capypkg.available[g_capypkg.available_count++] = *entry;
-    return CAPYPKG_OK;
-}
-
 static int append_or_replace_installed(const struct capypkg_entry *entry) {
     struct capypkg_entry *existing = capypkg_find_installed(entry->name);
     if (existing) {
@@ -185,94 +167,6 @@ static int remove_installed_at(uint32_t idx) {
     capypkg_local_zero(&g_capypkg.installed[g_capypkg.installed_count],
                        sizeof(g_capypkg.installed[g_capypkg.installed_count]));
     return CAPYPKG_OK;
-}
-
-int capypkg_fetch_index(void) {
-    /* GitHub's release endpoint can transiently fail while DNS, DHCP, TLS or a
-     * redirect is being established during first boot.  Retrying here keeps
-     * that transport detail out of the wizard and makes every caller benefit.
-     * Parsing is deliberately outside this loop: malformed or untrusted bytes
-     * are never retried and never partially replace the catalog. */
-    enum { CAPYPKG_INDEX_FETCH_ATTEMPTS = 4 };
-    if (!g_capypkg.initialized) {
-        return CAPYPKG_ERR_NOT_READY;
-    }
-    if (g_capypkg.repo_count == 0u) {
-        return CAPYPKG_ERR_NO_SOURCE;
-    }
-    if (!has_text_fetcher()) {
-        return CAPYPKG_ERR_NOT_READY;
-    }
-    g_capypkg.available_count = 0u;
-    g_capypkg.catalog_fresh = 0u;
-    int last_rc = CAPYPKG_ERR_FETCH;
-    for (uint32_t r = 0u; r < g_capypkg.repo_count; ++r) {
-        const struct capypkg_repo *repo = &g_capypkg.repos[r];
-        char buffer[CAPYPKG_INDEX_BUFFER_BYTES];
-        size_t len = 0u;
-        int rc = -1;
-        for (uint32_t attempt = 0u;
-             attempt < (uint32_t)CAPYPKG_INDEX_FETCH_ATTEMPTS; ++attempt) {
-            len = 0u;
-            rc = g_capypkg_text_fetcher(repo->index_url, buffer,
-                                        sizeof(buffer), &len);
-            if (rc == 0 && len > 0u) break;
-        }
-        if (rc != 0 || len == 0u) {
-            last_rc = CAPYPKG_ERR_FETCH;
-            continue;
-        }
-        const char *catalog_text = buffer;
-        size_t catalog_len = len;
-        uint8_t catalog_authenticated = 0u;
-        if (repo->require_signature &&
-            capypkg_local_equal(repo->index_url, CAPYPKG_DEFAULT_REPO_URL)) {
-            int trust_rc = capypkg_verify_index_envelope(
-                buffer, len, &catalog_text, &catalog_len);
-            if (trust_rc != CAPYPKG_OK) {
-                last_rc = trust_rc;
-                continue;
-            }
-            catalog_authenticated = 1u;
-        }
-        size_t cursor = 0u;
-        while (cursor < catalog_len &&
-               g_capypkg.available_count < CAPYPKG_MAX_AVAILABLE) {
-            struct capypkg_entry entry;
-            size_t consumed = 0u;
-            int parse_rc = capypkg_manifest_parse_entry(
-                &catalog_text[cursor], catalog_len - cursor, &entry, &consumed);
-            if (parse_rc != CAPYPKG_OK) {
-                if (consumed == 0u) break;
-                cursor += consumed;
-                continue;
-            }
-            if (!entry.source_repo[0]) {
-                capypkg_local_copy(entry.source_repo,
-                                   sizeof(entry.source_repo), repo->name);
-            }
-            if (catalog_authenticated &&
-                !capypkg_entry_runtime_compatible(&entry)) {
-                last_rc = CAPYPKG_ERR_INCOMPATIBLE;
-                cursor += consumed;
-                continue;
-            }
-            entry.catalog_authenticated = catalog_authenticated;
-            int append_rc = append_available(&entry);
-            if (append_rc != CAPYPKG_OK) {
-                last_rc = append_rc;
-                break;
-            }
-            cursor += consumed;
-            last_rc = CAPYPKG_OK;
-        }
-    }
-    if (g_capypkg.available_count > 0u) {
-        g_capypkg.catalog_fresh = 1u;
-        (void)capypkg_catalog_persist();
-        return CAPYPKG_OK;
-    }
-    return last_rc;
 }
 
 static int install_dependencies(const struct capypkg_entry *entry,
@@ -654,11 +548,9 @@ int capypkg_install(const char *name) {
     capypkg_emit_install_phase(avail->name, CAPYPKG_INSTALL_PHASE_DOWNLOAD,
                                0, (uint64_t)avail->size_bytes);
     if (g_capypkg_bytes_fetcher_progress) {
-        g_capypkg_dl_name = avail->name;
         rc = g_capypkg_bytes_fetcher_progress(
             avail->payload_url, payload_buffer, payload_buffer_cap,
-            &payload_len, capypkg_install_download_progress, NULL);
-        g_capypkg_dl_name = NULL;
+            &payload_len, capypkg_install_download_progress, avail->name);
     } else {
         rc = g_capypkg_bytes_fetcher(avail->payload_url, payload_buffer,
                                      payload_buffer_cap, &payload_len);
@@ -798,6 +690,114 @@ int capypkg_install(const char *name) {
     kfree(payload_buffer);
 #endif
     return CAPYPKG_OK;
+}
+
+static int build_prefetch_path(const struct capypkg_entry *entry, char prefix,
+                               char path[CAPYPKG_PATH_MAX]) {
+    size_t length = capypkg_local_len(entry->name);
+    if (!length || length >= CAPYPKG_NAME_MAX) return -1;
+    uint8_t digest[SHA256_DIGEST_SIZE];
+    char hex[CAPYPKG_SHA256_HEX_MAX];
+    char type[] = {prefix, '\0'};
+    sha256_hash((const uint8_t *)entry->name, length, digest);
+    sha256_hex(digest, hex);
+    /* The VFS component limit is smaller than the package name limit. */
+    hex[VFS_NAME_MAX - 2u] = '\0';
+    capypkg_local_copy(path, CAPYPKG_PATH_MAX, CAPYPKG_DIR_UPDATES "/");
+    capypkg_local_append(path, CAPYPKG_PATH_MAX, type);
+    capypkg_local_append(path, CAPYPKG_PATH_MAX, hex);
+    return 0;
+}
+
+int capypkg_prefetch_path(const struct capypkg_entry *entry, char path[CAPYPKG_PATH_MAX]) {
+    return build_prefetch_path(entry, 'd', path);
+}
+
+void capypkg_prefetch_progress(const char *name, enum capypkg_fetch_state state,
+                               size_t bytes, size_t total) {
+    static const enum capypkg_install_phase phases[] = {
+        CAPYPKG_INSTALL_PHASE_CONNECT, CAPYPKG_INSTALL_PHASE_DOWNLOAD, CAPYPKG_INSTALL_PHASE_RETRY,
+        CAPYPKG_INSTALL_PHASE_VERIFY, CAPYPKG_INSTALL_PHASE_FETCHED, CAPYPKG_INSTALL_PHASE_FAILED,
+    };
+    capypkg_emit_install_phase(name, phases[state], bytes, total);
+}
+
+static int activate_prefetched(struct capypkg_entry *entry, const char *staging,
+                               size_t bytes) {
+    char target[CAPYPKG_PATH_MAX], backup[CAPYPKG_PATH_MAX];
+    int part_file = capypkg_local_len(entry->name) + sizeof(".bin") > VFS_NAME_MAX;
+    int path_rc = part_file ? build_payload_part_target(entry, 0u, target, sizeof(target)) :
+                              build_payload_target(entry, target, sizeof(target));
+    if (path_rc || build_prefetch_path(entry, 'p', backup)) return CAPYPKG_ERR_INVALID_ARG;
+
+    capypkg_emit_install_phase(entry->name, CAPYPKG_INSTALL_PHASE_STAGE, 0, 0);
+    /* Recover a backup left after moving the old payload but before activation.
+     * If the target already exists the rename leaves both files intact. */
+    (void)g_capypkg_renamer(backup, target);
+    (void)g_capypkg_remover(backup);
+    int saved = g_capypkg_renamer(target, backup) == 0;
+    if (g_capypkg_renamer(staging, target) != 0) {
+        if (saved) (void)g_capypkg_renamer(backup, target);
+        return CAPYPKG_ERR_STORAGE;
+    }
+    int rc = commit_install_metadata(entry, bytes);
+    if (rc != CAPYPKG_OK) {
+        (void)g_capypkg_remover(target);
+        if (saved) (void)g_capypkg_renamer(backup, target);
+        return rc;
+    }
+    if (saved) (void)g_capypkg_remover(backup);
+    if (part_file) {
+        for (uint32_t i = 1; i < CAPYPKG_PAYLOAD_MAX / CAPYPKG_PAYLOAD_PART_BYTES; ++i) {
+            if (build_payload_part_target(entry, i, target, sizeof(target)) ||
+                g_capypkg_remover(target) != 0) break;
+        }
+    }
+    klog(KLOG_INFO, "[audit] [capypkg] streamed payload-sha256 verified; package installed");
+    capypkg_emit_install_phase(entry->name, CAPYPKG_INSTALL_PHASE_DONE, 0, 0);
+    return CAPYPKG_OK;
+}
+
+int capypkg_install_prefetched(const struct capypkg_prefetch *job) {
+    char staging[CAPYPKG_PATH_MAX];
+    if (!job || !job->attempted || !g_capypkg_renamer || !g_capypkg_remover ||
+        !has_bytes_writer() || capypkg_prefetch_path(&job->entry, staging)) {
+        return CAPYPKG_ERR_NOT_READY;
+    }
+    int rc = job->result;
+    struct capypkg_entry *entry = capypkg_find_available(job->entry.name);
+    struct capypkg_entry *existing = capypkg_find_installed(job->entry.name);
+    if (rc == CAPYPKG_OK) {
+        if (!entry || !g_capypkg.catalog_fresh || !job->bytes || job->bytes > CAPYPKG_PAYLOAD_MAX ||
+            !capypkg_local_equal(entry->version, job->entry.version) ||
+            !capypkg_local_equal(entry->payload_url, job->entry.payload_url) ||
+            !capypkg_local_equal(entry->payload_sha256, job->entry.payload_sha256) ||
+            (entry->size_bytes && entry->size_bytes != job->bytes)) {
+            rc = CAPYPKG_ERR_DIGEST;
+        } else if (existing && capypkg_local_equal(existing->version, entry->version)) {
+            rc = CAPYPKG_ERR_ALREADY;
+        } else {
+            for (uint32_t i = 0; i < entry->dep_count; ++i) {
+                if (!capypkg_find_installed(entry->deps[i])) {
+                    rc = CAPYPKG_ERR_DEPENDENCY;
+                    break;
+                }
+            }
+        }
+    }
+    if (rc == CAPYPKG_OK) {
+        capypkg_emit_install_phase(entry->name, CAPYPKG_INSTALL_PHASE_VERIFY, 0, 0);
+        rc = verify_signature_if_required(entry);
+    }
+    if (rc == CAPYPKG_OK) {
+        (void)ensure_install_dirs(entry);
+        rc = activate_prefetched(entry, staging, job->bytes);
+    }
+    if (rc != CAPYPKG_OK) {
+        (void)g_capypkg_remover(staging);
+        if (entry && rc != CAPYPKG_ERR_ALREADY) entry->state = CAPYPKG_STATE_BROKEN;
+    }
+    return rc;
 }
 
 int capypkg_remove(const char *name) {

@@ -22,6 +22,7 @@
 #include "internal/compositor_internal.h"
 #include "gui/event.h"
 #include "gui/compositor_smoke.h"
+#include "kernel/scheduler.h"
 #include "memory/kmem.h"
 #include <stddef.h>
 
@@ -50,8 +51,8 @@ int32_t  comp_cursor_y = 0;
 uint8_t  comp_cursor_kind_active = (uint8_t)COMP_CURSOR_ARROW;
 uint8_t  comp_cursor_kind_rendered = (uint8_t)COMP_CURSOR_ARROW;
 
-/* Private to this TU: monotonically incremented allocator for
- * window IDs. Resets on `compositor_init`/`shutdown`. */
+/* A delayed ring-3 window handle must never resolve to a window from a new
+ * desktop session. Window IDs therefore survive compositor restarts. */
 static uint32_t next_window_id = 1;
 
 /* === Shared helpers (declared extern in internal hdr) ================== */
@@ -230,6 +231,7 @@ static void reset_window_slot(struct gui_window *win) {
 static void release_window(struct gui_window *win, int notify_close) {
   void (*on_close)(struct gui_window *win) = NULL;
   if (!win || !win->id) return;
+  gui_event_discard_window(win->id);
   if (notify_close && win->on_close) {
     on_close = win->on_close;
     win->on_close = NULL;
@@ -243,6 +245,7 @@ static void release_window(struct gui_window *win, int notify_close) {
 
 void compositor_init(uint32_t *framebuffer, uint32_t width, uint32_t height,
                      uint32_t pitch) {
+  scheduler_preempt_disable();
   compositor_shutdown();
 
   comp_fb = framebuffer;
@@ -257,7 +260,6 @@ void compositor_init(uint32_t *framebuffer, uint32_t width, uint32_t height,
 
   compositor_apply_theme(NULL, width, height);
 
-  next_window_id = 1;
   comp_stats.window_count = 0;
   comp_stats.visible_count = 0;
   comp_stats.frames_rendered = 0;
@@ -273,9 +275,13 @@ void compositor_init(uint32_t *framebuffer, uint32_t width, uint32_t height,
   comp_cursor_x = 0;
   comp_cursor_y = 0;
   compositor_damage_smoke_global_reset();
+  scheduler_preempt_enable();
 }
 
 void compositor_shutdown(void) {
+  /* The timer must not switch to a graphical client or reap its process
+   * while the desktop is tearing down windows and their surfaces. */
+  scheduler_preempt_disable();
   compositor_set_service_hook(NULL);
   for (int i = 0; i < COMPOSITOR_MAX_WINDOWS; i++) {
     release_window(&comp_windows[i], 1);
@@ -291,7 +297,6 @@ void compositor_shutdown(void) {
   comp_height = 0;
   comp_pitch = 0;
   comp_backbuffer_stride = 0;
-  next_window_id = 1;
   comp_stats.window_count = 0;
   comp_stats.visible_count = 0;
   comp_stats.frames_rendered = 0;
@@ -308,6 +313,7 @@ void compositor_shutdown(void) {
   comp_cursor_x = 0;
   comp_cursor_y = 0;
   compositor_damage_smoke_global_reset();
+  scheduler_preempt_enable();
 }
 
 struct gui_window *compositor_create_window(const char *title, int32_t x,

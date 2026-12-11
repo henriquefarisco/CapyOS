@@ -15,6 +15,7 @@ struct capypkg_local_bundle_blob {
 };
 
 int capypkg_local_bundle_available(void);
+int capypkg_local_bundle_contains(const char *url);
 int capypkg_local_bundle_fetch_text(const char *url, char *buffer,
                                     size_t buffer_size, size_t *out_len);
 int capypkg_local_bundle_fetch_bytes(const char *url, uint8_t *buffer,

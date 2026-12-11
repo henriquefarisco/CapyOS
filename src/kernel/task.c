@@ -206,12 +206,15 @@ void task_exit(int code) {
   }
   task_yield();
 #if defined(UNIT_TEST) || !defined(__x86_64__)
-  /* In host unit tests this path is unreachable in covered scenarios but
-   * still must compile on the host arch (potentially non-x86). The
-   * production x86_64 kernel keeps the busy hlt loop below. */
   for (;;) { /* unreachable in tests */ }
 #else
-  for (;;) __asm__ volatile("hlt");
+  /* SYS_EXIT enters with interrupts masked. If every other task is asleep
+   * and there is no idle task, yield can return without switching away.
+   * Let the timer wake a runnable task before trying to yield again. */
+  for (;;) {
+    __asm__ volatile("sti; hlt; cli" ::: "memory");
+    task_yield();
+  }
 #endif
 }
 

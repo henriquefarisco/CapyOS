@@ -27,15 +27,13 @@ void config_log_user_record_state(const struct user_record *rec);
  * stage the selected modules with visible progress.
  *
  * Return contract:
- *   0  = continue normally (BASIC profile, or soft network failure;
- *        no immediate state change requires a reboot).
+ *   0  = continue normally (BASIC profile, or nothing new to activate).
  *   1  = modules installed successfully — caller should reboot so
  *        the activation gate picks them up on next boot.
  *  <0  = hard error (could not write profile.ini, etc).
  *
- * Soft errors (network down, repo unreachable) do NOT abort the
- * wizard: the profile.ini stays written so the kernel auto-bootstrap
- * can complete the install in background after the next boot. */
+ * An interrupted FULL or CUSTOM profile remains pending before login. */
 int first_boot_module_selection_step(const char *setup_language);
+int first_boot_ensure_modules_ready(const char *setup_language);
 
 #endif

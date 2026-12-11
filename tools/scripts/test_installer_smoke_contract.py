@@ -609,6 +609,9 @@ def main() -> int:
         if 'efi.serialConsole.enabled = "FALSE"' not in vmx:
             print("[FAIL] VMware firmware still competes with loader-owned COM1")
             return 1
+        if 'rtc.startInUTC = "TRUE"' not in vmx or "RemoteDisplay.vnc" in vmx:
+            print("[FAIL] VMware scratch VMX did not use UTC with the default console disabled")
+            return 1
         if "e1000e" in vmx or 'bios.bootOrder = "cdrom"' not in vmx:
             print("[FAIL] VMware scratch VMX boot/NIC contract changed")
             return 1
@@ -618,10 +621,18 @@ def main() -> int:
             target_descriptor=Path("/tmp/target.vmdk"),
             guard_descriptor=Path("/tmp/guard.vmdk"),
             pipe_name="/tmp/capyos-test.sock",
-            boot_from="cdrom",
+            boot_from="hdd",
+            capture_port=55123,
         )
         if 'serial0.fileName = "/tmp/capyos-test.sock"' not in vmx_posix:
             print("[FAIL] VMware scratch VMX did not preserve POSIX socket path")
+            return 1
+        if any(line not in vmx_posix.splitlines() for line in (
+            'RemoteDisplay.vnc.enabled = "TRUE"',
+            'RemoteDisplay.vnc.ip = "127.0.0.1"',
+            'RemoteDisplay.vnc.port = "55123"',
+        )):
+            print("[FAIL] VMware screen capture did not bind the selected loopback port")
             return 1
         raw_secret = "ABCD-EFGH-IJKL-MNOP-QRST-UVWX"
         sanitized = sanitize_public_text(f"key={raw_secret}\n")

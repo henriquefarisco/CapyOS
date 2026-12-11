@@ -16,7 +16,9 @@
 
 #include "services/capypkg_bootstrap.h"
 
+#include "arch/x86_64/timebase.h"
 #include "services/capypkg.h"
+#include "services/capypkg_fetch_pool.h"
 #include "services/install_profile.h"
 #include "fs/vfs.h"
 #include "kernel/log/klog.h"
@@ -86,7 +88,7 @@ static int profile_remove_existing_path(const char *path) {
 }
 
 static int profile_read_from_vfs(struct install_profile *out) {
-    static char buffer[CAPYPKG_BOOTSTRAP_PROFILE_BUF];
+    char buffer[CAPYPKG_BOOTSTRAP_PROFILE_BUF];
     struct file *file = NULL;
     struct session_context *previous_session = NULL;
     long read = 0;
@@ -186,6 +188,21 @@ static int profile_marker_exists(void) {
     return exists;
 }
 
+int capypkg_bootstrap_pending(void) {
+    struct install_profile profile;
+    if (profile_marker_exists()) return 0;
+    if (profile_read_from_vfs(&profile) != INSTALL_PROFILE_OK) return 1;
+    return install_profile_should_bootstrap(&profile);
+}
+
+int capypkg_bootstrap_clear_marker(void) {
+    struct session_context *previous_session = session_active();
+    session_set_active(NULL);
+    int rc = profile_remove_existing_path(INSTALL_PROFILE_BOOTSTRAP_DONE);
+    session_set_active(previous_session);
+    return rc;
+}
+
 static int profile_install_list_contains(const char *list, const char *name) {
     size_t cursor = 0u;
     char token[INSTALL_PROFILE_NAME_MAX];
@@ -234,11 +251,6 @@ static void emit_progress(capypkg_bootstrap_progress_fn fn,
  * dependent. */
 
 #define CAPYPKG_BOOTSTRAP_PLAN_MAX CAPYPKG_MAX_AVAILABLE
-/* Total install attempts per package (1 initial + up to 2 retries). The
- * wizard/kernel poll still retry the whole sweep with backoff on top of
- * this for longer outages; this bound only absorbs transient blips. */
-#define CAPYPKG_BOOTSTRAP_PKG_ATTEMPTS 3u
-
 struct bootstrap_planner {
     uint8_t  is_target[CAPYPKG_BOOTSTRAP_PLAN_MAX];
     uint8_t  placed[CAPYPKG_BOOTSTRAP_PLAN_MAX];
@@ -258,6 +270,13 @@ static struct bootstrap_planner g_bootstrap_plan;
  * Admit one bootstrap sweep at a time so the first-boot Wizard, background
  * service and shell command cannot interleave those mutations. */
 static int g_bootstrap_in_progress;
+static capypkg_prefetch_fn g_prefetch;
+static struct capypkg_prefetch g_prefetch_batch[CAPYPKG_FETCH_WORKERS_MAX];
+
+void capypkg_bootstrap_set_prefetcher(capypkg_prefetch_fn fetch) {
+    g_prefetch = fetch;
+}
+
 
 static void bootstrap_zero(void *ptr, size_t len) {
     uint8_t *dst = (uint8_t *)ptr;
@@ -285,7 +304,24 @@ static int bootstrap_catalog_index(const char *name) {
     return -1;
 }
 
-/* Only retry errors that an immediate second attempt can plausibly
+static int bootstrap_missing_selected(const struct install_profile *profile,
+                                      capypkg_bootstrap_progress_fn progress, void *ctx) {
+    if (profile->kind != INSTALL_PROFILE_CUSTOM) return 0;
+    struct capypkg_entry installed;
+    char name[INSTALL_PROFILE_NAME_MAX];
+    size_t cursor = 0u;
+    int missing = 0;
+    while (install_profile_install_list_next(profile->install_list, &cursor, name, sizeof(name)) == 0) {
+        if (bootstrap_catalog_index(name) >= 0 ||
+            capypkg_installed_get(name, &installed) == CAPYPKG_OK) continue;
+        ++missing;
+        emit_progress(progress, ctx, CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_FAIL,
+                      name, 0, 0, CAPYPKG_ERR_NOT_FOUND);
+    }
+    return missing;
+}
+
+/* Only retry errors that another attempt can plausibly
  * clear: a transient network fetch, a transient storage write, or a
  * corrupted/truncated download (digest mismatch). Deterministic errors
  * (missing signature/verifier, unresolved dependency, quota, policy) are
@@ -301,7 +337,7 @@ static int bootstrap_install_one_with_retry(
         capypkg_bootstrap_progress_fn progress, void *ctx) {
     int irc = capypkg_install(name);
     for (uint32_t attempt = 1u;
-         attempt < CAPYPKG_BOOTSTRAP_PKG_ATTEMPTS &&
+         attempt < CAPYPKG_DOWNLOAD_ATTEMPTS &&
          irc != CAPYPKG_OK && irc != CAPYPKG_ERR_ALREADY;
          ++attempt) {
         if (!bootstrap_pkg_error_is_retryable(irc)) {
@@ -309,6 +345,7 @@ static int bootstrap_install_one_with_retry(
         }
         emit_progress(progress, ctx, CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_RETRY,
                       name, index, total, irc);
+        x64_timebase_wait_us(capypkg_retry_delay_us(attempt));
         irc = capypkg_install(name);
     }
     return irc;
@@ -432,7 +469,7 @@ static int capypkg_bootstrap_run_locked(
         int *out_installed,
         int *out_failed,
         capypkg_bootstrap_progress_fn progress,
-        void *ctx) {
+        void *ctx, const struct capypkg_fetch_observer *observer) {
     int installed = 0;
     int failed = 0;
     int prc = INSTALL_PROFILE_OK;
@@ -512,45 +549,62 @@ static int capypkg_bootstrap_run_locked(
         return INSTALL_PROFILE_ERR_STORAGE;
     }
 
+    failed = bootstrap_missing_selected(&profile, progress, ctx);
+    if (failed) {
+        if (out_failed) *out_failed = failed;
+        return INSTALL_PROFILE_ERR_STORAGE;
+    }
+
     /* Build the dependency-ordered install plan from the freshly fetched
      * catalog. `planned` becomes the number of packages we will actually
      * attempt (deps included for CUSTOM), so the UI's "[i/N]" is exact. */
     bootstrap_plan_build(&profile);
     planned = (int)g_bootstrap_plan.order_count;
-
-    /* Install in wave order. Each per-package failure is counted but does
-     * not abort the sweep: a single bad package must not block the rest.
-     *
-     * PARALLEL-READY SEAM: packages that share g_bootstrap_plan.wave[slot]
-     * are mutually independent. They are installed sequentially today
-     * because the network/TLS/VFS/capypkg layers are single-threaded and
-     * the first-boot wizard runs before the preemptive scheduler is
-     * enabled (CAPYOS_PREEMPTIVE_SCHEDULER is off by default). Once those
-     * are reentrant, a whole wave can be submitted to a kernel worker
-     * pool and drained before advancing to the next wave, with no change
-     * to the plan above. */
-    for (slot = 0u; slot < g_bootstrap_plan.order_count; ++slot) {
-        struct capypkg_entry plan_entry;
-        uint16_t cidx = g_bootstrap_plan.order[slot];
-        int irc;
-        if (capypkg_available_get_at(cidx, &plan_entry) != CAPYPKG_OK) {
-            continue;
+    if (progress) {
+        for (slot = 0u; slot < g_bootstrap_plan.order_count; ++slot) {
+            struct capypkg_entry entry;
+            if (capypkg_available_get_at(g_bootstrap_plan.order[slot],
+                                         &entry) == CAPYPKG_OK) {
+                emit_progress(progress, ctx, CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_QUEUED,
+                              entry.name, (int)slot + 1, planned, 0);
+            }
         }
-        ++progressed;
-        emit_progress(progress, ctx, CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_BEGIN,
-                      plan_entry.name, progressed, planned, 0);
-        irc = bootstrap_install_one_with_retry(plan_entry.name, progressed,
-                                               planned, progress, ctx);
-        if (irc == CAPYPKG_OK || irc == CAPYPKG_ERR_ALREADY) {
-            ++installed;
-            emit_progress(progress, ctx, CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_OK,
-                          plan_entry.name, progressed, planned, irc);
-        } else {
-            ++failed;
-            klog(KLOG_WARN,
-                 "[audit] [capypkg] bootstrap: package install failed");
-            emit_progress(progress, ctx, CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_FAIL,
-                          plan_entry.name, progressed, planned, irc);
+    }
+
+    /* Downloads only touch staging, so a batch can span dependency waves.
+     * Activation remains serial and follows the original dependency order. */
+    slot = 0u;
+    while (slot < g_bootstrap_plan.order_count) {
+        size_t count = 0;
+        size_t limit = g_prefetch ? CAPYPKG_FETCH_WORKERS_MAX : 1u;
+        while (count < limit && slot < g_bootstrap_plan.order_count) {
+            struct capypkg_prefetch *item = &g_prefetch_batch[count];
+            item->attempted = 0;
+            if (capypkg_available_get_at(g_bootstrap_plan.order[slot++],
+                                         &item->entry) == CAPYPKG_OK) ++count;
+        }
+        if (g_prefetch && count) g_prefetch(g_prefetch_batch, count, observer);
+
+        for (size_t i = 0; i < count; ++i) {
+            const struct capypkg_prefetch *item = &g_prefetch_batch[i];
+            const char *name = item->entry.name;
+            ++progressed;
+            emit_progress(progress, ctx, CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_BEGIN,
+                          name, progressed, planned, 0);
+            int irc = item->attempted ?
+                          capypkg_install_prefetched(item) :
+                          bootstrap_install_one_with_retry(name, progressed, planned, progress, ctx);
+            if (irc == CAPYPKG_OK || irc == CAPYPKG_ERR_ALREADY) {
+                ++installed;
+                emit_progress(progress, ctx, CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_OK,
+                              name, progressed, planned, irc);
+            } else {
+                ++failed;
+                klog(KLOG_WARN,
+                     "[audit] [capypkg] bootstrap: package install failed");
+                emit_progress(progress, ctx, CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_FAIL,
+                              name, progressed, planned, irc);
+            }
         }
     }
 
@@ -581,12 +635,12 @@ static int capypkg_bootstrap_run_locked(
     return INSTALL_PROFILE_OK;
 }
 
-int capypkg_bootstrap_run_with_progress(
+int capypkg_bootstrap_run_observed(
         int force,
         int *out_installed,
         int *out_failed,
         capypkg_bootstrap_progress_fn progress,
-        void *ctx) {
+        void *ctx, const struct capypkg_fetch_observer *observer) {
     int rc;
     if (out_installed) *out_installed = 0;
     if (out_failed) *out_failed = 0;
@@ -599,9 +653,14 @@ int capypkg_bootstrap_run_with_progress(
     }
 
     rc = capypkg_bootstrap_run_locked(force, out_installed, out_failed,
-                                      progress, ctx);
+                                      progress, ctx, observer);
     __atomic_store_n(&g_bootstrap_in_progress, 0, __ATOMIC_RELEASE);
     return rc;
+}
+
+int capypkg_bootstrap_run_with_progress(int force, int *out_installed, int *out_failed,
+                                        capypkg_bootstrap_progress_fn progress, void *ctx) {
+    return capypkg_bootstrap_run_observed(force, out_installed, out_failed, progress, ctx, NULL);
 }
 
 /* Backwards-compatible silent entry point: just forwards. */

@@ -84,8 +84,8 @@ Referências obrigatórias:
 | 10 | Áudio + multimídia básica | Concluída e publicada (0.11.3) | Etapa 9 | [Aceite integrado](../../operations/etapa10-acceptance-20261002.md): HDA/AC97/USB, mixer, playlist WAV/OGG e medidores |
 | 11 | WiFi + power management + suspend/resume | Validada em VMware/QEMU (`0.13.1`); hardware físico pendente | Etapa 10 | driver WiFi RTL8821CE, WPA2/WPA3, ACPI battery/EC, suspend S3 em QEMU; pendente validação over-the-air e bateria física |
 | 12 | JS engine sandboxed + rich web media | Concluída em ambiente VMware/QEMU (`0.15.0`) | Etapa 11 | CapyJS freestanding (`CapyBrowser v0.8.0`) + `CapyCodecs v0.2.0` (GIF/Y4M/MJPEG/AVI) integrados ao runtime `capygfx` e validados em QEMU/VMware |
-| 13 | Instalador & Downloads Paralelos + UI de Fila | **Próxima (Pronta para iniciar)** | Etapa 12 | pool HTTP/TLS paralelo (`4–6` fluxos), pipeline sobreposto download→SHA-256→staging, retry/resume e lista visual detalhada por pacote/chunk |
-| 14 | SMP Multicore, Containers por App e Reserva Anti-Travamento | Bloqueada | Etapa 13 | SMP real (LAPIC/IOAPIC/MADT), 4 tiers QoS, reserva obrigatória de CPU/RAM para Core + Desktop, container `capy-container-v1`, Force-Quit `< 100 ms` |
+| 13 | Instalador & Downloads Paralelos + UI de Fila | **Instalador validado em QEMU e VMware** | Etapa 12 | [Aceite integrado](../../operations/etapa13-installer-parallel-20261211.md) com quatro workers HTTPS por padrão, staging em streaming, retomada e fila por pacote e chunk |
+| 14 | SMP Multicore, Containers por App e Reserva Anti-Travamento | **Próxima** | Etapa 13 do instalador | SMP real (LAPIC/IOAPIC/MADT), 4 tiers QoS, reserva obrigatória de CPU/RAM para Core + Desktop, container `capy-container-v1`, Force-Quit `< 100 ms` |
 | 15 | `CapyDisplay 2.0` Acelerado & Fundação Visual `CapyUI` | Bloqueada | Etapa 14 | compositor 2D por camadas GPU/SIMD, blur/vidro fosco, cantos suaves, animações VSync 60 FPS e contrato `capy-compositor-v2` para `CapyUI` estilo macOS |
 | 16 | Ecossistema Nativo (`CapyLang`, SDK v1 & `CapyBenchmark`) | Bloqueada | Etapa 15 | `CapyLang` em container nativo, `CapyBenchmark`, SDK nativo v1 autônomo e otimização I/O (NVMe multi-queue, rede zero-copy, áudio) |
 | 17 | Plataforma 1.0 Hardening & Certificação de Hardware | Bloqueada | Etapa 16 | Secure/Measured Boot, firewall por container, certificação VMware + Hyper-V + hardware físico Intel, baseline 1.0 |
@@ -1101,39 +1101,31 @@ Esta fundacao nao fecha os criterios de bateria, WiFi ou suspend abaixo.
 
 **ROI:** altíssimo — resolve diretamente o principal gargalo percebido de instalação e primeira inicialização, além de criar a infraestrutura assíncrona que alimentará o gerenciador de pacotes nativo e atualizações futuras.
 
-### Diagnóstico do gargalo atual
+### Entrega no instalador e no primeiro boot
 
-Hoje em [`src/config/first_boot/modules.c`](../../../src/config/first_boot/modules.c), [`src/config/first_boot/modules_progress.c`](../../../src/config/first_boot/modules_progress.c), [`src/config/internal/modules_progress.h`](../../../src/config/internal/modules_progress.h) e [`src/services/capypkg/capypkg_install.c`](../../../src/services/capypkg/capypkg_install.c):
+- O pool HTTPS usa quatro workers por padrão e aceita configurações de dois a seis.
+  Cada worker pode reutilizar a conexão TLS com HTTP keep-alive quando o servidor permite.
+- Pacotes e chunks passam por staging em streaming no CapyFS v3, com SHA-256 incremental.
+  A instalação valida o índice assinado e o manifesto do pacote. O modelo só é ativado
+  após a verificação dos 149 chunks.
+- Falhas transitórias têm quatro tentativas por transferência, com esperas de 1, 2 e
+  4 segundos. A retomada usa HTTP Range. Se o servidor responder com o objeto inteiro,
+  o pool reinicia o staging e o hash do item. Uma falha persistente bloqueia a conclusão
+  do perfil selecionado e o assistente oferece nova tentativa ou retorno ao perfil básico.
+- O painel mostra o estado e os bytes de cada pacote e de cada chunk, além de velocidade
+  agregada, ETA, workers ativos e contagem por estado. A atualização redesenha as
+  regiões alteradas do framebuffer. A integração da fila no desktop segue em
+  [Central de Software e Atualizações](#19-etapa-16--ecossistema-nativo-autônomo-capylang-runtime-sdk-nativo-v1-e-maximização-de-hardware).
 
-- cada pacote e cada um dos `149` chunks do modelo CapyAI (`selector-full-v2`) são baixados de forma estritamente sequencial (1 conexão HTTPS por vez), pagando latência de TCP/TLS/HTTP por arquivo;
-- a interface de instalação (`modules_progress.c`) exibe apenas progresso superficial agregado e a etapa de um item único por vez, sem lista detalhada de fila, taxa por worker, estado individual nem histórico imediato dos concluídos/em andamento.
+### Critérios de aceite do instalador
 
-### Entregáveis
+- [x] Instalação Full baixa pacotes e chunks em paralelo, mantendo as verificações Ed25519 e SHA-256.
+- [x] O pool superou a meta de 2,5× sobre o modo sequencial com múltiplos arquivos e latência simulada. Foram 4,00× com oito arquivos, quatro workers e 250 ms por requisição.
+- [x] A fila mostra progresso individual, atividade dos workers e o resumo global no QEMU e no VMware. O teste host confirma que quadros idênticos dispensam escrita no framebuffer.
+- [x] Interrupções e falhas transitórias injetadas exercitam retomada e backoff. O cenário com digest inválido bloqueia a ativação e reaproveita os chunks verificados na próxima tentativa.
 
-- **Pool de Download Concorrente (`capy-fetch-pool` em rede/TLS + `capypkg`):**
-  - `4` workers paralelos por padrão (configurável entre `2` e `6` conforme memória livre e NIC), reutilizando sessões TCP/BearSSL (keep-alive / session ticket quando suportado pelo servidor) para reduzir overhead de handshake.
-  - Buffers de streaming estritamente limitados por slot/worker gravando direto em staging no `CapyFS v3`, sem explodir o uso de RAM no perfil de instalação.
-- **Pipeline Sobreposto (*Download → SHA-256 → Staging/Install*):**
-  - Verificação incremental de hash SHA-256 em streaming conforme os chunks chegam; aplicação em disco desacoplada da recepção de rede dos outros workers.
-  - Política **fail-closed por item**: retentativa automática com *backoff* exponencial e retomada HTTP `Range` quando disponível; falha persistente em um pacote opcional fica isolada e reportada sem abortar nem corromper os pacotes íntegros (mantendo proteção Ed25519 + manifesto).
-- **UI de Lista Rica de Downloads na Instalação (`first_boot` & `Software Center`):**
-  - Substitui o status superficial por painel dividido sem flicker (*dirty-rect throttling*):
-    - **Resumo global superior:** barra total, velocidade agregada (`KB/s` ou `MB/s`), ETA estimada, conexões ativas (`ex.: 4/4 workers ativos`) e contagem (`concluídos / em andamento / na fila / falhas`).
-    - **Lista detalhada rolável por item/pacote:** nome amigável + id canônico, estado explícito colorido (`Na fila`, `Conectando`, `Baixando`, `Verificando SHA-256`, `Instalando`, `Concluído`, `Tentando novamente`, `Falhou`), barra de progresso individual (`%`), bytes recebidos/total (`ex.: 1.8 / 4.2 MiB`) e taxa do item.
-    - Para pacotes particionados (como os `149` chunks do CapyAI), agrega na linha principal do grupo enquanto exibe os slots ativos em sub-linhas de worker.
-
-### Critérios de aceite
-
-- [ ] Instalação Full + módulos baixa múltiplos pacotes/chunks simultaneamente via pool concorrente, mantendo integridade Ed25519 e SHA-256 100% preservada.
-- [ ] Tempo total de download sobre servidor HTTP/HTTPS multi-arquivo cai significativamente (`>= 2.5x` de ganho sobre o modo sequencial em cenário controlado multi-arquivo com RTT simulado).
-- [ ] UI exibe em tempo real a lista elaborada com progresso individual por pacote, estado por worker, velocidade e resumo global sem corrupção visual nem travamento do console/janela.
-- [ ] Falha injetada em um pacote ou queda transitória aciona retry/backoff e isolamento de falha sem crash e sem corromper o `CapyFS v3`.
-
-### Gates externos recomendados
-
-- `make test-capypkg-parallel` (ASan/UBSan: concorrência do pool, ordem de staging, retentativa e SHA-256 fail-closed).
-- `make smoke-x64-qemu-parallel-install` (instalação paralela contra servidor multi-arquivo hermeticamente instrumentado no host).
-- `make smoke-x64-vmware-installer-parallel` (regressão completa no VMware Workstation validando lista detalhada e instalação multi-stream).
+Os comandos, configurações dos hypervisores, hashes e capturas estão no
+[registro de aceite de 2026-12-11](../../operations/etapa13-installer-parallel-20261211.md).
 
 ---
 
@@ -1323,7 +1315,7 @@ Estes gates valem para **`CapyUI`, `CapyBrowser`, `CapyCodecs`, `CapyAgent`, `Ca
 ### 22.1 `CapyOS` (core) — `0.15.0+20261210`
 
 - **Papel:** núcleo autônomo (boot UEFI, drivers, SMP/QoS/containers, `CapyFS v3`, rede/TLS, compositor `CapyDisplay`, input, áudio, `capypkg`, segurança, SDK e gates).
-- **Trilha ativa:** Etapas 1–12 entregues (Etapa 11 validada em VMware/QEMU com pendência física aberta); próxima etapa oficial: **Etapa 13** (downloads paralelos no instalador + UI de fila detalhada).
+- **Trilha ativa:** Etapas 1–12 entregues e Etapa 13 do instalador validada em QEMU e VMware. A certificação física da Etapa 11 continua pendente. Próxima etapa do núcleo é a **Etapa 14**.
 - **Invariantes permanentes:** zero dependência Linux/Windows/macOS no core; toda mutação crítica atômica/protegida; `audit_source_layout.py --strict` sem avisos; `build/capyos64.bin` respeitando limites de boot/update (`<= 8 MiB`).
 
 ### 22.2 `CapyUI` — `2.28.0` (ABIs `capy-ui-widget` v2.22 + `capy-ui-desktop-session` v1)
@@ -1331,7 +1323,7 @@ Estes gates valem para **`CapyUI`, `CapyBrowser`, `CapyCodecs`, `CapyAgent`, `Ca
 - **Papel:** shell desktop, window manager, tema e apps essenciais do usuário (`org.capyos.ui.widget-core` + `org.capyos.ui.desktop-session`).
 - **Entregue:** tema clássico moderno, taskbar, launcher, desktop session, 5 apps, `TaskPlan v1` com `CapyAI`, indicador real de bateria ACPI no tray e responsividade de cursor.
 - **Trilha autônoma (Etapas 13–17):**
-  - **Etapa 13:** componentes visuais reutilizáveis para lista viva de downloads paralelos (`Software Center` / progresso rico).
+  - **Central de Software:** integração da fila do desktop com o pool entregue na Etapa 13 do instalador, conforme a trilha da §19.
   - **Etapa 14:** integração ao `Tier 1 (DESKTOP_INTERACTIVE)` com Monitor de Sistema/Containers e fluxo instantâneo de **Forçar Encerramento**.
   - **Etapa 15+:** evolução visual de alto nível **estilo macOS moderno** sobre `capy-compositor-v2` e `capy-ui-widget v3` — barra de menu global, Central de Controle, Dock vivo com indicadores de container, busca unificada (*CapySearch*), Mission Control / espaços de trabalho, vidro fosco, temas claro/escuro e modo de acessibilidade/desempenho máximo.
 
@@ -1370,8 +1362,11 @@ Estes gates valem para **`CapyUI`, `CapyBrowser`, `CapyCodecs`, `CapyAgent`, `Ca
 
 ## 23. Próximo passo esperado
 
-As **Etapas 1–12** estão implementadas e validadas em `0.15.0+20261210` (com pendências de hardware físico da Etapa 11 documentadas em aberto para certificação em hardware). A próxima etapa oficial do plano mestre é a **Etapa 13 — Instalador & Provisionamento Paralelo de Alta Velocidade + UI de Downloads Detalhada** (§16):
+As **Etapas 1–12** estão implementadas e validadas em `0.15.0+20261210`.
+As pendências de hardware físico da Etapa 11 continuam abertas para certificação.
+A Etapa 13 do instalador passou pelos gates host, QEMU e VMware
+([evidências](../../operations/etapa13-installer-parallel-20261211.md)).
 
-1. Projetar e implementar o pool de downloads paralelos no `capypkg` e no fluxo `first_boot` (`4–6` fluxos simultâneos, streaming limitado em `CapyFS v3`, retry/resume e falha isolada por item).
-2. Construir a UI detalhada com lista viva de downloads (estado por item, barra individual, taxa KB/s, trabalhadores ativos e resumo global) em [`modules_progress.c`](../../../src/config/first_boot/modules_progress.c).
-3. Validar com novos testes host ASan/UBSan + smokes QEMU/VMware antes de avançar para a **Etapa 14 (SMP + Containers por App + Reserva Obrigatória Core/Desktop)**.
+A próxima etapa do núcleo é a **Etapa 14 — SMP Multicore, Containers por App e
+Reserva Anti-Travamento** (§17). A integração do pool na Central de Software
+segue no planejamento do desktop (§19).

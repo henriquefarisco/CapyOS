@@ -93,6 +93,8 @@ endif
 #   make all64 EXTRA_CFLAGS64='-DCAPYOS_BOOT_RUN_HELLO'
 # The build-variant guard in prepare-x64-toolchain fingerprints these flags and
 # invalidates x64/userland artifacts whenever the effective configuration moves.
+CAPYOS_CAPYPKG_DOWNLOAD_WORKERS ?= 4
+CFLAGS64  += -DCAPYOS_CAPYPKG_DOWNLOAD_WORKERS=$(CAPYOS_CAPYPKG_DOWNLOAD_WORKERS)
 CFLAGS64  += $(EXTRA_CFLAGS64)
 DEPFLAGS64 := -MMD -MP
 LDFLAGS64 := -nostdlib -z noexecstack
@@ -313,6 +315,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/arch/x86_64/kernel_io_helpers.o \
 	$(BUILD)/x86_64/arch/x86_64/kernel_services.o \
 	$(BUILD)/x86_64/arch/x86_64/kernel_services_capypkg.o \
+	$(BUILD)/x86_64/arch/x86_64/kernel_capypkg_fetch.o \
 	$(BUILD)/x86_64/arch/x86_64/kernel_services_work.o \
 	$(BUILD)/x86_64/arch/x86_64/kernel_services_recovery.o \
 	$(BUILD)/x86_64/arch/x86_64/kernel_runtime_ops.o \
@@ -436,6 +439,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/services/capypkg/capypkg_manifest.o \
 	$(BUILD)/x86_64/services/capypkg/capypkg_repo.o \
 	$(BUILD)/x86_64/services/capypkg/capypkg_install.o \
+	$(BUILD)/x86_64/services/capypkg/capypkg_fetch_pool.o \
 	$(BUILD)/x86_64/services/capypkg/capypkg_signature.o \
 	$(BUILD)/x86_64/services/capypkg/capypkg_persist.o \
 	$(BUILD)/x86_64/services/capypkg_local_bundle.o \
@@ -783,6 +787,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/net/services/http/http_chunked.o \
 	$(BUILD)/x86_64/net/services/http/url_request_builder.o \
 	$(BUILD)/x86_64/net/services/http/transport.o \
+	$(BUILD)/x86_64/net/services/http/https_stream.o \
 	$(BUILD)/x86_64/net/services/http/request_response.o \
 	$(BUILD)/x86_64/net/services/http/redirect_download.o \
 	$(BUILD)/x86_64/net/services/http/http_cache.o \
@@ -5344,3 +5349,65 @@ smoke-x64-vmware-browser-js-dom:
 	else \
 	  python3 tools/scripts/smoke_x64_vmware_browser_js_dom.py $(SMOKE_X64_VMWARE_BROWSER_JS_DOM_ARGS); \
 	fi
+
+.PHONY: test-capypkg-parallel
+test-capypkg-parallel: $(BUILD)/tests/capypkg_parallel
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(BUILD)/tests/capypkg_parallel: tests/services/test_capypkg_parallel.c \
+		src/services/capypkg/capypkg_fetch_pool.c src/security/sha256.c \
+		src/net/services/http/https_stream.c src/net/services/http/http_chunked.c \
+		src/net/services/http/url_request_builder.c src/net/services/http/redirect_download.c \
+		include/services/capypkg_fetch_pool.h include/net/https_stream.h include/security/tls_poll.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -g -O1 -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(filter %.c,$^)
+
+.PHONY: smoke-x64-qemu-parallel-install
+smoke-x64-qemu-parallel-install:
+	python3 -u tools/scripts/smoke_x64_qemu_parallel_install.py
+
+.PHONY: smoke-x64-qemu-capyai-parallel
+smoke-x64-qemu-capyai-parallel:
+	python3 -u tools/scripts/smoke_x64_qemu_capyai_parallel.py --catalog "$(CAPYAI_FG_CATALOG)"
+
+CAPYAI_PARALLEL_TEST_CATALOG := $(BUILD)/tests/capyai-parallel/functiongemma_fixture_catalog.h
+CAPYAI_PARALLEL_TEST := $(BUILD)/tests/capyai-parallel/test_model_parallel
+
+.PHONY: test-capyai-model-parallel
+test-capyai-model-parallel: $(CAPYAI_PARALLEL_TEST)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $< "$(CAPYAI_DIR)/capyai/data/selector-full-v2"
+
+$(CAPYAI_PARALLEL_TEST_CATALOG): tools/scripts/smoke_x64_qemu_capyai_parallel.py $(CAPYAI_FG_CATALOG)
+	python3 $< --catalog "$(CAPYAI_FG_CATALOG)" --catalog-only "$@"
+
+$(CAPYAI_PARALLEL_TEST): tests/services/test_capyai_model_parallel.c \
+		src/services/capyai/capyai_model_store.c src/services/capypkg/capypkg_fetch_pool.c \
+		src/fs/vfs/vfs.c $(wildcard src/fs/capyfs/runtime/*.c) $(CAPYFS_V3_HOST_SRCS) \
+		src/fs/capyfs/capyfs_journal_integration.c src/fs/journal/journal.c \
+		src/fs/cache/buffer_cache.c src/fs/storage/block_device.c \
+		src/fs/fsck/fsck.c src/fs/fsck/fsck_geometry.c src/drivers/storage/block_error.c \
+		src/security/sha256.c src/security/crypt.c $(CAPYAI_PARALLEL_TEST_CATALOG) \
+		include/services/capyai_model_store.h include/services/capypkg_fetch_pool.h
+	$(HOST_CC) $(HOST_CFLAGS) -O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -DCAPYOS_FUNCTIONGEMMA_PARALLEL_SMOKE \
+		-I$(dir $(CAPYAI_PARALLEL_TEST_CATALOG)) -I$(CAPYAI_DIR)/src/core \
+		-ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter %.c,$^)
+
+.PHONY: smoke-x64-vmware-installer-parallel smoke-x64-vmware-capyai-parallel
+smoke-x64-vmware-installer-parallel: smoke-x64-vmware-capyai-parallel
+
+smoke-x64-vmware-capyai-parallel:
+	python3 -u tools/scripts/smoke_x64_qemu_capyai_parallel.py --vmware --catalog "$(CAPYAI_FG_CATALOG)"
+
+.PHONY: test-modules-progress
+test: test-modules-progress
+test-modules-progress: $(BUILD)/tests/modules_progress
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(BUILD)/tests/modules_progress: tests/config/test_modules_progress.c \
+		src/config/first_boot/modules_progress.c src/config/internal/modules_progress.h \
+		src/util/kstring.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(filter %.c,$^)

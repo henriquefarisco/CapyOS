@@ -36,11 +36,13 @@
 #include "drivers/console/tty.h"
 #include "drivers/timer/pit.h"
 #include "arch/x86_64/framebuffer_console.h"
+#include "memory/kmem.h"
 #include "net/http.h"
 #include "net/stack.h"
 #include "security/tls.h"
 #include "services/capypkg.h"
 #include "services/capypkg_bootstrap.h"
+#include "services/capypkg_fetch_pool.h"
 #include "services/capypkg_network.h"
 #include "services/capypkg_runtime.h"
 #include "services/install_profile.h"
@@ -53,26 +55,6 @@
 #include "../internal/modules_progress.h"
 
 #ifdef CAPYOS_FUNCTIONGEMMA_DELIVERY
-static void modules_model_progress(size_t verified, size_t total, void *ctx) {
-    struct modules_ui_state *ui = ctx;
-    ui->phase = MODULES_PHASE_MODEL_PARTS;
-    ui->dl_cur = verified;
-    ui->dl_total = total;
-    ui->model_part_done = verified;
-    ui->model_part_total = total;
-    if (verified >= total) {
-        ui->model_sub_phase = CAPYAI_FG_PHASE_SEAL;
-        ui->sub_cur = 0u;
-        ui->sub_total = 0u;
-    }
-    cstring_copy(ui->cur_name, sizeof(ui->cur_name), "FunctionGemma");
-    cstring_copy(ui->status, sizeof(ui->status), L(ui->language,
-                 "Baixando e verificando modelo de IA",
-                 "Downloading and verifying AI model",
-                 "Descargando y verificando modelo de IA"));
-    modules_force_render(ui);
-}
-
 static int modules_profile_requires_ai(const struct install_profile *profile) {
     if (!profile || !profile->valid) return 0;
     if (profile->kind == INSTALL_PROFILE_FULL) return 1;
@@ -295,7 +277,7 @@ static int modules_write_profile_ini(const struct install_profile *profile) {
 /* PIT runs at 100 Hz (platform_timer.c), so 1 tick = 10 ms. */
 #define MODULES_TICKS_PER_SECOND 100u
 #define MODULES_NETWORK_WAIT_TICKS (20u * MODULES_TICKS_PER_SECOND)
-#define MODULES_RETRY_MAX 3u
+#define MODULES_RETRY_MAX CAPYPKG_DOWNLOAD_ATTEMPTS
 
 /* Busy-wait helper that does NOT touch the keyboard. Used between
  * retries and while polling the network: the wizard is interactive
@@ -361,7 +343,7 @@ static int modules_wait_for_network(uint32_t timeout_ticks,
 }
 
 /* Run capypkg_bootstrap_run_with_progress up to MODULES_RETRY_MAX times
- * with exponential backoff (2/4/8 s) at the *sweep* level. Per-package
+ * with exponential backoff (1/2/4 s) at the *sweep* level. Per-package
  * retries already happen inside the bootstrap; this outer loop only
  * covers longer outages (DHCP/DNS/TLS warm-up). The shared `ui` state
  * drives the live status bar across attempts. Returns the
@@ -369,7 +351,6 @@ static int modules_wait_for_network(uint32_t timeout_ticks,
 static int modules_run_bootstrap_with_retry(struct modules_ui_state *ui,
                                             int *out_installed,
                                             int *out_failed) {
-    static const uint32_t backoff_seconds[MODULES_RETRY_MAX] = {2u, 4u, 8u};
     int rc = INSTALL_PROFILE_ERR_STORAGE;
     int dhcp_mode = modules_dhcp_mode_active();
     if (out_installed) *out_installed = 0;
@@ -385,19 +366,10 @@ static int modules_run_bootstrap_with_retry(struct modules_ui_state *ui,
                 (void)net_stack_dhcp_acquire(3500u);
             }
         }
-        /* PACKAGE_OK/FAIL counters describe one sweep. Keeping them across
-         * outer retries made the progress display exceed pkg_total and appear
-         * frozen at 100% while another network attempt was still running. */
-        ui->pkg_index = 0;
-        ui->pkg_total = 0;
-        ui->ok_count = 0;
-        ui->fail_count = 0;
-        ui->retry_count = 0;
-        ui->phase = -1;
-        ui->dl_cur = 0u;
-        ui->dl_total = 0u;
-        rc = capypkg_bootstrap_run_with_progress(
-            1, &installed, &failed, modules_render_progress, ui);
+        modules_reset_progress(ui, 0);
+        const struct capypkg_fetch_observer observer = { modules_pool_sample, ui };
+        rc = capypkg_bootstrap_run_observed(1, &installed, &failed,
+                                            modules_render_progress, ui, &observer);
         if (out_installed) *out_installed = installed;
         if (out_failed) *out_failed = failed;
         if (rc == INSTALL_PROFILE_OK && failed == 0) {
@@ -406,11 +378,8 @@ static int modules_run_bootstrap_with_retry(struct modules_ui_state *ui,
         if (rc == INSTALL_PROFILE_OK && failed > 0) {
             rc = INSTALL_PROFILE_ERR_STORAGE;
         }
-        if (rc == INSTALL_PROFILE_ERR_NOT_READY) {
-            return rc;
-        }
         if (attempt + 1u < MODULES_RETRY_MAX) {
-            uint32_t wait_s = backoff_seconds[attempt];
+            uint32_t wait_s = (uint32_t)(capypkg_retry_delay_us(attempt + 1u) / 1000000u);
             char num[12];
             ui->status[0] = '\0';
             config_buffer_append(ui->status, sizeof(ui->status),
@@ -597,7 +566,7 @@ int first_boot_module_selection_step(const char *setup_language) {
         return 0;
     }
 
-    if (modules_write_profile_ini(&profile) != 0) {
+    if (capypkg_bootstrap_clear_marker() != 0 || modules_write_profile_ini(&profile) != 0) {
         config_print_line(L(setup_language,
                             "[modules] erro: nao consegui gravar profile.ini; abortando bootstrap.",
                             "[modules] error: could not write profile.ini; aborting bootstrap.",
@@ -615,7 +584,7 @@ int first_boot_module_selection_step(const char *setup_language) {
      * TLS is slow. The wizard insists, in order:
      *   1. wait up to 20 s for the network stack to become ready;
      *   2. try the bootstrap up to MODULES_RETRY_MAX times with
-     *      exponential backoff (2/4/8 s);
+     *      exponential backoff (1/2/4 s);
      *   3. if all attempts fail, ask the user whether to keep trying,
      *      defer to the kernel background poll, or cancel.
      * FULL retries on timeout. CUSTOM retains its background default. */
@@ -631,7 +600,6 @@ int first_boot_module_selection_step(const char *setup_language) {
     int step_result = 0;
     memory_zero(&ui, sizeof(ui));
     ui.language = setup_language;
-    ui.phase = -1;
     capypkg_set_install_observer(modules_install_observer, &ui);
 
     if (modules_wait_for_network(MODULES_NETWORK_WAIT_TICKS,
@@ -652,8 +620,10 @@ int first_boot_module_selection_step(const char *setup_language) {
 #ifdef CAPYOS_FUNCTIONGEMMA_DELIVERY
         if (rc == INSTALL_PROFILE_OK && failed == 0 &&
             modules_profile_requires_ai(&profile)) {
+            modules_reset_progress(&ui, 1);
+            const struct capypkg_fetch_observer observer = { modules_pool_sample, &ui };
             int model_rc = capyai_fg_install_model_observed(
-                modules_model_progress, modules_model_detail_progress, &ui);
+                modules_model_progress, modules_model_detail_progress, &ui, &observer);
             if (model_rc == CAPYAI_FG_STAGE_OK) {
                 config_print_line("[modules] FunctionGemma bundle ready.");
                 model_installed = 1;
@@ -686,6 +656,7 @@ int first_boot_module_selection_step(const char *setup_language) {
         }
         /* Modules and AI provisioning must complete synchronously during
          * setup; keep retrying or cancel cleanly back to core basic mode. */
+        modules_invalidate_progress(&ui);
         char choice = modules_ask_retry_choice(setup_language);
         if (choice == 'r') {
             continue;
@@ -715,7 +686,33 @@ int first_boot_module_selection_step(const char *setup_language) {
     }
 
     capypkg_set_install_observer(NULL, NULL);
+    modules_close_progress(&ui);
     return step_result;
+}
+
+int first_boot_ensure_modules_ready(const char *setup_language) {
+    if (!capypkg_bootstrap_pending()) return 0;
+
+    struct modules_ui_state ui = {.language = setup_language};
+    kernel_capypkg_bind_runtime_adapters();
+    capypkg_set_install_observer(modules_install_observer, &ui);
+    (void)modules_wait_for_network(MODULES_NETWORK_WAIT_TICKS, ui.language);
+    int rc = 0;
+    while (capypkg_bootstrap_pending()) {
+        if (modules_run_bootstrap_with_retry(&ui, NULL, NULL) == INSTALL_PROFILE_OK) break;
+        modules_invalidate_progress(&ui);
+        if (modules_ask_retry_choice(ui.language) == 'r') continue;
+
+        struct install_profile basic;
+        install_profile_reset(&basic);
+        basic.valid = 1u;
+        rc = modules_write_profile_ini(&basic);
+        break;
+    }
+    config_sync_root_device();
+    capypkg_set_install_observer(NULL, NULL);
+    modules_close_progress(&ui);
+    return rc;
 }
 
 int first_boot_ensure_ai_model_ready(const char *setup_language) {
@@ -726,8 +723,7 @@ int first_boot_ensure_ai_model_ready(const char *setup_language) {
     struct modules_ui_state ui;
     memory_zero(&ui, sizeof(ui));
     ui.language = setup_language ? setup_language : "en";
-    ui.phase = MODULES_PHASE_MODEL_PARTS;
-    cstring_copy(ui.cur_name, sizeof(ui.cur_name), "FunctionGemma");
+    modules_reset_progress(&ui, 1);
     cstring_copy(ui.status, sizeof(ui.status),
                  L(ui.language,
                    "Preparando modelo de IA antes do login...",
@@ -735,13 +731,16 @@ int first_boot_ensure_ai_model_ready(const char *setup_language) {
                    "Preparando modelo de IA antes del inicio de sesion..."));
     modules_force_render(&ui);
     (void)modules_wait_for_network(MODULES_NETWORK_WAIT_TICKS, ui.language);
+    modules_invalidate_progress(&ui);
 
     for (;;) {
+        const struct capypkg_fetch_observer observer = { modules_pool_sample, &ui };
         int model_rc = capyai_fg_install_model_observed(
-            modules_model_progress, modules_model_detail_progress, &ui);
+            modules_model_progress, modules_model_detail_progress, &ui, &observer);
         if (model_rc == CAPYAI_FG_STAGE_OK) {
             config_sync_root_device();
             config_print_line("[modules] FunctionGemma bundle ready.");
+            modules_close_progress(&ui);
             return 0;
         }
         config_print_line(model_rc == CAPYAI_FG_STAGE_CAPACITY
@@ -751,15 +750,18 @@ int first_boot_ensure_ai_model_ready(const char *setup_language) {
             : L(ui.language, "Modelo incompleto. As partes verificadas serao reutilizadas.",
                 "Model incomplete. Verified parts will be reused.",
                 "Modelo incompleto. Se reutilizaran las partes verificadas."));
+        modules_invalidate_progress(&ui);
         if (modules_ask_retry_choice(ui.language) == 'r') {
+            modules_reset_progress(&ui, 1);
             continue;
         }
         struct install_profile basic;
         install_profile_reset(&basic);
         basic.valid = 1u;
-        (void)modules_write_profile_ini(&basic);
+        int rc = modules_write_profile_ini(&basic);
         config_sync_root_device();
-        return 0;
+        modules_close_progress(&ui);
+        return rc;
     }
 #else
     (void)setup_language;

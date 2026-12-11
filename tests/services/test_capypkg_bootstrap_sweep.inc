@@ -5,7 +5,7 @@
  * test_capypkg_bootstrap.inc (preventive split at the 900-line layout
  * ceiling). Covers the behaviour the bootstrap layers on top of the
  * per-package install:
- *   - per-package retry on transient errors (recover + cap at 3);
+ *   - four package attempts with backoff on transient errors;
  *   - the dependency-ordered wave planner (dependency-before-dependent
  *     reorder, transitive CUSTOM dependency pull-in, cycle fail-closed).
  *
@@ -14,6 +14,19 @@
  * TEST/EXPECT macros, the fake VFS/transport harness and the reset
  * helpers come from capypkg_test_harness.h + test_capypkg_vfs_stub.inc.
  */
+
+static uint64_t bootstrap_retry_delays[3];
+static unsigned bootstrap_retry_waits;
+
+void x64_timebase_wait_us(uint64_t delay) {
+    if (bootstrap_retry_waits < 3u) bootstrap_retry_delays[bootstrap_retry_waits++] = delay;
+}
+
+static void expect_bootstrap_retry_backoff(void) {
+    EXPECT(bootstrap_retry_waits == 3u, "every retry must wait");
+    EXPECT(bootstrap_retry_delays[0] == 1000000u && bootstrap_retry_delays[1] == 2000000u &&
+           bootstrap_retry_delays[2] == 4000000u, "package retries must wait 1, 2 and 4 seconds");
+}
 
 static void test_bootstrap_per_package_retry_recovers(void) {
     static char idx[1024];
@@ -45,17 +58,21 @@ static void test_bootstrap_per_package_retry_recovers(void) {
     g_payload_bytes = (const uint8_t *)CAPYPKG_TEST_PAYLOAD;
     g_payload_len = strlen(CAPYPKG_TEST_PAYLOAD);
     g_payload_rc = 0;
-    g_payload_fail_remaining = 2; /* fail twice, succeed on the third try */
+    g_payload_fail_remaining = 3;
+    bootstrap_retry_waits = 0;
 
     rc = capypkg_bootstrap_run(1, &installed, &failed);
     EXPECT(rc == INSTALL_PROFILE_OK,
            "per-package retry must recover after transient fetch failures");
     EXPECT(installed == 1, "recovered package must be counted installed");
     EXPECT(failed == 0, "recovered package must not be counted as failed");
-    EXPECT(g_payload_fetch_calls == 3,
-           "per-package retry must attempt the fetch exactly three times");
+    EXPECT(g_payload_fetch_calls == 4, "per-package retry must reach the fourth attempt");
+    expect_bootstrap_retry_backoff();
     EXPECT(vfs_path_exists(INSTALL_PROFILE_BOOTSTRAP_DONE),
            "recovered bootstrap must write the done marker");
+    EXPECT(!capypkg_bootstrap_pending(), "complete profile does not need to resume before login");
+    EXPECT(capypkg_bootstrap_clear_marker() == 0 && capypkg_bootstrap_pending(),
+           "an interrupted or reselected full profile must resume before login");
 }
 
 static void test_bootstrap_per_package_retry_caps_attempts(void) {
@@ -89,16 +106,20 @@ static void test_bootstrap_per_package_retry_caps_attempts(void) {
     g_payload_len = strlen(CAPYPKG_TEST_PAYLOAD);
     g_payload_rc = 0;
     g_payload_fail_remaining = 9; /* always fails within the retry budget */
+    bootstrap_retry_waits = 0;
 
     rc = capypkg_bootstrap_run(1, &installed, &failed);
     EXPECT(rc == INSTALL_PROFILE_ERR_STORAGE,
            "exhausted per-package retries must surface retryable storage error");
     EXPECT(installed == 0, "permanently failing package must not install");
     EXPECT(failed == 1, "permanently failing package must count once as failed");
-    EXPECT(g_payload_fetch_calls == 3,
-           "per-package retry must cap the fetch attempts at three");
+    EXPECT(g_payload_fetch_calls == 4, "per-package retries must stop after four attempts");
+    expect_bootstrap_retry_backoff();
+    EXPECT(!vfs_path_exists("/var/capypkg/retry.one/installed"),
+           "a failed package must not become active");
     EXPECT(!vfs_path_exists(INSTALL_PROFILE_BOOTSTRAP_DONE),
            "failed bootstrap must not write the done marker");
+    EXPECT(capypkg_bootstrap_pending(), "incomplete profile must resume before login");
 }
 
 static int g_bootstrap_reentry_calls;
@@ -185,13 +206,26 @@ static void test_bootstrap_single_flight_rejects_reentry(void) {
 static char g_bootstrap_begin_order[BOOTSTRAP_BEGIN_ORDER_MAX][CAPYPKG_NAME_MAX];
 static int g_bootstrap_begin_count;
 
+struct bootstrap_queue_trace {
+    const char *expected[2];
+    int count;
+};
+
 static void bootstrap_order_progress(enum capypkg_bootstrap_event event,
                                      const char *name, int index, int total,
                                      int rc, void *ctx) {
-    (void)index;
-    (void)total;
     (void)rc;
-    (void)ctx;
+    struct bootstrap_queue_trace *queue = ctx;
+    if (queue && event == CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_QUEUED) {
+        EXPECT(g_bootstrap_begin_count == 0, "publish queue before starting transfers");
+        EXPECT(queue->count < 2 && total == 2 && index == queue->count + 1,
+               "queue indices must describe the entire planned sweep");
+        if (queue->count < 2) {
+            EXPECT(name && strcmp(name, queue->expected[queue->count]) == 0,
+                   "queued package names must follow dependency order");
+        }
+        ++queue->count;
+    }
     if (event == CAPYPKG_BOOTSTRAP_EVENT_PACKAGE_BEGIN && name &&
         g_bootstrap_begin_count < BOOTSTRAP_BEGIN_ORDER_MAX) {
         strncpy(g_bootstrap_begin_order[g_bootstrap_begin_count], name,
@@ -216,6 +250,7 @@ static void test_bootstrap_installs_dependency_before_dependent(void) {
     int installed = 0;
     int failed = 0;
     int rc = 0;
+    struct bootstrap_queue_trace queue = { .expected = { "libfoo", "app" } };
     reset_state(1);
     reset_bootstrap_vfs_state();
     g_vfs_write_fail_path = NULL;
@@ -253,11 +288,12 @@ static void test_bootstrap_installs_dependency_before_dependent(void) {
     g_bootstrap_begin_count = 0;
 
     rc = capypkg_bootstrap_run_with_progress(1, &installed, &failed,
-                                             bootstrap_order_progress, NULL);
+                                             bootstrap_order_progress, &queue);
     EXPECT(rc == INSTALL_PROFILE_OK,
            "dependency-ordered sweep must complete");
     EXPECT(installed == 2 && failed == 0,
            "both dependency and dependent must install");
+    EXPECT(queue.count == 2, "publish each planned package exactly once");
     EXPECT(bootstrap_begin_index_of("libfoo") >= 0 &&
                bootstrap_begin_index_of("app") >= 0 &&
                bootstrap_begin_index_of("libfoo") <
@@ -306,6 +342,23 @@ static void test_bootstrap_custom_pulls_transitive_dependency(void) {
     g_payload_len = strlen(CAPYPKG_TEST_PAYLOAD);
     g_payload_rc = 0;
     g_bootstrap_begin_count = 0;
+
+    fs_write_text(INSTALL_PROFILE_PATH,
+                  "profile=custom\n"
+                  "bootstrap_repo_name=stable\n"
+                  "bootstrap_repo_url=https://example.com/modules-index.txt\n"
+                  "bootstrap_repo_signed=0\n"
+                  "bootstrap_install=app,missing\n");
+    rc = capypkg_bootstrap_run(1, &installed, &failed);
+    EXPECT(rc == INSTALL_PROFILE_ERR_STORAGE && installed == 0 && failed == 1,
+           "a CUSTOM profile with a missing selection must not activate partially");
+    EXPECT(capypkg_bootstrap_pending(), "missing selection must leave the profile pending");
+    fs_write_text(INSTALL_PROFILE_PATH,
+                  "profile=custom\n"
+                  "bootstrap_repo_name=stable\n"
+                  "bootstrap_repo_url=https://example.com/modules-index.txt\n"
+                  "bootstrap_repo_signed=0\n"
+                  "bootstrap_install=app\n");
 
     rc = capypkg_bootstrap_run_with_progress(1, &installed, &failed,
                                              bootstrap_order_progress, NULL);

@@ -169,7 +169,7 @@ int socket_accept(int fd, struct sockaddr_in *addr) {
   return -1;
 }
 
-int socket_connect(int fd, const struct sockaddr_in *addr) {
+int socket_connect_start(int fd, const struct sockaddr_in *addr) {
   struct socket *s = socket_get(fd);
   if (!s || !addr) return -1;
   s->remote_addr = *addr;
@@ -209,30 +209,57 @@ int socket_connect(int fd, const struct sockaddr_in *addr) {
       s->error = conn;
       return -1;
     }
-    s->protocol_data = (void *)(uintptr_t)conn;
-    if (socket_wait_for_tcp_state(conn, TCP_STATE_ESTABLISHED,
-                                  s->timeout_ms) != 0) {
-      tcp_close(conn);
-      s->protocol_data = NULL;
-      s->state = SOCK_STATE_ERROR;
-      s->error = -1;
-      return -1;
-    }
-    s->state = SOCK_STATE_CONNECTED;
-    sock_stats.connections++;
+    /* The TCP table can return slot zero. NULL means no TCP ownership. */
+    s->protocol_data = (void *)(uintptr_t)(conn + 1);
     return 0;
   }
+  return -1;
+}
+
+static int socket_tcp_id(const struct socket *s) {
+  return (int)(uintptr_t)s->protocol_data - 1;
+}
+
+int socket_connect_poll(int fd) {
+  struct socket *s = socket_get(fd);
+  if (!s) return -1;
+  if (s->state == SOCK_STATE_CONNECTED) return 1;
+  if (s->state != SOCK_STATE_CONNECTING || !s->protocol_data) return -1;
+  int state = tcp_connection_state(socket_tcp_id(s));
+  if (state == TCP_STATE_SYN_SENT) return 0;
+  if (state != TCP_STATE_ESTABLISHED) return -1;
+  s->state = SOCK_STATE_CONNECTED;
+  sock_stats.connections++;
+  return 1;
+}
+
+void socket_connect_retransmit(int fd) {
+  struct socket *s = socket_get(fd);
+  if (s && s->state == SOCK_STATE_CONNECTING && s->protocol_data) {
+    (void)tcp_retransmit_syn(socket_tcp_id(s));
+  }
+}
+
+int socket_connect(int fd, const struct sockaddr_in *addr) {
+  if (socket_connect_start(fd, addr) != 0) return -1;
+  struct socket *s = socket_get(fd);
+  if (s->type == SOCK_DGRAM) return 0;
+  int conn = socket_tcp_id(s);
+  if (socket_wait_for_tcp_state(conn, TCP_STATE_ESTABLISHED, s->timeout_ms) == 0 &&
+      socket_connect_poll(fd) == 1) return 0;
+  tcp_close(conn);
+  s->protocol_data = NULL;
+  s->state = SOCK_STATE_ERROR;
+  s->error = -1;
   return -1;
 }
 
 int socket_send(int fd, const void *buf, size_t len, int flags) {
   struct socket *s = socket_get(fd);
   if (!s || s->state != SOCK_STATE_CONNECTED) return -1;
-  (void)flags;
-
   if (s->type == SOCK_STREAM) {
-    int conn = (int)(uintptr_t)s->protocol_data;
-    if (socket_wait_for_tcp_state(conn, TCP_STATE_ESTABLISHED,
+    int conn = socket_tcp_id(s);
+    if ((flags & MSG_DONTWAIT) == 0 && socket_wait_for_tcp_state(conn, TCP_STATE_ESTABLISHED,
                                   s->timeout_ms) != 0) {
       s->error = -1;
       return -1;
@@ -270,10 +297,18 @@ int socket_send(int fd, const void *buf, size_t len, int flags) {
 int socket_recv(int fd, void *buf, size_t len, int flags) {
   struct socket *s = socket_get(fd);
   if (!s || s->state != SOCK_STATE_CONNECTED) return -1;
-  (void)flags;
-
   if (s->type == SOCK_STREAM) {
-    int conn = (int)(uintptr_t)s->protocol_data;
+    int conn = socket_tcp_id(s);
+    if (flags & MSG_DONTWAIT) {
+      if (tcp_available(conn) == 0u) {
+        int state = tcp_connection_state(conn);
+        if (state == TCP_STATE_CLOSE_WAIT) return 0;
+        return state == TCP_STATE_ESTABLISHED ? SOCKET_WOULD_BLOCK : -1;
+      }
+      int r = tcp_recv(conn, buf, len);
+      if (r > 0) sock_stats.bytes_received += (uint64_t)r;
+      return r;
+    }
     uint64_t start_us = x64_timebase_now_us ? x64_timebase_now_us() : 0ULL;
     uint64_t timeout_us = (uint64_t)s->timeout_ms * 1000ULL;
     uint64_t elapsed_us = 0ULL;
@@ -356,7 +391,7 @@ int socket_close(int fd) {
   if (!s) return -1;
 
   if (s->type == SOCK_STREAM && s->protocol_data) {
-    tcp_close((int)(uintptr_t)s->protocol_data);
+    tcp_close(socket_tcp_id(s));
   }
 
   if (s->recv_buf) { kfree(s->recv_buf); s->recv_buf = NULL; }
@@ -417,7 +452,7 @@ int socket_poll_ready(int fd, int events, uint32_t timeout_ms) {
   for (;;) {
     (void)net_stack_poll();
     if (s->type == SOCK_STREAM && s->protocol_data) {
-      int conn = (int)(uintptr_t)s->protocol_data;
+      int conn = socket_tcp_id(s);
       int state = tcp_connection_state(conn);
       if (tcp_available(conn) > 0 || state == TCP_STATE_CLOSED ||
           state == TCP_STATE_CLOSE_WAIT || state == TCP_STATE_TIME_WAIT) {
@@ -444,7 +479,7 @@ int socket_tcp_is_idle_established(int fd) {
     return 0;
   }
   (void)net_stack_poll();
-  return tcp_is_healthy_idle((int)(uintptr_t)s->protocol_data);
+  return tcp_is_healthy_idle(socket_tcp_id(s));
 }
 
 void socket_receive_packet(uint8_t protocol, uint32_t src_ip,

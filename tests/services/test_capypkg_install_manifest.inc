@@ -817,3 +817,50 @@ static void test_install_progress_fetcher_forwards_bytes(void) {
     EXPECT(g_obs_dl_total_last == (uint64_t)strlen(CAPYPKG_TEST_PAYLOAD),
            "final forwarded sample must equal the payload size");
 }
+
+static void test_prefetched_payload_preserves_signature_and_commit_gates(void) {
+    static const char name[] = "org.capyos.codecs.image-basic";
+    static const char target[] = "/var/capypkg/image-basic/payload.part00";
+    const uint8_t *payload = (const uint8_t *)CAPYPKG_TEST_PAYLOAD;
+    static char index[1024];
+    char hex[65], staging[CAPYPKG_PATH_MAX] = {0};
+    struct capypkg_prefetch job = {
+        .attempted = 1, .result = CAPYPKG_OK, .bytes = sizeof(CAPYPKG_TEST_PAYLOAD) - 1u,
+    };
+    reset_state(1);
+    compute_sha256_hex(payload, job.bytes, hex);
+    snprintf(index, sizeof(index), "name=%s\nversion=1.0.0\n"
+             "payload_url=https://example.com/module.bin\npayload_sha256=%s\n"
+             "signature_ed25519=%s\ninstall_root=/var/capypkg/image-basic\n---\n",
+             name, hex,
+             "abababababababababababababababababababababababababababababababab"
+             "abababababababababababababababababababababababababababababababab");
+    g_index_text = index;
+    g_index_rc = 0;
+    EXPECT(capypkg_fetch_index() == CAPYPKG_OK, "load signed staged-package fixture");
+    EXPECT(capypkg_available_get_at(0, &job.entry) == CAPYPKG_OK, "get package descriptor");
+    int path_rc = capypkg_prefetch_path(&job.entry, staging);
+    EXPECT(path_rc == 0, "build bounded staging path");
+    if (path_rc != 0) return;
+    const char *basename = strrchr(staging, '/');
+    EXPECT(basename && strlen(basename + 1) < 32u, "staging basename must fit the VFS");
+    fs_mkdir(CAPYPKG_DIR_UPDATES);
+    EXPECT(fs_write_bytes(staging, payload, job.bytes) == 0, "write staging fixture");
+    g_signature_rc = -1;
+    EXPECT(capypkg_install_prefetched(&job) == CAPYPKG_ERR_SIGNATURE,
+           "a matching streamed digest cannot bypass the publisher signature");
+    EXPECT(!fs_find(staging) && !fs_find(target) && !capypkg_installed_count(),
+           "signature rejection must discard staging and leave no installation");
+
+    g_signature_rc = 0;
+    EXPECT(fs_write_bytes(staging, payload, job.bytes) == 0, "recreate verified staging");
+    g_text_write_fail_path = CAPYPKG_DB_FILE;
+    g_text_write_fail_remaining = 1;
+    EXPECT(capypkg_install_prefetched(&job) == CAPYPKG_ERR_STORAGE && !fs_find(target),
+           "failed metadata commit must remove the promoted payload");
+
+    EXPECT(fs_write_bytes(staging, payload, job.bytes) == 0, "stage retry payload");
+    EXPECT(capypkg_install_prefetched(&job) == CAPYPKG_OK && fs_find(target),
+           "a verified long-name package must activate using payload.part00");
+    EXPECT(g_payload_fetch_calls == 0, "activation must use staging without fetching again");
+}

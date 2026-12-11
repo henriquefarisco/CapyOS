@@ -9,6 +9,8 @@
 #include "fs/buffer.h"
 #include "fs/capyfs.h"
 #include "fs/vfs.h"
+#include "memory/kmem.h"
+#include "services/capypkg_fetch_pool.h"
 #include "security/sha256.h"
 
 #include <string.h>
@@ -19,7 +21,11 @@ struct capyai_fg_asset {
     char sha256[65];
 };
 
+#ifdef CAPYOS_FUNCTIONGEMMA_PARALLEL_SMOKE
+#include "functiongemma_fixture_catalog.h"
+#else
 #include "capy_functiongemma_catalog.inc"
+#endif
 
 #define STORE_PARENT "/system/capyai"
 #define STORE_ROOT STORE_PARENT "/" CAPY_FG_CATALOG_DIR
@@ -75,6 +81,8 @@ static int read_exact(const char *path, void *out, size_t bytes)
 }
 
 #define STORE_BATCH_BYTES (16u * CAPYFS_BLOCK_SIZE)
+
+_Static_assert(CAPY_FG_PART_BYTES <= CAPYPKG_PAYLOAD_MAX, "Chunks fit the HTTPS pool limit");
 
 static int transfer_part_observed(struct file *file, void *buffer, size_t length,
                                   int writing, size_t part,
@@ -246,10 +254,32 @@ static int stage_capacity(struct file *pack, size_t first_missing, void *buffer)
     return CAPYAI_FG_STAGE_CAPACITY;
 }
 
-static int write_assets(struct file *pack, capyai_fg_fetch_fn fetch, void *ctx,
-                        void *buffer, int *ready, capyai_fg_progress_fn progress,
-                        capyai_fg_detail_progress_fn detail, void *progress_ctx)
+struct stage_request {
+    capyai_fg_fetch_fn fetch;
+    void *fetch_ctx;
+    const struct capyai_fg_https_source *https;
+    capyai_fg_progress_fn progress;
+    capyai_fg_detail_progress_fn detail;
+    void *progress_ctx;
+};
+
+typedef int (*stage_writer_fn)(struct file *pack, void *buffer, int *ready,
+                               const struct stage_request *request);
+
+static int invalidate_marker(int *ready)
 {
+    if (!*ready) return 0;
+    if (remove_file_if_present(STORE_READY) != 0 || sync_root() != 0) return -1;
+    *ready = 0;
+    return 0;
+}
+
+static int write_assets(struct file *pack, void *buffer, int *ready,
+                        const struct stage_request *request)
+{
+    capyai_fg_progress_fn progress = request->progress;
+    capyai_fg_detail_progress_fn detail = request->detail;
+    void *progress_ctx = request->progress_ctx;
     int checked_capacity = 0;
     for (size_t part = 0; part < ASSET_COUNT; ++part) {
         if (progress) progress(part, ASSET_COUNT, progress_ctx);
@@ -261,14 +291,13 @@ static int write_assets(struct file *pack, capyai_fg_fetch_fn fetch, void *ctx,
                 detail(part, ASSET_COUNT, CAPYAI_FG_PHASE_CHECK,
                        0u, asset->bytes, progress_ctx);
             }
-            if (load_asset(pack, part, buffer) == 0)
+            if (load_asset(pack, part, buffer) == 0) {
+                if (detail) detail(part, ASSET_COUNT, CAPYAI_FG_PHASE_DONE,
+                                   asset->bytes, asset->bytes, progress_ctx);
                 continue;
+            }
         }
-        if (*ready) {
-            if (remove_file_if_present(STORE_READY) != 0 || sync_root() != 0)
-                return CAPYAI_FG_STAGE_STORAGE;
-            *ready = 0;
-        }
+        if (invalidate_marker(ready) != 0) return CAPYAI_FG_STAGE_STORAGE;
         if (!checked_capacity) {
             const int rc = stage_capacity(pack, part, buffer);
             if (rc != CAPYAI_FG_STAGE_OK) return rc;
@@ -279,7 +308,7 @@ static int write_assets(struct file *pack, capyai_fg_fetch_fn fetch, void *ctx,
                    0u, asset->bytes, progress_ctx);
         }
         size_t bytes = 0;
-        if (fetch(ctx, asset->path, buffer, asset->bytes, &bytes) != 0)
+        if (request->fetch(request->fetch_ctx, asset->path, buffer, asset->bytes, &bytes) != 0)
             return CAPYAI_FG_STAGE_FETCH;
         if (detail) {
             detail(part, ASSET_COUNT, CAPYAI_FG_PHASE_VERIFY,
@@ -296,13 +325,12 @@ static int write_assets(struct file *pack, capyai_fg_fetch_fn fetch, void *ctx,
                                    CAPYAI_FG_PHASE_WRITE, detail,
                                    progress_ctx) != 0)
             return CAPYAI_FG_STAGE_STORAGE;
+        if (detail) detail(part, ASSET_COUNT, CAPYAI_FG_PHASE_DONE, bytes, bytes, progress_ctx);
     }
     return CAPYAI_FG_STAGE_OK;
 }
 
-static int stage_assets(capyai_fg_fetch_fn fetch, void *ctx, void *buffer,
-                        capyai_fg_progress_fn progress,
-                        capyai_fg_detail_progress_fn detail, void *progress_ctx)
+static int stage_assets(stage_writer_fn writer, void *buffer, const struct stage_request *request)
 {
     const struct super_block *root = vfs_root();
     if (!root || !root->bdev || root->bdev->block_size != CAPYFS_BLOCK_SIZE)
@@ -335,16 +363,15 @@ static int stage_assets(capyai_fg_fetch_fn fetch, void *ctx, void *buffer,
         (void)vfs_close(pack);
         return CAPYAI_FG_STAGE_STORAGE;
     }
-    const int written = write_assets(pack, fetch, ctx, buffer, &ready,
-                                     progress, detail, progress_ctx);
+    const int written = writer(pack, buffer, &ready, request);
     if (vfs_close(pack) != 0)
         return CAPYAI_FG_STAGE_STORAGE;
     if (written != CAPYAI_FG_STAGE_OK)
         return written;
     if (!ready) {
-        if (detail) {
-            detail(ASSET_COUNT, ASSET_COUNT, CAPYAI_FG_PHASE_SEAL,
-                   0u, 0u, progress_ctx);
+        if (request->detail) {
+            request->detail(ASSET_COUNT, ASSET_COUNT, CAPYAI_FG_PHASE_SEAL,
+                            0u, 0u, request->progress_ctx);
         }
         if (sync_root() != 0 ||
             publish_file(STORE_READY, CAPY_FG_CATALOG_ID, sizeof(CAPY_FG_CATALOG_ID) - 1) != 0)
@@ -363,19 +390,30 @@ size_t capyai_fg_store_buffer_bytes(void)
     return CAPY_FG_PART_BYTES;
 }
 
-int capyai_fg_store_stage_observed(capyai_fg_fetch_fn fetch, void *ctx, void *buffer,
-                                   size_t buffer_bytes, capyai_fg_progress_fn progress,
-                                   capyai_fg_detail_progress_fn detail,
-                                   void *progress_ctx)
+static int stage_locked(stage_writer_fn writer, void *buffer, size_t buffer_bytes,
+                        const struct stage_request *request)
 {
-    if (!fetch || !buffer || buffer_bytes < CAPY_FG_PART_BYTES)
+    if (!buffer || buffer_bytes < CAPY_FG_PART_BYTES)
         return CAPYAI_FG_STAGE_INVALID;
     if (__atomic_test_and_set(&stage_lock, __ATOMIC_ACQUIRE))
         return CAPYAI_FG_STAGE_BUSY;
-    const int rc = stage_assets(fetch, ctx, buffer, progress, detail, progress_ctx);
-    if (rc == CAPYAI_FG_STAGE_OK && progress) progress(ASSET_COUNT, ASSET_COUNT, progress_ctx);
+    const int rc = stage_assets(writer, buffer, request);
+    if (rc == CAPYAI_FG_STAGE_OK && request->progress)
+        request->progress(ASSET_COUNT, ASSET_COUNT, request->progress_ctx);
     __atomic_clear(&stage_lock, __ATOMIC_RELEASE);
     return rc;
+}
+
+int capyai_fg_store_stage_observed(capyai_fg_fetch_fn fetch, void *ctx, void *buffer,
+                                   size_t buffer_bytes, capyai_fg_progress_fn progress,
+                                   capyai_fg_detail_progress_fn detail, void *progress_ctx)
+{
+    if (!fetch) return CAPYAI_FG_STAGE_INVALID;
+    const struct stage_request request = {
+        .fetch = fetch, .fetch_ctx = ctx,
+        .progress = progress, .detail = detail, .progress_ctx = progress_ctx,
+    };
+    return stage_locked(write_assets, buffer, buffer_bytes, &request);
 }
 
 int capyai_fg_store_stage_progress(capyai_fg_fetch_fn fetch, void *ctx, void *buffer,
@@ -389,6 +427,217 @@ int capyai_fg_store_stage_progress(capyai_fg_fetch_fn fetch, void *ctx, void *bu
 int capyai_fg_store_stage(capyai_fg_fetch_fn fetch, void *ctx, void *buffer, size_t bytes)
 {
     return capyai_fg_store_stage_progress(fetch, ctx, buffer, bytes, NULL, NULL);
+}
+
+/* Workers share one pack handle on the calling task. Each owns one aligned
+ * region and coalesces writes to the same size as the sequential I/O path.
+ * Until all digests match, the pack has no published ready marker. */
+struct https_pack {
+    struct file *file;
+    const struct stage_request *request;
+    size_t verified;
+};
+
+struct https_part {
+    struct https_pack *pack;
+    size_t index;
+    size_t written;
+    size_t buffered;
+    uint8_t *buffer;
+    char url[320];
+};
+
+struct https_parts {
+    struct https_part parts[ASSET_COUNT];
+    struct capypkg_fetch_job jobs[ASSET_COUNT];
+    size_t missing[ASSET_COUNT];
+};
+
+static void part_progress(struct https_pack *pack, size_t part,
+                          enum capyai_fg_stage_phase phase, size_t bytes, size_t total)
+{
+    const struct stage_request *request = pack->request;
+    if (request->detail)
+        request->detail(part, ASSET_COUNT, phase, bytes, total, request->progress_ctx);
+}
+
+static void part_verified(struct https_pack *pack)
+{
+    const struct stage_request *request = pack->request;
+    ++pack->verified;
+    if (request->progress)
+        request->progress(pack->verified, ASSET_COUNT, request->progress_ctx);
+}
+
+static int part_reset(void *context)
+{
+    struct https_part *part = context;
+    /* A server may ignore Range and return 200. Rewind only this chunk. */
+    part->written = part->buffered = 0;
+    if (!part->buffer) part->buffer = kalloc(STORE_BATCH_BYTES);
+    return part->buffer ? 0 : -1;
+}
+
+static int part_flush(struct https_part *part)
+{
+    if (!part->buffered) return 0;
+    struct file *file = part->pack->file;
+    file->position = part_position(part->index) + part->written;
+    if (vfs_write(file, part->buffer, part->buffered) != (long)part->buffered)
+        return -1;
+    part->written += part->buffered;
+    part->buffered = 0;
+    return 0;
+}
+
+static int part_write(void *context, const uint8_t *data, size_t len)
+{
+    struct https_part *part = context;
+    while (len) {
+        size_t count = STORE_BATCH_BYTES - part->buffered;
+        if (count > len) count = len;
+        memcpy(part->buffer + part->buffered, data, count);
+        part->buffered += count;
+        data += count;
+        len -= count;
+        if (part->buffered == STORE_BATCH_BYTES && part_flush(part) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int part_finish(void *context, int keep)
+{
+    struct https_part *part = context;
+    int rc = 0;
+    if (keep) {
+        const size_t size = capyai_fg_assets[part->index].bytes;
+        rc = part->written + part->buffered == size ? part_flush(part) : -1;
+        if (!rc) part_verified(part->pack);
+    }
+    if (part->buffer) kfree(part->buffer);
+    part->buffer = NULL;
+    return rc;
+}
+
+static void part_download_progress(void *context, enum capypkg_fetch_state state,
+                                   size_t bytes, size_t total)
+{
+    static const enum capyai_fg_stage_phase phases[] = {
+        CAPYAI_FG_PHASE_CONNECT, CAPYAI_FG_PHASE_DOWNLOAD, CAPYAI_FG_PHASE_RETRY,
+        CAPYAI_FG_PHASE_VERIFY, CAPYAI_FG_PHASE_DONE, CAPYAI_FG_PHASE_FAILED,
+    };
+    struct https_part *part = context;
+    part_progress(part->pack, part->index, phases[state], bytes, total);
+}
+
+static int collect_missing_parts(struct https_pack *pack, void *buffer, int *ready,
+                                 struct https_parts *work, size_t *missing)
+{
+    uint64_t needed = 0, available = 0;
+    for (size_t i = 0; i < ASSET_COUNT; ++i)
+        part_progress(pack, i, CAPYAI_FG_PHASE_QUEUED, 0, capyai_fg_assets[i].bytes);
+    for (size_t i = 0; i < ASSET_COUNT; ++i) {
+        const size_t bytes = capyai_fg_assets[i].bytes;
+        if (pack->file->dentry->inode->size >= (uint64_t)part_position(i) + bytes) {
+            part_progress(pack, i, CAPYAI_FG_PHASE_CHECK, 0, bytes);
+            if (load_asset(pack->file, i, buffer) == 0) {
+                part_progress(pack, i, CAPYAI_FG_PHASE_DONE, bytes, bytes);
+                part_verified(pack);
+                continue;
+            }
+        }
+        if (invalidate_marker(ready) != 0) return CAPYAI_FG_STAGE_STORAGE;
+        work->missing[(*missing)++] = i;
+        needed += (bytes + CAPYFS_BLOCK_SIZE - 1u) / CAPYFS_BLOCK_SIZE;
+    }
+    if (!*missing) return CAPYAI_FG_STAGE_OK;
+    if (capyfs_bulk_free_blocks(pack->file, &available) != 0) return CAPYAI_FG_STAGE_STORAGE;
+    return needed + (8u * 1024u * 1024u) / CAPYFS_BLOCK_SIZE <= available ?
+           CAPYAI_FG_STAGE_OK : CAPYAI_FG_STAGE_CAPACITY;
+}
+
+static int download_missing_parts(struct https_pack *pack, void *buffer,
+                                  struct https_parts *work, size_t count)
+{
+    static const struct capypkg_fetch_ops ops = {
+        part_reset, part_write, part_finish, part_download_progress,
+    };
+    const struct capyai_fg_https_source *source = pack->request->https;
+    size_t jobs = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const size_t index = work->missing[i];
+        const struct capyai_fg_asset *asset = &capyai_fg_assets[index];
+        size_t bytes = 0;
+        int local = source->embedded ?
+                    source->embedded(source->ctx, asset->path, buffer, asset->bytes, &bytes) : 1;
+        if (local < 0) return CAPYAI_FG_STAGE_INTEGRITY;
+        if (!local) {
+            if (bytes != asset->bytes || !matches_digest(buffer, bytes, asset->sha256))
+                return CAPYAI_FG_STAGE_INTEGRITY;
+            pack->file->position = part_position(index);
+            if (transfer_part(pack->file, buffer, bytes, 1)) return CAPYAI_FG_STAGE_STORAGE;
+            part_progress(pack, index, CAPYAI_FG_PHASE_DONE, bytes, bytes);
+            part_verified(pack);
+            continue;
+        }
+
+        struct https_part *part = &work->parts[jobs];
+        *part = (struct https_part){ .pack = pack, .index = index };
+        if (source->url(source->ctx, asset->path, part->url, sizeof(part->url)) != 0)
+            return CAPYAI_FG_STAGE_FETCH;
+        work->jobs[jobs++] = (struct capypkg_fetch_job) {
+            .url = part->url, .sha256 = asset->sha256,
+            .expected_bytes = asset->bytes, .context = part,
+        };
+    }
+    capypkg_fetch_pool_run(work->jobs, jobs, source->workers, source->tls, &ops, source->observer);
+    int rc = CAPYAI_FG_STAGE_OK;
+    for (size_t i = 0; i < jobs; ++i) {
+        switch (work->jobs[i].result) {
+        case CAPYPKG_OK:
+            break;
+        case CAPYPKG_ERR_DIGEST:
+            if (rc != CAPYAI_FG_STAGE_STORAGE) rc = CAPYAI_FG_STAGE_INTEGRITY;
+            break;
+        case CAPYPKG_ERR_STORAGE:
+        case CAPYPKG_ERR_QUOTA:
+            rc = CAPYAI_FG_STAGE_STORAGE;
+            break;
+        default:
+            if (rc == CAPYAI_FG_STAGE_OK) rc = CAPYAI_FG_STAGE_FETCH;
+            break;
+        }
+    }
+    return rc;
+}
+
+static int write_assets_https(struct file *file, void *buffer, int *ready,
+                              const struct stage_request *request)
+{
+    struct https_pack pack = { .file = file, .request = request };
+    struct https_parts *work = kalloc(sizeof(*work));
+    if (!work) return CAPYAI_FG_STAGE_STORAGE;
+    size_t missing = 0;
+    int rc = collect_missing_parts(&pack, buffer, ready, work, &missing);
+    if (rc == CAPYAI_FG_STAGE_OK && missing)
+        rc = download_missing_parts(&pack, buffer, work, missing);
+    if (rc == CAPYAI_FG_STAGE_OK && pack.verified != ASSET_COUNT)
+        rc = CAPYAI_FG_STAGE_INTEGRITY;
+    kfree(work);
+    return rc;
+}
+
+int capyai_fg_store_stage_https(const struct capyai_fg_https_source *source,
+                                void *buffer, size_t buffer_bytes,
+                                capyai_fg_progress_fn progress,
+                                capyai_fg_detail_progress_fn detail, void *progress_ctx)
+{
+    if (!source || !source->url) return CAPYAI_FG_STAGE_INVALID;
+    const struct stage_request request = {
+        .https = source, .progress = progress, .detail = detail, .progress_ctx = progress_ctx,
+    };
+    return stage_locked(write_assets_https, buffer, buffer_bytes, &request);
 }
 
 int capyai_fg_store_open(struct capyai_fg_store_reader *reader, void *buffer,

@@ -31,6 +31,8 @@ from smoke_x64_auth import (
 )
 from smoke_x64_boot import require_builtin_music, smoke_first_boot, smoke_second_boot
 from smoke_x64_helpers import ensure_shell_after_login
+from smoke_x64_session import choose_free_port
+from smoke_x64_vmware_framebuffer import capture_frame
 from smoke_x64_vmware_installer_contract import (
     RECOVERY_KEY_RE,
     exact_extent_size_mib,
@@ -421,6 +423,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--user", default="admin")
     parser.add_argument("--password", default="vmware-installer-pass")
     parser.add_argument("--module-profile", choices=("basic", "full", "custom"), default="basic")
+    parser.add_argument("--modules-index-url", default="")
+    parser.add_argument("--network", choices=("nat", "hostonly"), default="nat")
+    parser.add_argument("--capture-download-ui", action="store_true")
     parser.add_argument("--require-module-install", action="store_true")
     parser.add_argument("--require-desktop-after-login", action="store_true")
     parser.add_argument("--require-builtin-music", action="store_true")
@@ -482,6 +487,26 @@ def start_console(
     console = VmwareConsole(vmrun, vmx, pipe_name, log_path, secrets=secrets, verbose=verbose)
     console.start()
     return console
+
+
+def capture_download_ui(console: VmwareConsole, port: int,
+                        output: Path, stop: threading.Event) -> None:
+    captures = (("packages", "Installing modules"), ("model", "FunctionGemma"))
+    for name, heading in captures:
+        while not stop.wait(0.05):
+            lines = console.text().replace("\r", "")
+            _, found, panel = lines.rpartition(f"\n{heading}\n")
+            if not found or "Workers: 4/4" not in panel or not re.search(
+                r"Rate: [1-9]\d* (?:KiB|B)/s\s+ETA: \d", panel
+            ):
+                continue
+            path = output / f"download-{name}.png"
+            try:
+                capture_frame(port, path)
+                print(f"[info] VMware screenshot: {path}", flush=True)
+            except (OSError, RuntimeError) as exc:
+                print(f"[err] VMware screen capture: {exc}", flush=True)
+            break
 
 
 def reset_evidence_output(path: Path) -> None:
@@ -546,7 +571,7 @@ def main() -> int:
         vmx_text = render_scratch_vmx(
             display_name=f"CapyOS Installer {run_id}", iso_path=iso,
             target_descriptor=target_descriptor, guard_descriptor=guard_descriptor,
-            pipe_name=pipe_name, boot_from="cdrom",
+            pipe_name=pipe_name, boot_from="cdrom", network=args.network,
         )
         write_vmx(vmx, vmx_text)
         installer = start_console(vmrun, vmx, pipe_name, installer_log, verbose=False)
@@ -593,19 +618,28 @@ def main() -> int:
         )
         if selected_index != 1:
             raise RuntimeError("VMware target VMDK was not the first eligible disk")
+        capture_port = choose_free_port() if args.capture_download_ui else None
         write_vmx(vmx, render_scratch_vmx(
             display_name=f"CapyOS Installer {run_id}", iso_path=iso,
             target_descriptor=target_descriptor, guard_descriptor=guard_descriptor,
-            pipe_name=pipe_name, boot_from="hdd",
+            pipe_name=pipe_name, boot_from="hdd", network=args.network,
+            capture_port=capture_port,
         ))
         boot1 = start_console(vmrun, vmx, pipe_name, boot1_log, secrets=(recovery_key,), verbose=args.verbose)
         marker_written = False
         marker_session_used = False
+        stop_capture = threading.Event()
+        capture = None
+        if capture_port is not None:
+            capture = threading.Thread(target=capture_download_ui,
+                                       args=(boot1, capture_port, artifact_root, stop_capture), daemon=True)
+            capture.start()
         try:
             setup_result = maybe_run_first_boot_setup(
                 boot1, args.step_timeout, args.user, args.password, "us",
                 volume_key=recovery_key, module_profile=args.module_profile,
                 require_interactive=True,
+                modules_index_url=args.modules_index_url,
             )
             if setup_result != "rebooted":
                 mode = login(boot1, args.step_timeout, args.user, args.password, allow_desktop=True)
@@ -616,6 +650,9 @@ def main() -> int:
                 smoke_first_boot(boot1, args.step_timeout, args.user, args.password, "persist-ok")
                 marker_written = True
         finally:
+            stop_capture.set()
+            if capture:
+                capture.join()
             boot1.stop()
         if args.require_module_install:
             boot1_text = boot1_log.read_text(encoding="latin-1", errors="replace")
@@ -679,7 +716,7 @@ def main() -> int:
             "secure_boot": "disabled",
             "vcpu_count": "2",
             "memory_mib": "1024",
-            "network": "nat-e1000",
+            "network": f"{args.network}-e1000",
             "iso_artifact": iso.name,
             "iso_sha256": iso_sha256_before,
             "iso_sha256_before": iso_sha256_before,

@@ -34,6 +34,11 @@
 #include "services/capypkg_runtime.h"
 #include "services/service_manager.h"
 
+#ifdef CAPYOS_PARALLEL_INSTALL_SMOKE
+#define CAPYOS_PARALLEL_INSTALL_INDEX
+#include "parallel_install_fixture.h"
+#endif
+
 extern uint64_t pit_ticks(void);
 
 #if !defined(CAPYOS_PROFILE_CORE_ONLY)
@@ -283,6 +288,18 @@ static void capypkg_runtime_log_fetch_failure(const char *url, int http_rc,
 static int capypkg_runtime_fetch_text(const char *url, char *buffer,
                                       size_t buffer_size, size_t *out_len) {
   struct http_response resp = {0};
+#ifdef CAPYOS_PARALLEL_INSTALL_SMOKE
+  if (url && __builtin_strlen(url) == sizeof(parallel_install_index_url) - 1u &&
+      __builtin_memcmp(url, parallel_install_index_url, sizeof(parallel_install_index_url)) == 0 &&
+      buffer && buffer_size >= sizeof(parallel_install_index)) {
+    for (size_t i = 0; i < sizeof(parallel_install_index); ++i)
+      buffer[i] = parallel_install_index[i];
+    if (out_len) *out_len = sizeof(parallel_install_index) - 1u;
+    return 0;
+  }
+  /* Keep the lab fixture isolated from the pinned production catalogs. */
+  return -1;
+#endif
   if (capypkg_local_bundle_fetch_text(url, buffer, buffer_size, out_len) == 0) {
     return 0;
   }
@@ -404,6 +421,7 @@ void kernel_capypkg_bind_runtime_adapters(void) {
   capypkg_set_text_fetcher(capypkg_runtime_fetch_text);
   capypkg_set_bytes_fetcher(capypkg_runtime_fetch_bytes);
   capypkg_set_bytes_fetcher_progress(capypkg_runtime_fetch_bytes_progress);
+  capypkg_bootstrap_set_prefetcher(kernel_capypkg_prefetch);
   /* Bind the audited verifier and the public half of the dedicated offline
    * CapyPKG publisher key. Package trust is intentionally separate from the
    * update-agent and release-checksum keys. */

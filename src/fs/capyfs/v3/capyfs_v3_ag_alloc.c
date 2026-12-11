@@ -83,11 +83,17 @@ static int ag_read_bmap_verified(struct capyfs_v3_mount *mnt,
     return 0;
 }
 
+static uint64_t ag_bitmap_word(const uint8_t *bmap, uint32_t index) {
+    uint64_t word;
+    /* Buffer-cache data is a byte array and need not be 64-bit aligned. */
+    __builtin_memcpy(&word, bmap + (size_t)index * sizeof(word), sizeof(word));
+    return word;
+}
+
 static void ag_rebuild_summary(struct capy_ag_header_v3 *hdr, const uint8_t *bmap) {
-    const uint64_t *words = (const uint64_t *)bmap;
     v3_memzero(hdr->summary_l1, sizeof(hdr->summary_l1));
     for (uint32_t w = 0; w < 512u; ++w) {
-        if (~words[w] != 0ULL) {
+        if (~ag_bitmap_word(bmap, w) != 0ULL) {
             hdr->summary_l1[w / 64u] |= (1ULL << (w % 64u));
         }
     }
@@ -109,7 +115,6 @@ static int ag_try_alloc_in_ag(struct capyfs_v3_mount *mnt, uint32_t ag_id,
         return -1;
     }
 
-    uint64_t *words = (uint64_t *)bh->data;
     uint32_t best_start = 0xFFFFFFFFu;
     uint32_t best_len = 0u;
 
@@ -119,7 +124,7 @@ static int ag_try_alloc_in_ag(struct capyfs_v3_mount *mnt, uint32_t ag_id,
             uint32_t bit = (uint32_t)__builtin_ctzll(l1);
             l1 &= (l1 - 1ULL);
             uint32_t widx = s * 64u + bit;
-            uint64_t free_mask = ~words[widx];
+            uint64_t free_mask = ~ag_bitmap_word(bh->data, widx);
             if (free_mask == 0ULL) continue;
             uint32_t first_b = widx * 64u + (uint32_t)__builtin_ctzll(free_mask);
             if (first_b >= hdr->span_blocks) continue;
