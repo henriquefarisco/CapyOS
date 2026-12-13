@@ -23,6 +23,7 @@
 #include "drivers/usb/usb_hid.h"
 #include "fs/vfs.h"
 #include "kernel/log/klog.h"
+#include "kernel/scheduler.h"
 #include "services/service_manager.h"
 #include "services/service_runner.h"
 #include "services/update_agent.h"
@@ -235,16 +236,14 @@ void kernel_schedule_background_boot_work(int shell_runtime_ready) {
 }
 
 void kernel_service_poll(void) {
-  uint64_t now_ticks = pit_ticks();
-  /* M4 phase 1: route through the service-runner so the same step()
-   * counter is updated whether we are still cooperative (this path)
-   * or already preemptive (phase 8 will dispatch the runner task body
-   * directly). The runner step itself drives both service_manager and
-   * work_queue polls, so behaviour is preserved bit-for-bit. */
+  if (service_runner_is_scheduled()) return;
   service_runner_init();
-  (void)service_runner_step(now_ticks);
+  (void)service_runner_step(pit_ticks());
 }
 
 void x64_kernel_runtime_poll_background(void) {
+  /* GPU/USB probes and update I/O can wait on hardware. The runner keeps
+   * the same BSP owner while returning CPU time to the desktop each tick. */
+  if (scheduler_running() && task_current()) service_runner_schedule();
   kernel_service_poll();
 }

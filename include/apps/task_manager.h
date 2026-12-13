@@ -17,6 +17,7 @@ enum task_manager_view {
   TASK_MANAGER_VIEW_SERVICES = 0,
   TASK_MANAGER_VIEW_TASKS = 1,
   TASK_MANAGER_VIEW_PROCESSES = 2,
+  TASK_MANAGER_VIEW_CONTAINERS = 3,
 };
 
 struct task_manager_app {
@@ -29,6 +30,7 @@ struct task_manager_app {
 };
 
 void task_manager_open(void);
+void task_manager_open_view(enum task_manager_view view);
 void task_manager_refresh(struct task_manager_app *app);
 void task_manager_paint(struct task_manager_app *app);
 void task_manager_restart_selected(struct task_manager_app *app);
@@ -37,11 +39,11 @@ void task_manager_set_view(struct task_manager_app *app,
 
 /* Post-M5 W2: per-frame tick. Must be called once per
  * `desktop_run_frame` (the desktop's main loop). When the Task
- * Manager window is open the tick advances `refresh_tick`, detects
+ * Manager window is open the tick detects
  * snapshot changes, and invalidates the window so the next compositor
  * render re-paints from fresh `task_iter` / `process_iter` /
  * `service_manager` data. An unchanged view still refreshes every
- * `TASK_MANAGER_AUTO_REFRESH_FRAMES` frames.
+ * half second. `refresh_tick` records the last refresh at 100 Hz.
  *
  * No-op when Task Manager is closed. Safe to call before any
  * window has ever been opened. */

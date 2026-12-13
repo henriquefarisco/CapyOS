@@ -9,14 +9,14 @@
  * instruction.
  */
 #include "arch/x86_64/tss.h"
+#include "arch/x86_64/cpu_local.h"
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "arch/x86_64/interrupts.h" /* shares g_gdt via interrupts.c */
 
-/* The boot TSS lives in this TU. Single-CPU for now; an SMP step
- * will replace this with a per-CPU array indexed by APIC ID. */
+/* APs bind their own TSS during native startup. */
 static struct tss g_boot_tss;
 static int g_tss_loaded = 0;
 
@@ -79,16 +79,21 @@ uint64_t tss_descriptor_high(uint64_t base) {
     return (base >> 32) & 0xFFFFFFFFull;
 }
 
+static struct tss *tss_current(void) {
+    struct tss *tss = cpu_local_current()->tss;
+    return tss ? tss : &g_boot_tss;
+}
+
 void tss_set_rsp0(uint64_t rsp0) {
-    g_boot_tss.rsp0 = rsp0;
+    tss_current()->rsp0 = rsp0;
 }
 
 uint64_t tss_get_rsp0(void) {
-    return g_boot_tss.rsp0;
+    return tss_current()->rsp0;
 }
 
 uint64_t tss_get_ist1(void) {
-    return g_boot_tss.ist1;
+    return tss_current()->ist1;
 }
 
 void tss_init(uint64_t rsp0) {

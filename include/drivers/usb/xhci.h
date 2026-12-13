@@ -198,6 +198,8 @@ struct usb_device {
 };
 
 /* Function prototypes */
+struct pci_device;
+int xhci_attach(struct xhci_controller *xhci, const struct pci_device *device);
 int xhci_find(struct xhci_controller *xhci);
 int xhci_init(struct xhci_controller *xhci);
 int xhci_reset(struct xhci_controller *xhci);

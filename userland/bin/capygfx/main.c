@@ -231,6 +231,46 @@ static void compose(void) {
 }
 #endif /* !CAPYOS_HAVE_CAPYBROWSER_CORE */
 
+#ifdef CAPYGFX_DESKTOP_LOAD_SMOKE
+static int load_smoke_child(void) {
+  /* The VM gate checks that CoW writes and a demand-paged stack survive
+   * migration from the faulting AP back to the BSP page-fault handler. */
+  volatile uint8_t stack_pages[80u * 1024u];
+  uint32_t val = 1u;
+  const unsigned samples = sizeof(stack_pages) / 4096u;
+  for (unsigned i = 0; i < samples; ++i) stack_pages[i * 4096u] = (uint8_t)(i + 1);
+  for (unsigned cycle = 0; cycle < 30; ++cycle) {
+    for (unsigned i = 0; i < 2000000u; ++i) {
+      val = val * 1664525u + stack_pages[(i % samples) * 4096u];
+    }
+    capy_yield();
+  }
+  for (unsigned i = 0; i < samples; ++i) {
+    if (stack_pages[i * 4096u] != i + 1u) return 1;
+  }
+  return val == 1u;
+}
+
+static int workers[3];
+
+static int load_smoke_start_workers(void) {
+  for (unsigned i = 0; i < 3; ++i) {
+    workers[i] = capy_fork();
+    if (workers[i] == 0) capy_exit(load_smoke_child());
+    if (workers[i] < 0) return -1;
+  }
+  return 0;
+}
+void capygfx_load_smoke_join_workers(void) {
+  for (unsigned i = 0; i < 3; ++i) {
+    int status = -1;
+    if (capy_wait((unsigned)workers[i], &status) != workers[i] || status != 0)
+      fail("SMP user worker status");
+  }
+  cb_print("[desktop-load] Ring-3 workers completed\n");
+}
+#endif
+
 int main(int rank) {
   int win;
   struct capy_gfx_event ev;
@@ -245,6 +285,10 @@ int main(int rank) {
 #endif
 #endif
   (void)rank;
+
+#ifdef CAPYGFX_DESKTOP_LOAD_SMOKE
+  if (load_smoke_start_workers() != 0) fail("start load workers");
+#endif
 
   win = capy_window_create("CapyBrowser Static", CAPYGFX_W, CAPYGFX_H);
   if (win <= 0) fail("window_create");

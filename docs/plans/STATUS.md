@@ -1,13 +1,11 @@
 # CapyOS — Status executivo
 
-**Release publicada `0.15.0+20261210` (2026-12-10):** conclui a **Etapa 12 + 12B** com a engine JS sandboxed `CapyJS` + bridge DOM/mídia em `CapyBrowser v0.8.0`, codecs GIF87a/89a e vídeo `Y4M/MJPEG/AVI-MJPEG/GIF animado` em `CapyCodecs v0.2.0`, e runtime gráfico `capygfx` em produção com busca progressiva de CSS externo, imagens até `1024x1024`, `data:image/` Base64 e reprodução nativa `<video>`, validados em host (`make test`), QEMU e **VMware Workstation 26.0.1**. Anteriormente entregues em `0.13.x`/`0.14.0`: `CapyFS v3` (`CPY3`), `CapyAI v0.3.1`, `CapyUI v2.28.0`, ACPI/EC/S3 em QEMU e stack WiFi 802.11 (`RTL8821CE`, pendências físicas de WiFi OTA e bateria física documentadas).
-
-**Reestruturação do Roadmap 1.0 (2026-12-10 — pré-Etapa 13):** o snapshot anterior foi arquivado em [`historical/capyos-master-plan-pre-autonomous-1.0.md`](historical/capyos-master-plan-pre-autonomous-1.0.md). Todo acoplamento com sistemas externos (ABI/kernel/rootfs Linux, Wayland, Mesa, Windows/macOS) foi removido até o **CapyOS 1.0**: as **Etapas 13–17** focam em downloads paralelos no instalador com UI de fila detalhada (Etapa 13), SMP + containers por aplicação + reserva obrigatória anti-travamento para Core e Desktop (Etapa 14), compositor nativo acelerado `CapyDisplay 2.0` como fundação para `CapyUI` estilo macOS (Etapa 15), ecossistema nativo `CapyLang`/SDK v1/`CapyBenchmark` (Etapa 16) e hardening 1.0 (Etapa 17). Tradutores opcionais em userland (`CapyLX`/`CapyWX`) vivem isolados no **Horizonte Pós-1.0**.
-[Notas 0.15.0+20261210](../releases/capyos-0.15.0+20261210.md) |
-[Evidência 12B](../operations/etapa12b-browser-rich-media-video-20261210.md) |
+**Release publicada `0.16.0+20261213` (2026-12-13):** conclui a **Etapa 14** e consolida a **Etapa 13** do instalador paralelo: downloads HTTPS com 4 workers, SHA-256 incremental e retomada via HTTP Range no primeiro boot; SMP x86-64 real (`MADT`/`LAPIC`/`IOAPIC`/IPIs) com filas por CPU e execução Ring-3 nos APs; 4 tiers QoS (`CORE_CRITICAL`, `DESKTOP_INTERACTIVE`, `APP_CONTAINER`, `BACKGROUND_WORKER`) com reserva física obrigatória no PMM para Core (`Tier 0`) e Desktop (`Tier 1`); isolamento por aplicativo em containers `capy-container-v1` com cotas de RAM/CPU/FDs/janelas, `capy_mmap`/`capy_munmap`/`capy_brk`/`capy_kill`, OOM seletivo, watchdog de heartbeat e **Forçar Encerramento** (`Ctrl+Alt+Esc` ou aba **Containers** no Gerenciador de Tarefas do `CapyUI v2.29.0`) com recuperação integral de recursos em `< 2 ms`. Validado em host (`make test` com ASan/UBSan + `test-container-quotas` + `test-smp-scheduler`), QEMU/KVM e **VMware Workstation 26.0.1**.
+[Notas 0.16.0+20261213](../releases/capyos-0.16.0+20261213.md) |
+[Aceite Etapa 14 (Containers & Anti-Travamento)](../operations/etapa14-containers-antifreeze-20261213.md) |
 [Master Plan 1.0 Autônomo](active/capyos-master-plan.md).
 
-**Data:** 2026-12-11 | **Versao alvo:** `0.15.0+20261210` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop moderno (autonomo, estilo macOS via CapyUI)
+**Data:** 2026-12-13 | **Versao alvo:** `0.16.0+20261213` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop moderno (autonomo, estilo macOS via CapyUI)
 
 > **Fonte de verdade:** [`active/capyos-master-plan.md`](active/capyos-master-plan.md).
 > **Implementação finalizada (alpha.93):**
@@ -25,6 +23,30 @@
 ---
 
 ## Progresso global
+
+- **Etapa 14 concluída e validada em QEMU e VMware (2026-12-13).**
+  Containers `capy-container-v1`, reservas físicas obrigatórias de Core (`Tier 0`)
+  e Desktop (`Tier 1`) no PMM, cotas de RAM/CPU/FDs/janelas, OOM seletivo,
+  detector de travamento, `Ctrl+Alt+Esc` e aba **Containers** do `CapyUI v2.29.0`
+  passaram nos gates host ASan/UBSan (`test-container-quotas`, `test-smp-scheduler`),
+  no teste hostil anti-travamento (cursor `12.79 ms` / paint `2.73 ms` / force-kill
+  `1.888 us` em QEMU; cursor `6.46 ms` / paint `2.00 ms` / force-kill `37 us` no
+  VMware, `0` vazamentos) e nos gates multicore HTTP + 10 apps + áudio (`cursor 10.96 ms`
+  em QEMU, `5.51 ms` no VMware). [Evidência consolidada](../operations/etapa14-containers-antifreeze-20261213.md).
+
+- **Escalonamento SMP de kernel e Ring-3 validado (2026-12-13).** QEMU/KVM e
+  VMware com quatro vCPUs concluíram 51 trabalhos de kernel por VM com
+  migração entre filas. O navegador e os processos de teste executaram
+  em Ring-3 nos três APs, com chamadas de sistema no BSP. Os testes abriram
+  os dez aplicativos do menu, renderizaram páginas locais e via HTTP e reproduziram
+  a playlist. Nas três inicializações HTTP por ambiente, os máximos de
+  intervalo do cursor sintético e duração da pintura foram 10,563 ms e
+  13,554 ms no QEMU e 4,581 ms e 6,811 ms no VMware. A carga prolongada
+  continua pendente. [Procedimento e evidências](../operations/etapa14-escalonamento-multicore-20261212.md).
+
+- **Etapa 14 iniciada com SMP x86-64 (2026-12-11).** O kernel descobre os APs
+  pelo MADT e confirma a inicialização por IPI. O boot com 2 e 4 vCPUs passou
+  no QEMU e no VMware. [Procedimento e evidências](../operations/etapa14-smp-x86-64-20261211.md).
 
 - **Etapa 13 do instalador validada em QEMU e VMware (2026-12-11).** O primeiro boot
   provisiona os pacotes e os 149 chunks do CapyAI com quatro workers HTTPS por padrão,

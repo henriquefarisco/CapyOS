@@ -24,6 +24,7 @@
 
 #include "kernel/syscall_gfx.h"
 #include "kernel/syscall.h"
+#include "kernel/container.h"
 #include "kernel/process.h"
 
 #include <stddef.h>
@@ -82,6 +83,21 @@ static int gfx_resolve_owned(uint64_t handle, uint32_t pid) {
 /* Current process pid, or 0 when there is no process context (kernel thread).
  * pid 0 never owns a window, so a context-less caller fails every ownership
  * check fail-closed. */
+static uint32_t gfx_owner_window_count(uint32_t pid) {
+  uint32_t count = 0u;
+  for (size_t i = 0u; i < GFX_MAX_HANDLES; ++i) {
+    if (g_handles[i].in_use && g_handles[i].owner_pid == pid) count++;
+  }
+  return count;
+}
+
+static uint64_t gfx_tick_now(void) {
+  extern uint64_t apic_timer_ticks(void);
+  uint64_t t = apic_timer_ticks();
+  uint64_t ct = container_current_tick();
+  return ct > t ? ct : t;
+}
+
 static uint32_t gfx_current_pid(void) {
   struct process *proc = process_current();
   return proc ? proc->pid : 0u;
@@ -131,6 +147,15 @@ int64_t sys_window_create(struct syscall_frame *f) {
     return -1;
   if (g_ops == NULL || g_ops->win_create == NULL) return -1;
 
+  struct process *proc = process_current();
+  uint32_t cid = proc ? proc->container_id : 0u;
+  uint32_t owned = gfx_owner_window_count(pid);
+  if (cid != 0u &&
+      (!container_check_cap(cid, CONTAINER_CAP_GFX) ||
+       !container_check_window_limit(cid, owned))) {
+    return -1;
+  }
+
   for (i = 0u; i < GFX_MAX_HANDLES; ++i) {
     if (!g_handles[i].in_use) break;
   }
@@ -143,6 +168,8 @@ int64_t sys_window_create(struct syscall_frame *f) {
   g_handles[i].in_use = 1;
   g_handles[i].owner_pid = pid;
   g_handles[i].backend_id = backend_id;
+  container_set_window_count(pid, owned + 1u);
+  container_record_heartbeat(pid, gfx_tick_now());
   return (int64_t)(i + 1u); /* public handle = index + 1 */
 }
 
@@ -210,6 +237,7 @@ int64_t sys_window_poll_event(struct syscall_frame *f) {
   if (user_out == NULL) return -1;
   if (g_ops == NULL || g_ops->poll_event == NULL) return -1;
 
+  container_record_heartbeat(pid, gfx_tick_now());
   gfx_event_clear(&ev);
   r = g_ops->poll_event(g_handles[idx].backend_id, &ev);
   if (r == 1) {
@@ -229,6 +257,7 @@ int64_t sys_window_present(struct syscall_frame *f) {
   idx = gfx_resolve_owned(handle, pid);
   if (idx < 0) return -1;
   if (g_ops == NULL || g_ops->win_present == NULL) return -1;
+  container_record_heartbeat(pid, gfx_tick_now());
   g_ops->win_present(g_handles[idx].backend_id);
   return 0;
 }
@@ -246,6 +275,7 @@ int64_t sys_window_destroy(struct syscall_frame *f) {
   g_handles[idx].in_use = 0;
   g_handles[idx].owner_pid = 0u;
   g_handles[idx].backend_id = 0;
+  container_set_window_count(pid, gfx_owner_window_count(pid));
   return 0;
 }
 
@@ -263,6 +293,7 @@ void syscall_gfx_release_owner(uint32_t pid) {
       g_handles[i].backend_id = 0;
     }
   }
+  container_set_window_count(pid, 0u);
 }
 
 int syscall_gfx_focus_owner(uint32_t pid) {

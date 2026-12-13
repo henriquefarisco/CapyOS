@@ -295,6 +295,9 @@ void vmm_init(void) {
   vmm_global_stats.user_mapped_pages = 0;
   vmm_global_stats.page_faults = 0;
   vmm_global_stats.cow_faults = 0;
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+  pmm_configure_default_tier_reserves();
+#endif
 }
 
 struct vmm_address_space *vmm_create_address_space(void) {
@@ -393,6 +396,17 @@ struct vmm_address_space *vmm_clone_address_space(
   struct vmm_address_space *dst = vmm_create_address_space();
   if (!dst) return NULL;
 
+  /* Carry pending anonymous mappings as well as the resident PTEs.
+   * A child may fault on an untouched page immediately after fork. */
+  for (const struct vmm_anon_region *region = src->anon_regions; region;
+       region = region->next) {
+    size_t pages = (region->end - region->start) / VMM_PAGE_SIZE;
+    if (vmm_register_anon_region(dst, region->start, pages, region->flags) != 0) {
+      vmm_destroy_address_space(dst);
+      return NULL;
+    }
+  }
+
   /* Walk the lower half (user space) only. Kernel half was already
    * shared by vmm_create_address_space. */
   uint64_t *src_pml4 = src->pml4_virt;
@@ -463,7 +477,11 @@ static int clone_pt_into(uint64_t *dst, uint64_t *src, int level) {
      * with no CoW flag flip; the kernel does not currently install
      * user huge pages so this branch is mostly defensive. */
     uint64_t frame_phys = s & VMM_PTE_PHYS_MASK;
-    pmm_frame_refcount_inc(frame_phys);
+    if (s & VMM_PAGE_USER) {
+      /* An untracked resident page has one owner before the clone. */
+      if (!pmm_frame_refcount_get(frame_phys)) pmm_frame_refcount_inc(frame_phys);
+      pmm_frame_refcount_inc(frame_phys);
+    }
 
     if ((s & VMM_PAGE_USER) && (s & VMM_PAGE_WRITE) && !(s & VMM_PAGE_HUGE)) {
       /* Writable 4 KiB user mapping - this is a CoW candidate. Flip
@@ -716,6 +734,40 @@ int vmm_unmap_range(struct vmm_address_space *as, uint64_t virt, size_t count) {
   for (size_t i = 0; i < count; i++) {
     vmm_unmap_page(as, virt + i * VMM_PAGE_SIZE);
   }
+  return 0;
+}
+
+int vmm_unmap_anon_pages(struct vmm_address_space *as, uint64_t start,
+                         size_t page_count) {
+  if (!as || page_count == 0u) return -1;
+  uint64_t prev_cr3 = vmm_enter_kernel_tables();
+  uint64_t *pml4 = as->pml4_virt;
+  for (size_t p = 0; p < page_count; ++p) {
+    uint64_t va = start + (uint64_t)p * VMM_PAGE_SIZE;
+    uint32_t pml4_idx = (va >> 39) & 0x1FFu;
+    uint32_t pdpt_idx = (va >> 30) & 0x1FFu;
+    uint32_t pd_idx = (va >> 21) & 0x1FFu;
+    uint32_t pt_idx = (va >> 12) & 0x1FFu;
+    if (!(pml4[pml4_idx] & VMM_PAGE_PRESENT) ||
+        !(pml4[pml4_idx] & VMM_PAGE_USER)) continue;
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)(pml4[pml4_idx] & VMM_PTE_PHYS_MASK);
+    if (!(pdpt[pdpt_idx] & VMM_PAGE_PRESENT) || (pdpt[pdpt_idx] & VMM_PAGE_HUGE) ||
+        !(pdpt[pdpt_idx] & VMM_PAGE_USER)) continue;
+    uint64_t *pd = (uint64_t *)(uintptr_t)(pdpt[pdpt_idx] & VMM_PTE_PHYS_MASK);
+    if (!(pd[pd_idx] & VMM_PAGE_PRESENT) || (pd[pd_idx] & VMM_PAGE_HUGE) ||
+        !(pd[pd_idx] & VMM_PAGE_USER)) continue;
+    uint64_t *pt = (uint64_t *)(uintptr_t)(pd[pd_idx] & VMM_PTE_PHYS_MASK);
+    uint64_t old_pte = pt[pt_idx];
+    if ((old_pte & VMM_PAGE_PRESENT) && (old_pte & VMM_PAGE_USER)) {
+      uint64_t phys = old_pte & VMM_PTE_PHYS_MASK;
+      pt[pt_idx] = 0u;
+      uint16_t rc = pmm_frame_refcount_get(phys);
+      if (rc == 0u || pmm_frame_refcount_dec(phys) == 0u) pmm_free_page(phys);
+      if (as->rss_pages > 0u) as->rss_pages--;
+      invlpg(va);
+    }
+  }
+  vmm_leave_kernel_tables(prev_cr3);
   return 0;
 }
 

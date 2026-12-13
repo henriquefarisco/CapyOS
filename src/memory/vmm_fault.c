@@ -9,6 +9,8 @@
 #include "memory/vmm_cow.h"
 #include "memory/pmm.h"
 #include "memory/internal/vmm_internal.h"
+#include "kernel/process.h"
+#include "kernel/container.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -56,7 +58,7 @@ static uint64_t *vmm_walk_to_leaf(struct vmm_address_space *as,
 
   if (!(pml4[pml4_idx] & VMM_PAGE_PRESENT)) return NULL;
   uint64_t *pdpt = (uint64_t *)(uintptr_t)(pml4[pml4_idx] & VMM_PTE_PHYS_MASK);
-  if (!(pdpt[pdpt_idx] & VMM_PAGE_PRESENT)) return NULL;
+  if (!(pdpt[pdpt_idx] & VMM_PAGE_PRESENT) || (pdpt[pdpt_idx] & VMM_PAGE_HUGE)) return NULL;
   uint64_t *pd = (uint64_t *)(uintptr_t)(pdpt[pdpt_idx] & VMM_PTE_PHYS_MASK);
   if (!(pd[pd_idx] & VMM_PAGE_PRESENT)) return NULL;
   if (pd[pd_idx] & VMM_PAGE_HUGE) return NULL; /* phase 7c: skip 2 MiB */
@@ -84,30 +86,12 @@ static int vmm_handle_cow_fault(struct vmm_address_space *as,
 
   uint64_t old_phys = pte & VMM_PTE_PHYS_MASK;
 
-  /* Decrement BEFORE the policy decision so vmm_cow_decide observes
-   * the post-dec count. Frames that were never refcounted (e.g. text
-   * pages mapped by elf_load before CoW lands) report 0 here; the
-   * decision module then sees refcount_after_dec=0 and selects REUSE
-   * which is exactly what we want for a single-AS write. */
-  uint16_t pre = pmm_frame_refcount_get(old_phys);
-  uint16_t after_dec =
-      (pre > 0u) ? pmm_frame_refcount_dec(old_phys) : 0u;
-
-  struct vmm_cow_decision d = vmm_cow_decide(pte, after_dec);
-
-  if (d.action == VMM_COW_NOT_COW) {
-    /* PTE wasn't actually a CoW share. The dispatcher will escalate
-     * to KILL_PROCESS. Restore the refcount we just decremented so
-     * the destroy walker still sees a consistent count when the
-     * process is reaped. */
-    if (pre > 0u) pmm_frame_refcount_inc(old_phys);
-    return -1;
-  }
+  const uint16_t owners = pmm_frame_refcount_get(old_phys);
+  struct vmm_cow_decision d = vmm_cow_decide(pte, owners ? owners - 1u : 0u);
+  if (d.action == VMM_COW_NOT_COW) return -1;
 
   if (d.action == VMM_COW_REUSE) {
-    /* Last sharer: just flip flags in place. The frame stays where
-     * it is; refcount is now 0 (single-AS owner) which matches what
-     * the destroy walker expects for a non-shared user mapping. */
+    /* The last owner can make the original mapping writable again. */
     *pte_slot = (pte | d.new_set) & ~d.new_clr;
     invlpg(fault_addr);
     vmm_global_stats.cow_faults++;
@@ -118,12 +102,17 @@ static int vmm_handle_cow_fault(struct vmm_address_space *as,
    * point the PTE at the new frame with WRITE set / COW cleared.
    * The new frame starts with refcount=0 (single-AS owner) which
    * matches the contract used by single-AS user mappings. */
-  uint64_t new_phys = pmm_alloc_page();
+  struct process *proc = process_current();
+  uint32_t cid = proc ? proc->container_id : 0u;
+  if (cid != 0u && container_check_ram_alloc(cid, 1u) != 0) {
+    (void)container_handle_oom_fault(cid);
+    return -1;
+  }
+  uint64_t new_phys = cid != 0u
+      ? pmm_alloc_page_for_tier((uint32_t)container_get_tier(cid))
+      : pmm_alloc_page();
   if (!new_phys) {
-    /* Allocation failure: undo the refcount decrement so destroy
-     * still sees a consistent count and let the dispatcher kill the
-     * process. */
-    if (pre > 0u) pmm_frame_refcount_inc(old_phys);
+    if (cid != 0u) (void)container_handle_oom_fault(cid);
     return -1;
   }
 
@@ -134,8 +123,9 @@ static int vmm_handle_cow_fault(struct vmm_address_space *as,
   for (size_t i = 0; i < VMM_PAGE_SIZE; ++i) dst_bytes[i] = src_bytes[i];
 
   uint64_t new_pte =
-      ((pte & 0xFFFULL) | new_phys | d.new_set) & ~d.new_clr;
+      ((pte & ~VMM_PTE_PHYS_MASK) | new_phys | d.new_set) & ~d.new_clr;
   *pte_slot = new_pte;
+  (void)pmm_frame_refcount_dec(old_phys);
   invlpg(fault_addr);
   vmm_global_stats.cow_faults++;
   return 0;
@@ -164,8 +154,19 @@ int vmm_handle_page_fault(uint64_t fault_addr, uint64_t error_code) {
   struct vmm_anon_region *region = vmm_anon_region_find(as, fault_addr);
   if (!region) goto out;
 
-  uint64_t phys = pmm_alloc_page();
-  if (!phys) goto out;
+  struct process *proc = process_current();
+  uint32_t cid = proc ? proc->container_id : 0u;
+  if (cid != 0u && container_check_ram_alloc(cid, 1u) != 0) {
+    (void)container_handle_oom_fault(cid);
+    goto out;
+  }
+  uint64_t phys = cid != 0u
+      ? pmm_alloc_page_for_tier((uint32_t)container_get_tier(cid))
+      : pmm_alloc_page();
+  if (!phys) {
+    if (cid != 0u) (void)container_handle_oom_fault(cid);
+    goto out;
+  }
 
   /* Zero-fill via the kernel's identity-mapped (or low-memory direct)
    * view of physical RAM. The same pattern is used by
@@ -178,10 +179,40 @@ int vmm_handle_page_fault(uint64_t fault_addr, uint64_t error_code) {
     pmm_free_page(phys);
     goto out;
   }
+  if (proc) container_sync_rss_for_process(proc);
   rc = 0;
 
 out:
   vmm_leave_kernel_tables(prev_cr3);
   if (rc == 0) invlpg(fault_addr);
   return rc;
+}
+
+/* A kernel store cannot use the Ring-3 fault recovery path. Prepare the
+ * entire destination before a backend consumes any bytes. Only materialize
+ * registered anonymous pages or split existing user CoW mappings. */
+int vmm_prepare_user_write(uint64_t start, size_t bytes) {
+  if (!bytes) return 1;
+  struct vmm_address_space *as = vmm_current_address_space();
+  if (!as || !as->pml4_virt || start < VMM_USER_BASE || start >= VMM_USER_TOP ||
+      bytes > VMM_USER_TOP - start) return 0;
+  if (vmm_user_range_accessible(as, start, bytes, 1)) return 1;
+  const uint64_t end = start + bytes;
+  for (uint64_t pos = start; pos < end;
+       pos = (pos & ~(uint64_t)(VMM_PAGE_SIZE - 1)) + VMM_PAGE_SIZE) {
+    if (vmm_user_range_accessible(as, pos, 1, 1)) continue;
+    if (vmm_user_range_accessible(as, pos, 1, 0)) {
+      if (vmm_handle_page_fault(pos, 3u) != 0) return 0;
+    } else {
+      struct vmm_anon_region *region = vmm_anon_region_find(as, pos);
+      const uint64_t required = VMM_PAGE_WRITE | VMM_PAGE_USER;
+      if (!region || (region->flags & required) != required) return 0;
+      uint64_t previous = vmm_enter_kernel_tables();
+      uint64_t *leaf = vmm_walk_to_leaf(as, pos);
+      int present = leaf && (*leaf & VMM_PAGE_PRESENT);
+      vmm_leave_kernel_tables(previous);
+      if (present || vmm_handle_page_fault(pos, 2u) != 0) return 0;
+    }
+  }
+  return vmm_user_range_accessible(as, start, bytes, 1);
 }

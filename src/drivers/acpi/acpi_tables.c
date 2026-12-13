@@ -30,6 +30,105 @@ static const uint8_t *table(acpi_table_map_fn map, void *ctx,
   p = view(map, ctx, addr, n);
   return p && checksum(p, n) ? p : NULL;
 }
+
+static const uint8_t *root_table(uint64_t rsdp, acpi_table_map_fn map,
+                                 void *ctx, uint8_t *revision,
+                                 unsigned *stride, uint32_t *payload) {
+  if (!map) return NULL;
+  const uint8_t *r = view(map, ctx, rsdp, 20);
+  if (!r || !equal(r, "RSD PTR ", 8) || !checksum(r, 20)) return NULL;
+  *revision = r[15];
+  uint64_t root = le32(r + 16);
+  *stride = 4;
+  if (*revision >= 2) {
+    r = view(map, ctx, rsdp, 36);
+    if (!r) return NULL;
+    uint32_t n = le32(r + 20);
+    if (n < 36 || n > 4096) return NULL;
+    r = view(map, ctx, rsdp, n);
+    if (!r || !checksum(r, n)) return NULL;
+    if (le64(r + 24)) {
+      root = le64(r + 24);
+      *stride = 8;
+    }
+  }
+  r = table(map, ctx, root, *stride == 8 ? "XSDT" : "RSDT");
+  if (!r) return NULL;
+  *payload = le32(r + 4) - 36;
+  if (*payload % *stride || *payload / *stride > ACPI_ROOT_MAX_ENTRIES)
+    return NULL;
+  return r + 36;
+}
+
+static void madt_add_cpu(struct acpi_madt_info *info, uint32_t apic_id) {
+  for (unsigned i = 0; i < info->cpu_count; ++i)
+    if (info->cpu_ids[i] == apic_id) return;
+  if (info->cpu_count == ACPI_MADT_MAX_CPUS) {
+    info->truncated = 1;
+    return;
+  }
+  info->cpu_ids[info->cpu_count++] = apic_id;
+}
+
+int acpi_madt_discover(uint64_t rsdp, acpi_table_map_fn map, void *ctx,
+                       struct acpi_madt_info *out) {
+  struct acpi_madt_info info = {0};
+  if (!out) return -1;
+  *out = info;
+  uint8_t revision;
+  unsigned stride;
+  uint32_t payload;
+  const uint8_t *root = root_table(rsdp, map, ctx, &revision, &stride, &payload);
+  if (!root) return -1;
+  const uint8_t *madt = NULL;
+  for (size_t i = 0; i < payload; i += stride) {
+    uint64_t addr = stride == 8 ? le64(root + i) : le32(root + i);
+    const uint8_t *h = view(map, ctx, addr, 36);
+    if (!h) return -1;
+    if (!equal(h, "APIC", 4)) continue;
+    if (madt) return -1;
+    madt = table(map, ctx, addr, "APIC");
+    if (!madt) return -1;
+  }
+  if (!madt || le32(madt + 4) < 44) return -1;
+  info.lapic_address = le32(madt + 36);
+  int address_overridden = 0;
+  uint32_t length = le32(madt + 4);
+  for (uint32_t offset = 44; offset < length;) {
+    const uint8_t *entry = madt + offset;
+    if (length - offset < 2 || entry[1] < 2 || entry[1] > length - offset)
+      return -1;
+    switch (entry[0]) {
+    case 0: /* Processor Local APIC */
+      if (entry[1] < 8) return -1;
+      if ((le32(entry + 4) & 1u) && entry[3] != UINT8_MAX)
+        madt_add_cpu(&info, entry[3]);
+      break;
+    case 1: /* I/O APIC */
+      if (entry[1] < 12) return -1;
+      if (info.ioapic_count == ACPI_MADT_MAX_IOAPICS) {
+        info.truncated = 1;
+        break;
+      }
+      info.ioapics[info.ioapic_count++] = (struct acpi_ioapic){
+          le32(entry + 4), le32(entry + 8), entry[2]};
+      break;
+    case 5: /* Local APIC Address Override */
+      if (entry[1] < 12 || address_overridden) return -1;
+      info.lapic_address = le64(entry + 4);
+      address_overridden = 1;
+      break;
+    case 9: /* Processor Local x2APIC */
+      if (entry[1] < 16) return -1;
+      if ((le32(entry + 8) & 1u) && le32(entry + 4) != UINT32_MAX)
+        madt_add_cpu(&info, le32(entry + 4));
+      break;
+    }
+    offset += entry[1];
+  }
+  *out = info;
+  return 0;
+}
 /* Only SystemIO is supported in this slice. Never truncate addresses or
  * silently fall back from an advertised unsupported extended register. */
 static uint16_t io_register(const uint8_t *f, uint32_t length,
@@ -94,32 +193,14 @@ int acpi_tables_discover(uint64_t rsdp, acpi_table_map_fn map, void *ctx,
   struct acpi_power_info info = {0};
   if (!out) return -1;
   *out = info;
-  if (!map) return -1;
-  const uint8_t *r = view(map, ctx, rsdp, 20);
-  if (!r || !equal(r, "RSD PTR ", 8) || !checksum(r, 20)) return -1;
-  info.revision = r[15];
-  uint64_t root = le32(r + 16);
-  unsigned stride = 4;
-  if (info.revision >= 2) {
-    r = view(map, ctx, rsdp, 36);
-    if (!r) return -1;
-    uint32_t n = le32(r + 20);
-    if (n < 36 || n > 4096) return -1;
-    r = view(map, ctx, rsdp, n);
-    if (!r || !checksum(r, n)) return -1;
-    if (le64(r + 24)) {
-      root = le64(r + 24);
-      stride = 8;
-      info.uses_xsdt = 1;
-    }
-  }
-  r = table(map, ctx, root, stride == 8 ? "XSDT" : "RSDT");
+  unsigned stride;
+  uint32_t payload;
+  const uint8_t *r = root_table(rsdp, map, ctx, &info.revision, &stride, &payload);
   if (!r) return -1;
-  uint32_t payload = le32(r + 4) - 36;
-  if (payload % stride || payload / stride > ACPI_ROOT_MAX_ENTRIES) return -1;
+  info.uses_xsdt = stride == 8;
   const uint8_t *f = NULL;
   for (size_t i = 0; i < payload; i += stride) {
-    uint64_t addr = stride == 8 ? le64(r + 36 + i) : le32(r + 36 + i);
+    uint64_t addr = stride == 8 ? le64(r + i) : le32(r + i);
     const uint8_t *h = view(map, ctx, addr, 36);
     if (!h) return -1;
     if (equal(h, "FACP", 4)) {

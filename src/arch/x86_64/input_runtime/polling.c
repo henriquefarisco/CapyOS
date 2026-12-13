@@ -44,6 +44,14 @@ static int emit_tty_fallback_key(const struct x64_input_runtime *runtime,
   return 1;
 }
 
+static int emit_force_quit_key(const struct x64_input_runtime *runtime,
+                               uint8_t sc, int extended, char *out_char) {
+  if (!runtime || !out_char || extended || sc != 0x01u) return 0;
+  if (!runtime->ctrl_active || !runtime->alt_active) return 0;
+  *out_char = (char)KEY_FORCE_QUIT;
+  return 1;
+}
+
 int x64_input_poll_char(struct x64_input_runtime *runtime, char *out_char) {
   char c = 0;
   uint8_t sc = 0;
@@ -153,6 +161,10 @@ int x64_input_poll_char(struct x64_input_runtime *runtime, char *out_char) {
         if (key_break) {
           break;
         }
+        if (emit_force_quit_key(runtime, sc, was_extended, out_char)) {
+          x64_input_note_backend(runtime, backend);
+          return 1;
+        }
         if (emit_tty_fallback_key(runtime, sc, was_extended, out_char)) {
           x64_input_note_backend(runtime, backend);
           return 1;
@@ -219,6 +231,10 @@ int x64_input_poll_char(struct x64_input_runtime *runtime, char *out_char) {
             }
             if (hv_break) {
               break;
+            }
+            if (emit_force_quit_key(runtime, hv_sc, hv_extended, out_char)) {
+              x64_input_note_backend(runtime, backend);
+              return 1;
             }
             if (emit_tty_fallback_key(runtime, hv_sc, hv_extended, out_char)) {
               x64_input_note_backend(runtime, backend);

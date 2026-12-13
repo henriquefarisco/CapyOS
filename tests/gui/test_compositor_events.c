@@ -368,6 +368,49 @@ static void test_invalidate_rect_overflow_falls_back_to_full_redraw(void) {
   shutdown_fixture();
 }
 
+static void test_rounded_outline_and_unaligned_damage(void) {
+  reset_fixture();
+  struct gui_window *win = compositor_create_window("mask", 11, 30, 37, 29);
+  TEST("rounded perimeter matches four-neighbour mask");
+  if (!win) {
+    FAIL("create window");
+    shutdown_fixture();
+    return;
+  }
+  win->decorated = 0;
+  win->corner_radius = 8;
+  win->border_color = 0x123456u;
+  compositor_show_window(win->id);
+  win->focused = 0;
+  compositor_render();
+  int ok = 1;
+  for (unsigned y = 0; y < 29; ++y) {
+    for (unsigned x = 0; x < 37; ++x) {
+      int border = comp_window_pixel_inside(x, y, 37, 29, 8) &&
+          (!x || !y || x == 36 || y == 28 ||
+           !comp_window_pixel_inside(x - 1, y, 37, 29, 8) ||
+           !comp_window_pixel_inside(x + 1, y, 37, 29, 8) ||
+           !comp_window_pixel_inside(x, y - 1, 37, 29, 8) ||
+           !comp_window_pixel_inside(x, y + 1, 37, 29, 8));
+      if ((framebuffer[(30 + y) * 320 + 11 + x] == win->border_color) != border)
+        ok = 0;
+    }
+  }
+  if (ok) PASS(); else FAIL("incorrect rounded outline");
+
+  TEST("unaligned partial row preserves both neighbours and tail");
+  struct gui_rect rect = { 2, 13, 19, 1 };
+  uint32_t *row = framebuffer + 43 * 320 + 11;
+  row[1] = row[21] = 0x777777u;
+  for (unsigned x = 2; x <= 20; ++x) win->surface.pixels[13 * 37 + x] = x;
+  compositor_invalidate_rect(win->id, &rect);
+  compositor_render();
+  ok = row[1] == 0x777777u && row[21] == 0x777777u;
+  for (unsigned x = 2; x <= 20; ++x) if (row[x] != x) ok = 0;
+  if (ok) PASS(); else FAIL("partial row mismatch");
+  shutdown_fixture();
+}
+
 static void test_partial_present_copies_only_dirty_rect(void) {
   struct gui_window *win;
   struct gui_rect rect = { 0, 0, 1u, 1u };
@@ -591,6 +634,38 @@ static void test_compositor_cursor_erase_only_on_overlap(void) {
   shutdown_fixture();
 }
 
+static void move_cursor_during_paint(struct gui_window *win) {
+  win->surface.pixels[0] = 0x00234567u;
+  compositor_render_cursor(20, 32);
+}
+
+static void test_cursor_during_present(void) {
+  reset_fixture();
+  struct gui_window *win = compositor_create_window("C", 10, 30, 80, 80);
+  TEST("software cursor restores displayed pixels across partial presents");
+  if (!win) {
+    FAIL("create window");
+    shutdown_fixture();
+    return;
+  }
+  win->decorated = 0;
+  win->corner_radius = 0;
+  compositor_show_window(win->id);
+  compositor_render();
+  compositor_render_cursor(10, 30);
+  win->on_paint = move_cursor_during_paint;
+  compositor_invalidate(win->id);
+  compositor_render();
+  int cursor_survived = framebuffer[32 * 320 + 20] == 0;
+  compositor_render_cursor(100, 100);
+  if (cursor_survived && framebuffer[30 * 320 + 10] == 0x00234567u &&
+      framebuffer[32 * 320 + 20] == win->surface.pixels[2 * 80 + 10])
+    PASS();
+  else
+    FAIL("wrong backing pixels or missing cursor");
+  shutdown_fixture();
+}
+
 static void test_visibility_blur_events(void) {
   struct gui_window *a;
   struct gui_window *b;
@@ -782,11 +857,13 @@ int test_compositor_events_run(void) {
   test_invalidate_rect_null_falls_back_to_window_damage();
   test_invalidate_rect_coalesces_touching_damage();
   test_invalidate_rect_overflow_falls_back_to_full_redraw();
+  test_rounded_outline_and_unaligned_damage();
   test_partial_present_copies_only_dirty_rect();
   test_partial_compose_paints_window_once();
   test_partial_compose_paints_intersecting_windows_only();
   test_compositor_stats_track_full_and_partial_frames();
   test_compositor_cursor_erase_only_on_overlap();
+  test_cursor_during_present();
   test_visibility_blur_events();
   test_destroy_events();
   test_create_resets_capture_mouse_on_slot_reuse();

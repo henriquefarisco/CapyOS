@@ -71,7 +71,10 @@ int kernel_desktop_shell_should_logout(void);
  * (CapyUI) surfaces the failure to the user; never fails silently. Defined
  * unconditionally (all profiles) so the desktop code links against a single
  * symbol regardless of build flags. */
-int kernel_desktop_open_browser_graphical(void);
+int kernel_desktop_open_browser_graphical(void (*progress)(void));
+
+/* Bounded cursor update while the current desktop task owns the frame. */
+void desktop_pump_foreground_cursor(void);
 
 /* Request/open CapyAI through the desktop lifecycle. When the desktop is not
  * active yet, the request is consumed immediately after compositor init.

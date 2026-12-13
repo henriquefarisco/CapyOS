@@ -103,6 +103,7 @@ const char *task_state_label(enum task_state state) {
     case TASK_STATE_BLOCKED:  return "blocked";
     case TASK_STATE_SLEEPING: return "sleeping";
     case TASK_STATE_ZOMBIE:   return "zombie";
+    case TASK_STATE_ON_AP:   return "running";
     case TASK_STATE_DEAD:     return "dead";
     default:                  return "?";
     }

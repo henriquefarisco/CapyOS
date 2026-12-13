@@ -449,7 +449,7 @@ static inline void kernel_spawn_restore_flags(uint64_t flags) {
   __asm__ __volatile__("pushq %0; popfq" : : "r"(flags) : "memory");
 }
 
-int kernel_spawn_capygfx_desktop(void) {
+int kernel_spawn_capygfx_desktop_with_progress(void (*progress)(void)) {
   const uint8_t *data = NULL;
   size_t size = 0;
   size_t reaped = 0u;
@@ -515,7 +515,7 @@ int kernel_spawn_capygfx_desktop(void) {
     return KERNEL_SPAWN_NO_PROCESS;
   }
 
-  if (elf_load_into_process(p, data, size) != 0) {
+  if (elf_load_into_process_with_progress(p, data, size, progress) != 0) {
     process_destroy(p);
     g_capygfx_lifecycle.spawn_failures++;
     kernel_spawn_restore_flags(irq_flags);
@@ -544,6 +544,14 @@ int kernel_spawn_capygfx_desktop(void) {
     uint64_t rsp = p->main_thread->context.rsp;
     user_task_arm_for_first_dispatch_with_rax(p->main_thread, rip, rsp, 1u);
   }
+  /* Long layout/JS/raster phases return CPU time to the compositor after
+   * one 100 Hz tick, even between browser syscalls. */
+  p->main_thread->quantum_ticks = 1;
+  p->main_thread->quantum_remaining = 1;
+#if !defined(CAPYOS_GFX_SMOKE) && !defined(CAPYOS_CAPYGFX_LIFECYCLE_SMOKE)
+  p->main_thread->ap_eligible = 1;
+  p->main_thread->ap_user_boundary = 1;
+#endif
   scheduler_add(p->main_thread);
   g_capygfx_lifecycle.processes_spawned++;
   g_capygfx_lifecycle.last_pid = p->pid;
@@ -552,6 +560,10 @@ int kernel_spawn_capygfx_desktop(void) {
   gfxspawn_diag("spawn", p->pid, 0, reaped);
 #endif
   return KERNEL_SPAWN_OK;
+}
+
+int kernel_spawn_capygfx_desktop(void) {
+  return kernel_spawn_capygfx_desktop_with_progress(NULL);
 }
 
 int kernel_close_capygfx_desktop(void) {

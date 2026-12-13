@@ -76,6 +76,8 @@ void pci_config_write16(uint8_t bus, uint8_t dev, uint8_t func, uint8_t offset, 
 void pci_init(void);
 
 /* Find a device by class/subclass. Returns 0 on success, -1 if not found. */
+int pci_find_device_range(uint8_t class_code, uint8_t subclass,
+                          struct pci_device *out, uint16_t first, uint16_t end);
 int pci_find_device(uint8_t class_code, uint8_t subclass, struct pci_device *out);
 
 /* Find NVMe controller specifically */

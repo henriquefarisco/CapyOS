@@ -94,7 +94,6 @@ int comp_dirty_append_rect(const struct gui_rect *rect) {
     if (rects_touch_or_overlap(&comp_dirty_rects[i], rect)) {
       if (rect_union_changed(&comp_dirty_rects[i], rect)) {
         comp_scene_dirty = 1;
-        comp_full_presented = 0;
         comp_stats.dirty_rects++;
         merge_dirty_rect_neighbors(i);
       }
@@ -107,7 +106,6 @@ int comp_dirty_append_rect(const struct gui_rect *rect) {
   }
   comp_dirty_rects[comp_dirty_rect_count++] = *rect;
   comp_scene_dirty = 1;
-  comp_full_presented = 0;
   comp_stats.dirty_rects++;
   return 1;
 }

@@ -6,6 +6,7 @@
  * single-source EOF while the other application keeps playing, per-app stop,
  * the source cap, isolated rejections, and the exclusive file/tone paths. */
 #include "audio/audio_output.h"
+#include "audio/audio_engine.h"
 #include "audio/audio_service.h"
 #include "drivers/audio/ac97.h"
 #include "drivers/audio/hda.h"
@@ -330,6 +331,38 @@ int main(void) {
     dma_step();
     assert(audio_service_get_status(&status) == 0 && !status.playing && status.completed);
     assert(status.source_frames == 8192 && status.played_frames == 8192 && !allocations);
+    /* VMware playlist handoff must release PCM at EOF while keeping a
+     * bounded all-zero DMA tail. A new file joins without a codec reset. */
+    struct audio_prepared_source prepared;
+    assert(audio_prepare_memory(b, b_size, &prepared) == 0);
+    assert(audio_engine_start_prepared(2, &prepared, 1) == 0);
+    assert(audio_service_get_status(&status) == 0);
+    audio_service_expect_next(status.playback_id);
+    unsigned initial_plays = plays;
+    while (steps < 20) dma_step();
+    assert(audio_service_get_status(&status) == 0 && status.completed && !status.playing);
+    assert(!allocations && hardware_state == HDA_STATE_PLAYING);
+    for (unsigned i = 0; i < 32768; ++i) assert(dma_samples[i] == 0);
+    uint64_t previous_id = status.playback_id;
+    assert(audio_prepare_memory(b, b_size, &prepared) == 0);
+    assert(audio_engine_start_prepared(2, &prepared, 1) == 0);
+    assert(audio_service_get_status(&status) == 0 && status.playback_id != previous_id);
+    assert(status.playing && !status.completed && !status.played_frames && plays == initial_plays);
+    audio_service_expect_next(previous_id); /* Late hint cannot extend this track. */
+    dma_step();
+    assert(refilled(21, 0) == 2000);
+    while (steps < 53) dma_step();
+    assert(hardware_state == HDA_STATE_READY && !allocations);
+
+    /* Missing or cancelled successor cannot leave a silent stream running. */
+    assert(audio_prepare_memory(b, b_size, &prepared) == 0);
+    assert(audio_engine_start_prepared(2, &prepared, 1) == 0);
+    assert(audio_service_get_status(&status) == 0);
+    audio_service_expect_next(status.playback_id);
+    while (steps < 51) dma_step();
+    assert(hardware_state == HDA_STATE_PLAYING && !allocations);
+    dma_step();
+    assert(hardware_state == HDA_STATE_READY && !allocations);
     vmware_latency = 0;
     free(a); free(b); free(bad);
     puts("[audio-service-multi] ok");

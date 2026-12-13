@@ -199,6 +199,10 @@ void acpi_set_boot_context(const struct boot_handoff *handoff) {
   acpi_set_rsdp(handoff ? handoff->rsdp : 0);
 }
 
+int acpi_madt_snapshot(struct acpi_madt_info *out) {
+  return acpi_madt_discover(g_rsdp_override, map_firmware, NULL, out);
+}
+
 static void efi_reset_system(uint32_t reset_type) {
   if (!g_efi_system_table || !g_acpi_handoff ||
       (g_acpi_handoff->runtime_flags &

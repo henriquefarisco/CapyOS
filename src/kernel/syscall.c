@@ -1,4 +1,8 @@
 #include "kernel/syscall.h"
+#include "kernel/container.h"
+#ifdef CAPYOS_DESKTOP_LOAD_SMOKE
+#include "kernel/scheduler_work.h"
+#endif
 #include "kernel/syscall_net.h"
 #include "kernel/syscall_gfx.h"
 #include "kernel/task.h"
@@ -84,6 +88,7 @@ int64_t sys_read(struct syscall_frame *f) {
   if (proc && fd >= 0 && fd < PROCESS_FD_MAX) {
     struct file_descriptor *slot = &proc->fds[fd];
     if (slot->type == FD_TYPE_PIPE && (slot->flags & FD_PIPE_FLAG_READ)) {
+      if (!vmm_prepare_user_write(f->rsi, len > PIPE_BUF_SIZE ? PIPE_BUF_SIZE : len)) return -1;
       int pipe_id = (int)(intptr_t)slot->private_data;
       for (;;) {
         int rd = pipe_read(pipe_id, buf, len);
@@ -195,10 +200,18 @@ int64_t sys_write(struct syscall_frame *f) {
   if (fd == 1 || fd == 2) {
 #if defined(__x86_64__) && !defined(UNIT_TEST)
     const char *s = (const char *)buf;
+#ifdef CAPYOS_DESKTOP_LOAD_SMOKE
+    static const char ready[] = "[desktop-load] browser rendered\n";
+    if (len == sizeof(ready) - 1) {
+      size_t i = 0;
+      while (i < len && s[i] == ready[i]) ++i;
+      if (i == len) scheduler_work_smoke_browser_ready();
+    }
+#endif
     for (size_t i = 0; i < len; i++) {
       __asm__ volatile("outb %0, %1"
                        : : "a"((uint8_t)s[i]), "Nd"((uint16_t)0xE9));
-#ifdef CAPYOS_FP_CONTEXT_SMOKE
+#if defined(CAPYOS_FP_CONTEXT_SMOKE) || defined(CAPYOS_DESKTOP_LOAD_SMOKE)
       /* Diagnostic-only bridge: VMware has COM1 but no QEMU debugcon sink.
        * The normal stdout contract stays unchanged. The smoke boot hook
        * initializes this bounded, polling UART before entering ring 3. */
@@ -238,10 +251,14 @@ int64_t sys_write(struct syscall_frame *f) {
 static int64_t sys_open(struct syscall_frame *f) {
   const char *path = (const char *)f->rdi;
   uint32_t flags = (uint32_t)f->rsi;
+  struct process *proc = process_current();
+  if (!proc) return -1;
+  if (proc->container_id != 0u &&
+      !container_check_cap(proc->container_id, CONTAINER_CAP_VFS_READ)) {
+    return -1;
+  }
   struct file *file = vfs_open(path, flags);
   if (!file) return -1;
-  struct process *proc = process_current();
-  if (!proc) { vfs_close(file); return -1; }
   int fd = process_fd_alloc(proc);
   if (fd < 0) { vfs_close(file); return -1; }
   proc->fds[fd].private_data = file;
@@ -332,9 +349,88 @@ static int64_t sys_brk(struct syscall_frame *f) {
   struct process *proc = process_current();
   if (!proc) return -1;
   if (new_brk == 0) return (int64_t)proc->brk;
-  if (new_brk < proc->heap_start) return -1;
+  if (new_brk < proc->heap_start || new_brk >= VMM_USER_TOP) return -1;
+  if (new_brk > proc->brk && proc->address_space) {
+    uint64_t old_top = (proc->brk + VMM_PAGE_SIZE - 1u) & ~((uint64_t)VMM_PAGE_SIZE - 1u);
+    uint64_t new_top = (new_brk + VMM_PAGE_SIZE - 1u) & ~((uint64_t)VMM_PAGE_SIZE - 1u);
+    if (old_top < proc->heap_start) {
+      old_top = (proc->heap_start + VMM_PAGE_SIZE - 1u) & ~((uint64_t)VMM_PAGE_SIZE - 1u);
+    }
+    if (new_top > old_top) {
+      size_t add_pages = (size_t)((new_top - old_top) / VMM_PAGE_SIZE);
+      if (proc->container_id != 0u &&
+          container_check_ram_alloc(proc->container_id, (uint64_t)add_pages) != 0) {
+        return -1;
+      }
+      if (vmm_register_anon_region(proc->address_space, old_top, add_pages,
+                                   VMM_PAGE_USER | VMM_PAGE_WRITE | VMM_PAGE_NX) != 0) {
+        return -1;
+      }
+    }
+  }
   proc->brk = new_brk;
   return (int64_t)proc->brk;
+}
+
+static int64_t sys_mmap(struct syscall_frame *f) {
+  uint64_t addr_hint = f->rdi;
+  uint64_t len = f->rsi;
+  uint64_t prot = f->rdx;
+  struct process *proc = process_current();
+  if (!proc || !proc->address_space || len == 0u) return -1;
+  if (len > (512ULL * 1024ULL * 1024ULL)) return -1;
+  size_t pages = (size_t)((len + VMM_PAGE_SIZE - 1u) / VMM_PAGE_SIZE);
+  if (pages == 0u) return -1;
+
+  if (proc->container_id != 0u &&
+      container_check_ram_alloc(proc->container_id, 1u) != 0) {
+    return -1;
+  }
+
+  uint64_t base = (addr_hint >= VMM_USER_BASE && addr_hint < VMM_USER_TOP)
+                      ? (addr_hint & ~((uint64_t)VMM_PAGE_SIZE - 1u))
+                      : proc->mmap_next;
+  if (base < 0x0000000010000000ULL) base = 0x0000000010000000ULL;
+  uint64_t span = (uint64_t)pages * (uint64_t)VMM_PAGE_SIZE;
+  if (base + span <= base || base + span > VMM_USER_TOP) return -1;
+
+  uint64_t vmm_flags = VMM_PAGE_USER;
+  if (prot & 0x2u) vmm_flags |= VMM_PAGE_WRITE;
+  if (!(prot & 0x4u)) vmm_flags |= VMM_PAGE_NX;
+
+  while (vmm_register_anon_region(proc->address_space, base, pages, vmm_flags) != 0) {
+    if (addr_hint != 0u) return -1;
+    base += span;
+    if (base + span <= base || base + span > VMM_USER_TOP) return -1;
+  }
+  if (base + span > proc->mmap_next) proc->mmap_next = base + span;
+  return (int64_t)base;
+}
+
+static int64_t sys_munmap(struct syscall_frame *f) {
+  uint64_t addr = f->rdi;
+  uint64_t len = f->rsi;
+  struct process *proc = process_current();
+  if (!proc || !proc->address_space || len == 0u) return -1;
+  if ((addr & (VMM_PAGE_SIZE - 1u)) != 0u) return -1;
+  size_t pages = (size_t)((len + VMM_PAGE_SIZE - 1u) / VMM_PAGE_SIZE);
+  if (vmm_unregister_anon_region(proc->address_space, addr, pages) != 0) return -1;
+  (void)vmm_unmap_anon_pages(proc->address_space, addr, pages);
+  container_sync_rss_for_process(proc);
+  return 0;
+}
+
+static int64_t sys_kill(struct syscall_frame *f) {
+  uint32_t pid = (uint32_t)f->rdi;
+  int sig = (int)f->rsi;
+  struct process *caller = process_current();
+  struct process *target = process_by_pid(pid);
+  if (!caller || !target) return -1;
+  if (caller->container_id != 0u && target->container_id != caller->container_id) {
+    return -1;
+  }
+  if (target == caller) process_exit(128 + (sig & 0x7F));
+  return process_kill(pid, sig) == 0 ? 0 : -1;
 }
 
 static int64_t sys_mkdir(struct syscall_frame *f) {
@@ -464,6 +560,10 @@ static int64_t sys_fork_fp(struct syscall_frame *f, const uint8_t *user_fp) {
     return -1;
   }
   user_task_arm_for_fork(child->main_thread, f);
+  if (parent->main_thread && parent->main_thread->ap_eligible) {
+    child->main_thread->ap_eligible = 1;
+    child->main_thread->ap_user_boundary = 1;
+  }
   if (user_fp) {
     for (size_t i = 0; i < sizeof(child->main_thread->context.fx_state); ++i)
       child->main_thread->context.fx_state[i] = user_fp[i];
@@ -492,7 +592,7 @@ static int64_t sys_fork(struct syscall_frame *f) { return sys_fork_fp(f, NULL); 
  * On success returns 0. */
 static int64_t sys_pipe(struct syscall_frame *f) {
   int *user_fds = (int *)f->rdi;
-  if (!user_fds) return -1;
+  if (!user_fds || !vmm_prepare_user_write(f->rdi, 2u * sizeof(int))) return -1;
 
   struct process *proc = process_current();
   if (!proc) return -1;
@@ -557,6 +657,7 @@ static int64_t sys_wait(struct syscall_frame *f) {
   struct process *parent = process_current();
   if (!parent) return -1;
 
+  if (status && !vmm_prepare_user_write(f->rsi, sizeof(*status))) return -1;
   if (process_wait(pid, status) != 0) return -1;
   return (int64_t)pid;
 }
@@ -638,6 +739,9 @@ void syscall_init(void) {
   syscall_table[SYS_OPEN]    = sys_open;
   syscall_table[SYS_CLOSE]   = sys_close;
   syscall_table[SYS_BRK]     = sys_brk;
+  syscall_table[SYS_MMAP]    = sys_mmap;
+  syscall_table[SYS_MUNMAP]  = sys_munmap;
+  syscall_table[SYS_KILL]    = sys_kill;
   syscall_table[SYS_GETPID]  = sys_getpid;
   syscall_table[SYS_GETPPID] = sys_getppid;
   syscall_table[SYS_YIELD]   = sys_yield;

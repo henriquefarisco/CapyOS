@@ -11,12 +11,9 @@
  *   2. If the scene is dirty and a backbuffer exists,
  *      `compose_scene` rasterises wallpaper + desktop callback +
  *      every visible window in z-order into the backbuffer, then
- *      `present_full_frame_from_backbuffer` blits the backbuffer
- *      to the front framebuffer in one shot. No backbuffer means
- *      direct front-buffer composition (initial fallback).
- *   3. `compositor_render_cursor` paints the cursor sprite directly
- *      on the front buffer, optionally restoring the previous
- *      cursor area from the backbuffer to erase the old position.
+ *      presents the result to the front framebuffer in bands. No
+ *      backbuffer means direct front-buffer composition.
+ *   3. `compositor_cursor.c` composes the cursor independently.
  *
  * Window decoration (title bar + close button + outline + rounded
  * corners) lives here because it is purely a render-time concern;
@@ -33,7 +30,7 @@ static void render_service(void) { if (render_service_hook) render_service_hook(
 #ifndef UNIT_TEST
 #include "arch/x86_64/timebase.h"
 static uint64_t g_last_present_us = 0;
-static void comp_record_present_tick(void) {
+void comp_record_present_tick(void) {
   uint64_t now_us = x64_timebase_now_us();
   if (now_us != 0u && g_last_present_us != 0u && now_us > g_last_present_us) {
     uint64_t delta = now_us - g_last_present_us;
@@ -48,7 +45,7 @@ static void comp_record_present_tick(void) {
   g_last_present_us = now_us;
 }
 #else
-static void comp_record_present_tick(void) {}
+void comp_record_present_tick(void) {}
 #endif
 
 static int render_clip_enabled = 0;
@@ -131,23 +128,6 @@ static int render_window_intersects_damage(struct gui_window *win) {
   return 0;
 }
 
-/* Etapa 4 Fase D follow-up (2026-05-25): the cursor sits in the
- * front buffer above the composed scene. In partial-damage mode the
- * presenter used to unconditionally copy the cursor rect from the
- * backbuffer to the front, which (a) wasted a memcpy when the
- * cursor area was not touched by any dirty rect and (b) briefly
- * removed the cursor pixels from the front buffer before the
- * desktop loop redrew them via `compositor_render_cursor`.
- *
- * On hosts with slow framebuffer paths (Hyper-V Gen2 in particular)
- * that brief erase showed up as a flicker between two frames.
- * Limiting the cursor erase to frames where the cursor actually
- * overlaps a dirty rect closes the criterion "cursor e texto não
- * piscam sob resize/move de janela" for the no-cursor-move case.
- *
- * The helper is also exposed via `compositor_stats_get` (through a
- * counter increment) so external smokes can observe how often the
- * cursor erase was actually needed across a session. */
 static int render_cursor_overlaps_damage(void) {
   for (uint32_t i = 0u; i < comp_dirty_rect_count; ++i) {
     if (render_rects_intersect((int32_t)comp_cursor_x,
@@ -205,6 +185,21 @@ static void render_window_outline(struct gui_window *win,
     if ((row & 31u) == 0u) render_service();
     int32_t py = origin_y + (int32_t)row;
     if (py < 0 || (uint32_t)py >= comp_height) continue;
+    if (render_clip_enabled &&
+        (py < render_clip.y || py >= render_clip.y + (int32_t)render_clip.height))
+      continue;
+
+    /* Beyond the corner arcs every interior row has exactly two
+     * boundary pixels. Keep the neighbour test only along the arcs
+     * and the first/last rows, including their clipped portions. */
+    if (row > corner_r && row + corner_r + 1u < total_h) {
+      int32_t right = origin_x + (int32_t)total_w - 1;
+      if ((uint32_t)origin_x < comp_width && render_point_in_clip(origin_x, py))
+        buf[py * buf_stride + origin_x] = color;
+      if ((uint32_t)right < comp_width && render_point_in_clip(right, py))
+        buf[py * buf_stride + right] = color;
+      continue;
+    }
     for (uint32_t col = 0; col < total_w; col++) {
       int rounded = (corner_r != 0u);
       int inside = rounded
@@ -587,9 +582,9 @@ static void compose_scene(uint32_t *buf, uint32_t buf_stride) {
           col_start = (uint32_t)(px_start - wx);
           copy_len = (uint32_t)(px_end - px_start);
           if (corner_r == 0u) {
-            comp_memcpy(&buf[py * buf_stride + px_start],
+            comp_copy_pixels(&buf[py * buf_stride + px_start],
                         &win->surface.pixels[row * sw + col_start],
-                        copy_len * 4);
+                        copy_len);
           } else {
             uint32_t win_row = row + title_h;
             /* Mascara nas bordas: o row pode estar dentro de qualquer
@@ -599,9 +594,9 @@ static void compose_scene(uint32_t *buf, uint32_t buf_stride) {
             int row_in_top    = (win_row < corner_r);
             int row_in_bot    = (win_row + corner_r >= total_h);
             if (!row_in_top && !row_in_bot) {
-              comp_memcpy(&buf[py * buf_stride + px_start],
+              comp_copy_pixels(&buf[py * buf_stride + px_start],
                           &win->surface.pixels[row * sw + col_start],
-                          copy_len * 4);
+                          copy_len);
             } else {
               for (uint32_t c = 0; c < copy_len; c++) {
                 uint32_t win_col = col_start + c;
@@ -635,29 +630,28 @@ static void compose_scene_rect(uint32_t *buf, uint32_t buf_stride,
   render_clip_enabled = 0;
 }
 
-static void present_full_frame_from_backbuffer(void) {
-  uint32_t front_stride = comp_pitch / 4;
-  if (!comp_fb || !comp_backbuffer || front_stride == 0) return;
-  for (uint32_t y = 0; y < comp_height; y++) {
-    if ((y & 31u) == 0u) render_service();
-    comp_memcpy(&comp_fb[y * front_stride],
-                &comp_backbuffer[y * comp_backbuffer_stride],
-                comp_width * sizeof(uint32_t));
+/* The front buffer may be uncached. Issue wide stores for complete
+ * groups of four pixels and keep the tail inside the damage rectangle.
+ * SSE2 is part of the x86-64 baseline. Both pitches may be unaligned. */
+static void present_row(uint32_t *dst, const uint32_t *src, size_t count) {
+#if defined(__x86_64__)
+  while (count >= 4u) {
+    __asm__ volatile("movdqu (%0), %%xmm0; movdqu %%xmm0, (%1)"
+                     : : "r"(src), "r"(dst) : "xmm0", "memory");
+    dst += 4;
+    src += 4;
+    count -= 4;
   }
+#endif
+  while (count--) *dst++ = *src++;
 }
 
-static void copy_backbuffer_rect_to_front(int32_t x, int32_t y,
-                                          uint32_t w, uint32_t h) {
-  int32_t x0 = x;
-  int32_t y0 = y;
-  int32_t x1 = x + (int32_t)w;
-  int32_t y1 = y + (int32_t)h;
-  uint32_t front_stride = comp_pitch / 4;
-
-  if (!comp_fb || !comp_backbuffer || front_stride == 0
-      || comp_backbuffer_stride == 0) {
-    return;
-  }
+static void present_backbuffer_rect(const struct gui_rect *rect) {
+  int32_t x0 = rect->x;
+  int32_t y0 = rect->y;
+  int32_t x1 = x0 + (int32_t)rect->width;
+  int32_t y1 = y0 + (int32_t)rect->height;
+  const uint32_t front_stride = comp_pitch / 4u;
 
   if (x0 < 0) x0 = 0;
   if (y0 < 0) y0 = 0;
@@ -665,112 +659,21 @@ static void copy_backbuffer_rect_to_front(int32_t x, int32_t y,
   if (y1 > (int32_t)comp_height) y1 = (int32_t)comp_height;
   if (x0 >= x1 || y0 >= y1) return;
 
-  for (int32_t py = y0; py < y1; py++) {
-    if ((py & 31u) == 0u) render_service();
-    comp_memcpy(&comp_fb[(uint32_t)py * front_stride + (uint32_t)x0],
-                &comp_backbuffer[(uint32_t)py * comp_backbuffer_stride + (uint32_t)x0],
-                (size_t)(x1 - x0) * sizeof(uint32_t));
-  }
-}
-
-/* Etapa F4 cursors (2026-05-03): tabela de bitmasks 16x16 por kind.
- * Cada cursor tem contorno e preenchimento separados, inspirado no
- * tema X.Org Whiteglass, para ficar legivel sobre fundos claros e escuros.
- *
- * Layout dos bitmaps (1 = pixel; bit mais significativo no col 0):
- *   ARROW  : seta padrao
- *   TEXT   : I-beam (linhas verticais + topo/base)
- *   RES H  : <-> setas horizontais
- *   RES V  : ^v setas verticais
- *   RES_DG : diagonal (top-left <-> bottom-right)
- *   LOAD   : ampulheta minimalista */
-struct cursor_mask {
-  uint16_t outline[COMP_CURSOR_HEIGHT];
-  uint16_t fill[COMP_CURSOR_HEIGHT];
-};
-
-static const struct cursor_mask k_cursor_masks[COMP_CURSOR_KIND_COUNT] = {
-  /* ARROW */ {
-    {
-      0x8000, 0xC000, 0xE000, 0xF000, 0xF800, 0xFC00, 0xFE00, 0xFF00,
-      0xFFC0, 0xFEE0, 0xF860, 0xD830, 0x8C30, 0x0630, 0x0630, 0x0000
-    },
-    {
-      0x0000, 0x4000, 0x6000, 0x7000, 0x7800, 0x7C00, 0x7E00, 0x7C00,
-      0x7800, 0x6800, 0x0800, 0x0C00, 0x0400, 0x0000, 0x0000, 0x0000
+  /* Poll between bands. Restore/repaint the cursor only in bands that
+   * touch it, with no callbacks inside a band while it is erased. */
+  for (int32_t y = y0; y < y1;) {
+    render_service();
+    int32_t end = y + 16 < y1 ? y + 16 : y1;
+    int cursor_overlaps = comp_cursor_valid &&
+        comp_cursor_x < x1 && (int64_t)comp_cursor_x + COMP_CURSOR_WIDTH > x0 &&
+        comp_cursor_y < end && (int64_t)comp_cursor_y + COMP_CURSOR_HEIGHT > y;
+    if (cursor_overlaps) comp_cursor_erase();
+    for (; y < end; ++y) {
+      present_row(comp_fb + (size_t)y * front_stride + x0,
+                  comp_backbuffer + (size_t)y * comp_backbuffer_stride + x0,
+                  (size_t)(x1 - x0));
     }
-  },
-  /* TEXT (I-beam) */ {
-    {
-      0x3FFC, 0x0660, 0x0660, 0x0660, 0x0660, 0x0660, 0x0660, 0x0660,
-      0x0660, 0x0660, 0x0660, 0x0660, 0x0660, 0x0660, 0x3FFC, 0x0000
-    },
-    {
-      0x1FF8, 0x0240, 0x0240, 0x0240, 0x0240, 0x0240, 0x0240, 0x0240,
-      0x0240, 0x0240, 0x0240, 0x0240, 0x0240, 0x0240, 0x1FF8, 0x0000
-    }
-  },
-  /* RESIZE_H (<->) */ {
-    {
-      0x0000, 0x0000, 0x0000, 0x0810, 0x1818, 0x381C, 0x7FFE, 0xFFFF,
-      0x7FFE, 0x381C, 0x1818, 0x0810, 0x0000, 0x0000, 0x0000, 0x0000
-    },
-    {
-      0x0000, 0x0000, 0x0000, 0x0000, 0x0810, 0x1818, 0x3FFC, 0x7FFE,
-      0x3FFC, 0x1818, 0x0810, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000
-    }
-  },
-  /* RESIZE_V (^v) */ {
-    {
-      0x0180, 0x03C0, 0x07E0, 0x0FF0, 0x0180, 0x0180, 0x0180, 0x0180,
-      0x0180, 0x0180, 0x0180, 0x0180, 0x0FF0, 0x07E0, 0x03C0, 0x0180
-    },
-    {
-      0x0000, 0x0180, 0x03C0, 0x07E0, 0x0000, 0x0180, 0x0180, 0x0180,
-      0x0180, 0x0180, 0x0180, 0x0000, 0x07E0, 0x03C0, 0x0180, 0x0000
-    }
-  },
-  /* RESIZE_DIAG (\) */ {
-    {
-      0xE000, 0xF000, 0xF800, 0x3C00, 0x1E00, 0x0F00, 0x0780, 0x03C0,
-      0x01E0, 0x00F0, 0x0078, 0x003C, 0x001F, 0x000F, 0x0007, 0x0000
-    },
-    {
-      0x4000, 0x6000, 0x7000, 0x1800, 0x0C00, 0x0600, 0x0300, 0x0180,
-      0x00C0, 0x0060, 0x0030, 0x0018, 0x000E, 0x0006, 0x0002, 0x0000
-    }
-  },
-  /* LOADING (ampulheta) */ {
-    {
-      0x7FFE, 0x7FFE, 0x300C, 0x1818, 0x0C30, 0x0660, 0x03C0, 0x0180,
-      0x0180, 0x03C0, 0x0660, 0x0C30, 0x1818, 0x300C, 0x7FFE, 0x7FFE
-    },
-    {
-      0x3FFC, 0x0000, 0x1008, 0x0810, 0x0420, 0x0240, 0x0180, 0x0000,
-      0x0000, 0x0180, 0x0240, 0x0420, 0x0810, 0x1008, 0x0000, 0x3FFC
-    }
-  }
-};
-
-static void draw_cursor_on_front(int32_t x, int32_t y) {
-  if (!comp_fb) return;
-  uint8_t kind = comp_cursor_kind_active;
-  if (kind >= (uint8_t)COMP_CURSOR_KIND_COUNT) {
-    kind = (uint8_t)COMP_CURSOR_ARROW;
-  }
-  const struct cursor_mask *mask = &k_cursor_masks[kind];
-
-  for (int row = 0; row < COMP_CURSOR_HEIGHT; row++) {
-    int32_t py = y + row;
-    if (py < 0 || (uint32_t)py >= comp_height) continue;
-    uint32_t *line = (uint32_t *)((uint8_t *)comp_fb + py * comp_pitch);
-    for (int col = 0; col < COMP_CURSOR_WIDTH; col++) {
-      int32_t px = x + col;
-      if (px < 0 || (uint32_t)px >= comp_width) continue;
-      uint16_t bit = (uint16_t)(0x8000u >> col);
-      if (mask->outline[row] & bit) line[px] = 0x000000u;
-      if (mask->fill[row] & bit) line[px] = 0x00FFFFFFu;
-    }
+    if (cursor_overlaps) comp_cursor_draw();
   }
 }
 
@@ -780,7 +683,6 @@ void compositor_render(void) {
   int smoke_partial_frame = 0;
   if (!comp_fb || front_stride == 0) return;
 
-  comp_full_presented = 0;
   if (!comp_scene_dirty) return;
 
   if (comp_backbuffer) {
@@ -788,7 +690,8 @@ void compositor_render(void) {
     if (full_present) {
       render_skip_window_paint = 0;
       compose_scene(comp_backbuffer, comp_backbuffer_stride);
-      present_full_frame_from_backbuffer();
+      const struct gui_rect screen = {0, 0, comp_width, comp_height};
+      present_backbuffer_rect(&screen);
       comp_stats.full_frames_presented++;
     } else {
       smoke_partial_frame = 1;
@@ -806,34 +709,21 @@ void compositor_render(void) {
         }
       }
       render_skip_window_paint = 1;
+      if (comp_cursor_valid && render_cursor_overlaps_damage())
+        ++comp_stats.cursor_erases_partial;
       for (uint32_t i = 0u; i < comp_dirty_rect_count; ++i) {
         compose_scene_rect(comp_backbuffer, comp_backbuffer_stride,
                            &comp_dirty_rects[i]);
-        copy_backbuffer_rect_to_front(comp_dirty_rects[i].x,
-                                      comp_dirty_rects[i].y,
-                                      comp_dirty_rects[i].width,
-                                      comp_dirty_rects[i].height);
-      }
-      /* Only erase the cursor area when at least one dirty rect
-       * actually touches it; otherwise leave the front-buffer
-       * pixels alone so the cursor never blinks during partial
-       * presents that did not affect its region. The desktop loop
-       * still invokes `compositor_render_cursor` afterwards, which
-       * is now a no-op when both the cursor position and the front
-       * pixels are unchanged. */
-      if (comp_cursor_valid && render_cursor_overlaps_damage()) {
-        copy_backbuffer_rect_to_front(comp_cursor_x, comp_cursor_y,
-                                      COMP_CURSOR_WIDTH, COMP_CURSOR_HEIGHT);
-        comp_stats.cursor_erases_partial++;
+        present_backbuffer_rect(&comp_dirty_rects[i]);
       }
       render_skip_window_paint = 0;
     }
-    comp_full_presented = 1;
   } else {
     render_skip_window_paint = 0;
+    comp_cursor_suspend();
     compose_scene(comp_fb, front_stride);
+    comp_cursor_resume();
     comp_stats.full_frames_presented++;
-    comp_full_presented = 1;
   }
 
   comp_scene_dirty = 0;
@@ -845,43 +735,4 @@ void compositor_render(void) {
                                                smoke_partial_frame)) {
     compositor_damage_smoke_emit_marker();
   }
-}
-
-void compositor_render_cursor(int32_t x, int32_t y) {
-  int cursor_moved;
-  if (!comp_fb) return;
-
-  if (!comp_full_presented && comp_cursor_valid &&
-      comp_cursor_x == x && comp_cursor_y == y) {
-    return;
-  }
-
-  /* Etapa 4 Fase D follow-up (2026-05-25): the old "erase only when
-   * !comp_full_presented" assumption assumed compositor_render
-   * unconditionally erased the cursor area in partial mode. Since
-   * that erase is now scoped to dirty-rect overlap, we cannot rely
-   * on comp_full_presented alone to mean "old cursor pixels are
-   * gone from the front buffer". When the cursor MOVES we must
-   * erase the OLD position regardless of comp_full_presented;
-   * otherwise the stale cursor sprite stays painted at the old
-   * spot. When the cursor stays put, the existing
-   * `compositor_render` overlap check has already handled the
-   * erase (or correctly skipped it when no dirty rect touched the
-   * cursor area). */
-  cursor_moved = comp_cursor_valid && (comp_cursor_x != x ||
-                                        comp_cursor_y != y);
-
-  if (comp_backbuffer && comp_cursor_valid &&
-      (cursor_moved || !comp_full_presented)) {
-    copy_backbuffer_rect_to_front(comp_cursor_x, comp_cursor_y,
-                                  COMP_CURSOR_WIDTH, COMP_CURSOR_HEIGHT);
-  }
-
-  draw_cursor_on_front(x, y);
-  comp_cursor_x = x;
-  comp_cursor_y = y;
-  comp_cursor_valid = 1;
-  comp_cursor_kind_rendered = comp_cursor_kind_active;
-  comp_full_presented = 0;
-  comp_record_present_tick();
 }

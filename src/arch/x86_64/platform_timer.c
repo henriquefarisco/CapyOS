@@ -7,6 +7,7 @@
 #include "arch/x86_64/apic.h"
 #include "drivers/hyperv/hyperv.h"
 #include "kernel/scheduler.h"
+#include "kernel/scheduler_work.h"
 #include "drivers/timer/pit.h"
 #include "security/csprng.h"
 
@@ -29,6 +30,7 @@ void x64_platform_timer_set_service_hook(void (*hook)(void)) {
 
 static void platform_scheduler_tick(void) {
   void (*hook)(void) = __atomic_load_n(&g_timer_service_hook, __ATOMIC_ACQUIRE);
+  if (scheduler_work_tick()) return;
   if (hook) hook();
   scheduler_tick();
 }

@@ -4,6 +4,10 @@
 #include "kernel/task.h"
 #include "kernel/arch_sched_hooks.h"
 #include <stddef.h>
+#ifndef UNIT_TEST
+#include "kernel/scheduler_work.h"
+#include "kernel/container.h"
+#endif
 #ifdef CAPYOS_FP_TIMER_SMOKE
 #include "drivers/serial/serial_com1.h"
 #include "drivers/io.h"
@@ -141,15 +145,20 @@ void scheduler_remove(struct task *t) {
   sched_irq_restore(flags);
 }
 
+static int task_outranks(const struct task *cand, const struct task *best) {
+  if (!cand) return 0;
+  if (!best) return 1;
+  if (cand->qos_tier != best->qos_tier) return cand->qos_tier < best->qos_tier;
+  return cand->priority > best->priority;
+}
+
 struct task *scheduler_pick_next(void) {
   struct task *best = NULL;
 
   if (current_policy == SCHED_POLICY_PRIORITY) {
-    int best_pri = -1;
     for (struct task *t = run_queue_head; t; t = t->next) {
-      if (t->state == TASK_STATE_READY && (int)t->priority > best_pri) {
+      if (t->state == TASK_STATE_READY && task_outranks(t, best)) {
         best = t;
-        best_pri = (int)t->priority;
       }
     }
   } else {
@@ -182,11 +191,11 @@ static struct task *scheduler_pick_priority_after(struct task *current) {
   if (!current) return scheduler_pick_next();
   for (t = current->next; t; t = t->next) {
     if (t->state != TASK_STATE_READY) continue;
-    if (!best || t->priority > best->priority) best = t;
+    if (task_outranks(t, best)) best = t;
   }
   for (t = run_queue_head; t && t != current; t = t->next) {
     if (t->state != TASK_STATE_READY) continue;
-    if (!best || t->priority > best->priority) best = t;
+    if (task_outranks(t, best)) best = t;
   }
   return best ? best : idle_task;
 }
@@ -198,10 +207,50 @@ static struct task *scheduler_pick_next_for_current(struct task *current) {
   return scheduler_pick_next_after(current);
 }
 
-static void schedule(void) {
+#ifndef UNIT_TEST
+static struct task *pick_ap_client(struct task *current,
+                                   struct task *next) {
+  static size_t cursor;
+  if (!current || current->priority != TASK_PRIORITY_HIGH ||
+      (next && next->priority == TASK_PRIORITY_REALTIME)) return next;
+  /* A high-priority thread giving up the BSP can service a user task's
+   * kernel boundary. Rotate so several AP clients can make progress. */
+  for (size_t i = 0; i < TASK_MAX_COUNT; ++i) {
+    cursor = (cursor + 1u) % TASK_MAX_COUNT;
+    struct task *task = task_at_index(cursor);
+    if (task != current && task->state == TASK_STATE_READY && task->ap_eligible &&
+        !container_is_throttled(task->container_id))
+      return task;
+  }
+  return next;
+}
+
+static void collect_user_tasks(void) {
+  for (struct task *t = run_queue_head; t; t = t->next) {
+    if (t->state == TASK_STATE_ON_AP && scheduler_work_user_returned(t))
+      t->state = TASK_STATE_READY;
+  }
+}
+#endif
+
+static void schedule(int voluntary) {
+#ifdef UNIT_TEST
+  (void)voluntary;
+#endif
   uint64_t flags = sched_irq_save_disable();
   struct task *current = task_current();
+#ifndef UNIT_TEST
+  collect_user_tasks();
+  for (struct task *t = run_queue_head; t; t = t->next) {
+    if (t != current && t->state == TASK_STATE_READY && t->ap_user_boundary &&
+        !container_is_throttled(t->container_id))
+      (void)scheduler_work_dispatch_user(t);
+  }
+#endif
   struct task *next = scheduler_pick_next_for_current(current);
+#ifndef UNIT_TEST
+  if (voluntary) next = pick_ap_client(current, next);
+#endif
 
   if (!next || next == current) {
     sched_irq_restore(flags);
@@ -213,6 +262,7 @@ static void schedule(void) {
   }
 
   next->state = TASK_STATE_RUNNING;
+  next->ap_user_boundary = 0;
   task_set_current(next);
   stats.total_switches++;
   if (current &&
@@ -238,9 +288,19 @@ static void schedule(void) {
   sched_irq_restore(flags);
 }
 
+/* The syscall result and user FP image are already on the kernel stack
+ * when this call yields. The next dispatch may resume the return on an AP. */
+void scheduler_user_boundary(void) {
+  struct task *current = task_current();
+  if (!current || !current->ap_eligible || scheduler_preempt_disabled()) return;
+  current->ap_user_boundary = 1;
+  scheduler_yield();
+  current->ap_user_boundary = 0;
+}
+
 void scheduler_yield(void) {
   if (!sched_running) return;
-  schedule();
+  schedule(1);
 }
 
 #ifdef CAPYOS_SCHEDULER_FAIRNESS_SMOKE
@@ -276,7 +336,7 @@ void scheduler_block_current(void *channel) {
   current->state = TASK_STATE_BLOCKED;
   current->wait_channel = channel;
   stats.blocked_count++;
-  schedule();
+  schedule(0);
   sched_irq_restore(flags);
 }
 
@@ -302,12 +362,15 @@ void scheduler_sleep_current(uint64_t ticks) {
   current->state = TASK_STATE_SLEEPING;
   current->wake_tick = stats.total_ticks + ticks;
   stats.sleeping_count++;
-  schedule();
+  schedule(0);
   sched_irq_restore(flags);
 }
 
 void scheduler_tick(void) {
   stats.total_ticks++;
+#ifndef UNIT_TEST
+  container_note_tick(stats.total_ticks);
+#endif
 
 #ifdef CAPYOS_THREAD_CRASH_SURVIVES_SMOKE
   /* Etapa 4 Fase E: every scheduler tick after the first observed
@@ -357,6 +420,9 @@ void scheduler_tick(void) {
   if (current_policy != SCHED_POLICY_COOPERATIVE) {
     struct task *current = task_current();
     if (current && current->state == TASK_STATE_RUNNING && current != idle_task) {
+#ifndef UNIT_TEST
+      (void)container_account_cpu_tick(current->container_id, 0);
+#endif
       if (current->cpu_quota_ticks > 0u &&
           current->cpu_window_ticks > current->cpu_quota_ticks) {
         if (current->cpu_window_start == 0u ||
@@ -373,7 +439,7 @@ void scheduler_tick(void) {
           uint64_t sleep_ticks =
               (end_tick > stats.total_ticks) ? (end_tick - stats.total_ticks)
                                              : 1u;
-          current->quantum_remaining = SCHED_DEFAULT_QUANTUM;
+          current->quantum_remaining = current->quantum_ticks;
           scheduler_sleep_current(sleep_ticks);
           return;
         }
@@ -381,7 +447,7 @@ void scheduler_tick(void) {
       if (current->quantum_remaining > 0)
         current->quantum_remaining--;
       if (current->quantum_remaining == 0) {
-        current->quantum_remaining = SCHED_DEFAULT_QUANTUM;
+        current->quantum_remaining = current->quantum_ticks;
 #ifdef CAPYOS_FP_TIMER_SMOKE
         if (runnable == 2 && ++fp_timer_preemptions == 128u) {
           const char *marker = "[fp-timer] quantum-expirations=128\n";
@@ -389,14 +455,14 @@ void scheduler_tick(void) {
           com1_puts(marker);
         }
 #endif
-        schedule();
+        schedule(0);
         return;
       }
       if (current_policy == SCHED_POLICY_PRIORITY) {
         for (struct task *t = run_queue_head; t; t = t->next) {
           if (t->state == TASK_STATE_READY && t->priority > current->priority) {
-            current->quantum_remaining = SCHED_DEFAULT_QUANTUM;
-            schedule();
+            current->quantum_remaining = current->quantum_ticks;
+            schedule(0);
             return;
           }
         }
@@ -406,7 +472,7 @@ void scheduler_tick(void) {
       return;
     }
     /* No current task (or current is idle): pick someone to run. */
-    schedule();
+    schedule(0);
   }
 }
 

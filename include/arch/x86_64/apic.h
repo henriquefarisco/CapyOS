@@ -20,9 +20,17 @@
 #define APIC_SPURIOUS_VECTOR 0xFF
 
 void apic_init(void);
+/* Enable IPI transport on the BSP without changing its timer policy. */
+int apic_prepare_ipi(uint64_t expected_base, int need_x2apic);
+int apic_init_secondary(void);
+int apic_send_init(uint32_t apic_id);
+int apic_send_startup(uint32_t apic_id, uint8_t page);
+int apic_send_fixed(uint32_t apic_id, uint8_t vector);
+uint32_t apic_initial_id(void);
 void apic_eoi(void);
 uint32_t apic_id(void);
 void apic_timer_start(uint32_t frequency_hz);
+void apic_timer_start_secondary(uint32_t frequency_hz, uint8_t vector);
 void apic_timer_stop(void);
 uint64_t apic_timer_ticks(void);
 void apic_timer_set_callback(void (*callback)(void));
@@ -33,6 +41,5 @@ void apic_timer_set_callback(void (*callback)(void));
 void apic_timer_irq_handler(void);
 
 int apic_available(void);
-uint64_t apic_base_address(void);
 
 #endif /* ARCH_X86_64_APIC_H */

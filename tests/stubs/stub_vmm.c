@@ -151,3 +151,10 @@ int vmm_identity_is_writable(uint64_t phys) {
 uint64_t vmm_enter_kernel_tables(void) { return 0; }
 void vmm_leave_kernel_tables(uint64_t prev_cr3) { (void)prev_cr3; }
 uint64_t vmm_kernel_pml4_phys(void) { return 0x1000u; }
+int vmm_unmap_anon_pages(struct vmm_address_space *as, uint64_t start,
+                         size_t page_count) {
+    (void)as;
+    (void)start;
+    (void)page_count;
+    return 0;
+}

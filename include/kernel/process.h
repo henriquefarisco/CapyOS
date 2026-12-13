@@ -62,6 +62,8 @@ struct process {
   uint64_t brk;
   uint64_t heap_start;
   uint64_t stack_top;
+  uint64_t mmap_next;
+  uint32_t container_id;
   /* Process-tree linkage (M4 phase 6.5).
    *
    *   parent       : back-pointer to the parent process. NULL when
@@ -138,6 +140,7 @@ int process_wait(uint32_t pid, int *status);
 struct process *process_current(void);
 struct process *process_by_pid(uint32_t pid);
 struct process *process_at_index(size_t index);
+void process_orphan(struct process *p);
 int process_kill(uint32_t pid, int signal);
 
 /* Tear a process slot down and release its address space.

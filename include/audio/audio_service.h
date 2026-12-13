@@ -43,6 +43,13 @@ int audio_service_play_wav_memory(uint32_t app_id,
  * rejected preparation leaves existing sources intact. Memory playback joins.
  * One preparation may be in flight; another play request is rejected. */
 int audio_service_play_wav_file(uint32_t app_id, const char *path);
+/* Queue the player's latest file request. A positive ticket can be polled
+ * (0 pending, 1 started, -1 failed or superseded) without doing file I/O. */
+uint32_t audio_service_queue_file(uint32_t app_id, const char *path);
+/* A successor is queued for this playback. Stale IDs are ignored. */
+void audio_service_expect_next(uint64_t playback_id);
+int audio_service_file_result(uint32_t ticket, uint64_t *playback_id);
+void audio_service_cancel_file(uint32_t ticket);
 /* Diagnostic tone: exclusive, loops until stopped, re-rendered on gain changes. */
 int audio_service_play_test_tone(uint32_t app_id);
 /* Stops every source and the DMA ring. */

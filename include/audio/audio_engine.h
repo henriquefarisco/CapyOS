@@ -14,6 +14,7 @@ struct audio_prepared_source {
 int audio_prepare_memory(const uint8_t *data, size_t size,
                          struct audio_prepared_source *out);
 int audio_prepare_file(const char *path, struct audio_prepared_source *out);
+int audio_read_file(const char *path, uint8_t **out, size_t *size);
 void audio_prepared_release(struct audio_prepared_source *source);
 /* Under the engine gate. Consumes samples on acceptance, including a hardware
  * start failure; leaves ownership with the request on rejection. */
@@ -21,6 +22,7 @@ int audio_engine_start_prepared(uint32_t app_id,
     struct audio_prepared_source *source, int exclusive);
 int audio_engine_play_test_tone(uint32_t app_id);
 void audio_engine_stop(void);
+void audio_engine_expect_next(uint64_t playback_id);
 void audio_engine_poll(void);
 /* Bounded IRQ phase, under the same access gate: no allocation, release,
  * logging, waits, VFS, decode or probing. Completion is drained by poll(). */

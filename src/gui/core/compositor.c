@@ -24,6 +24,7 @@
 #include "gui/compositor_smoke.h"
 #include "kernel/scheduler.h"
 #include "memory/kmem.h"
+#include "util/kstring.h"
 #include <stddef.h>
 
 /* === Shared state storage (definitions for extern in internal hdr) ===== */
@@ -43,7 +44,6 @@ struct gui_theme_palette g_theme = {
 };
 void (*comp_desktop_paint_cb)(struct gui_surface *) = NULL;
 int      comp_scene_dirty = 1;
-int      comp_full_presented = 0;
 int      comp_cursor_valid = 0;
 int32_t  comp_cursor_x = 0;
 int32_t  comp_cursor_y = 0;
@@ -60,10 +60,14 @@ void comp_memset32(uint32_t *dst, uint32_t val, size_t count) {
   for (size_t i = 0; i < count; i++) dst[i] = val;
 }
 
-void comp_memcpy(void *dst, const void *src, size_t len) {
-  uint8_t *d = (uint8_t *)dst;
-  const uint8_t *s = (const uint8_t *)src;
-  for (size_t i = 0; i < len; i++) d[i] = s[i];
+void comp_copy_pixels(uint32_t *dst, const uint32_t *src, size_t pixels) {
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+  /* All three callers work with pixel-aligned rows. Avoid byte stores to
+   * the guest framebuffer and reduce the size of the present critical path. */
+  __asm__ volatile("rep movsl" : "+D"(dst), "+S"(src), "+c"(pixels) :: "memory");
+#else
+  kmemcpy(dst, src, pixels * sizeof(*dst));
+#endif
 }
 
 int comp_streq(const char *a, const char *b) {
@@ -110,15 +114,8 @@ int compositor_needs_render(void) {
   return comp_scene_dirty ? 1 : 0;
 }
 
-int compositor_cursor_needs_render(int32_t x, int32_t y) {
-  if (!comp_cursor_valid) return 1;
-  if (comp_cursor_kind_rendered != comp_cursor_kind_active) return 1;
-  return (comp_cursor_x != x || comp_cursor_y != y) ? 1 : 0;
-}
-
 void comp_request_scene_redraw(void) {
   comp_scene_dirty = 1;
-  comp_full_presented = 0;
   comp_dirty_mark_full_redraw();
   comp_stats.dirty_rects++;
 }
@@ -270,8 +267,7 @@ void compositor_init(uint32_t *framebuffer, uint32_t width, uint32_t height,
   comp_stats.cursor_erases_partial = 0;
   comp_scene_dirty = 1;
   comp_dirty_mark_full_redraw();
-  comp_full_presented = 0;
-  comp_cursor_valid = 0;
+  comp_cursor_reset();
   comp_cursor_x = 0;
   comp_cursor_y = 0;
   compositor_damage_smoke_global_reset();
@@ -308,8 +304,7 @@ void compositor_shutdown(void) {
   comp_desktop_paint_cb = NULL;
   comp_scene_dirty = 1;
   comp_dirty_mark_full_redraw();
-  comp_full_presented = 0;
-  comp_cursor_valid = 0;
+  comp_cursor_reset();
   comp_cursor_x = 0;
   comp_cursor_y = 0;
   compositor_damage_smoke_global_reset();

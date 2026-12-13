@@ -23,6 +23,7 @@ int audio_service_get_app_levels(uint32_t app, uint16_t *left, uint16_t *right) 
 }
 static const char *fail_path;
 static char played_path[256];
+static unsigned load_polls;
 
 size_t kstrlen(const char *s) { return strlen(s); }
 void kstrcpy(char *dst, size_t size, const char *src) { snprintf(dst, size, "%s", src); }
@@ -50,6 +51,12 @@ struct gui_window *compositor_create_window(const char *title, int32_t x, int32_
 void compositor_show_window(uint32_t id) { assert(id == 1); }
 void compositor_focus_window(uint32_t id) { assert(id == 1); }
 void compositor_invalidate(uint32_t id) { assert(id == 1); ++invalidations; }
+static struct gui_rect damage;
+void compositor_invalidate_rect(uint32_t id, struct gui_rect *rect) {
+    assert(id == 1 && rect && rect->width == mock_window.surface.width);
+    damage = *rect;
+    ++invalidations;
+}
 int inline_prompt_show(const char *title, const char *text, int32_t x, int32_t y,
                         inline_prompt_submit_fn cb, void *ctx) {
     (void)title; (void)text; (void)x; (void)y; (void)cb; (void)ctx; return 0;
@@ -64,6 +71,19 @@ int audio_service_play_wav_file(uint32_t app, const char *path) {
     mock_audio.played_frames = 0; mock_audio.source_frames = 100;
     return 0;
 }
+static uint64_t successor_id;
+void audio_service_expect_next(uint64_t id) { successor_id = id; }
+uint32_t audio_service_queue_file(uint32_t app, const char *path) {
+    if (audio_service_play_wav_file(app, path) != 0) return 0;
+    return (uint32_t)mock_audio.playback_id;
+}
+int audio_service_file_result(uint32_t ticket, uint64_t *playback_id) {
+    if (load_polls) { --load_polls; return 0; }
+    if (ticket != mock_audio.playback_id) return -1;
+    *playback_id = ticket;
+    return 1;
+}
+void audio_service_cancel_file(uint32_t ticket) { (void)ticket; }
 int audio_service_play_test_tone(uint32_t app) { return audio_service_play_wav_file(app, "tone"); }
 int audio_service_set_global_volume(uint16_t volume) { mock_audio.global_volume = volume; return 0; }
 void audio_service_stop(void) { ++stops; mock_audio.playing = mock_audio.completed = 0; mock_audio.active_app_id = 0; }
@@ -73,7 +93,9 @@ static void reset_player(void) {
     mock_audio.global_volume = 1000; plays = stops = invalidations = 0; fail_path = NULL;
     mock_left = mock_right = 0;
     assert(media_player_open_path("/a.wav") == 0);
+    media_player_poll();
     assert(media_player_enqueue("/b.wav") == 0);
+    assert(successor_id == mock_audio.playback_id);
 }
 static void eof(void) {
     mock_audio.playing = 0; mock_audio.active_app_id = 0;
@@ -85,6 +107,7 @@ int main(void) {
     mock_audio.played_frames = 50;
     media_player_poll();
     assert(g_media.progress == 50 && plays == 1);
+    assert(damage.y == 298 && damage.height == 6);
     unsigned before = invalidations;
     media_player_poll(); assert(invalidations == before);
     mp_paint(&mock_window);
@@ -119,6 +142,7 @@ int main(void) {
     media_player_poll(); assert(invalidations == before + 1);
     media_player_poll(); assert(invalidations == before + 1);
     mp_paint(&mock_window);
+    assert(damage.y == 354 && damage.height == 22);
     assert(pixels[354u * 540u + 269u] == mock_theme.accent);
     assert(pixels[354u * 540u + 270u] == mock_theme.accent_alt);
     assert(pixels[370u * 540u + 511u] == mock_theme.accent);
@@ -138,6 +162,17 @@ int main(void) {
     assert(g_media.count == 3 && g_media.selected == 0 && plays == preset_plays);
     assert(!strcmp(g_media.queue[0], "/Music/Capy Acoustic.ogg"));
     media_player_open(); assert(g_media.count == 3);
+
+    load_polls = 3;
+    assert(mp_play_selected() == 0);
+    assert(!strcmp(g_media.status, "Loading audio"));
+    for (unsigned i = 0; i < 3; ++i) {
+        media_player_poll();
+        assert(g_media.request && !g_media.auto_advance);
+    }
+    media_player_poll();
+    assert(!g_media.request && g_media.auto_advance);
+    assert(successor_id == mock_audio.playback_id);
     puts("[media-player] playlist/progress/ownership/presets ok");
     return 0;
 }

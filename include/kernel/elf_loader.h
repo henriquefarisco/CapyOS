@@ -81,6 +81,11 @@ int elf_load(struct vmm_address_space *as, const uint8_t *data, size_t size,
 int elf_load_into_process(struct process *proc, const uint8_t *data,
                           size_t size);
 
+/* The optional callback runs at page boundaries while the caller owns the
+ * loader and address space. It must return without yielding. */
+int elf_load_into_process_with_progress(struct process *proc, const uint8_t *data,
+                                        size_t size, void (*progress)(void));
+
 int elf_load_from_file(struct process *proc, const char *path);
 
 #endif /* KERNEL_ELF_LOADER_H */

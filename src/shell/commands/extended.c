@@ -9,6 +9,7 @@
 #include "auth/auth_policy.h"
 #include "auth/privilege.h"
 #include "arch/x86_64/smp.h"
+#include "kernel/scheduler_work.h"
 #include "arch/x86_64/apic.h"
 #include "arch/x86_64/kernel_shell_dispatch.h"
 #include "arch/x86_64/storage_boot_provider_policy.h"
@@ -176,6 +177,13 @@ static int cmd_print_cpus(struct shell_context *ctx, int argc, char **argv) {
       case CPU_STATE_HALTED: st = "halted"; break;
     }
     fbcon_print(" "); fbcon_print(st); fbcon_putc('\n');
+#if !defined(UNIT_TEST)
+    struct scheduler_work_stats work;
+    scheduler_work_stats(i, &work);
+    fbcon_print("    work completed="); print_u32(work.completed);
+    fbcon_print(" slices="); print_u32(work.slices);
+    fbcon_print(" user_slices="); print_u32(work.user_slices); fbcon_putc('\n');
+#endif
   }
   return 0;
 }
@@ -710,10 +718,12 @@ int capyai_native_system_dispatch(void *ctx,
  * Sempre definido, em qualquer perfil/flag, para o desktop linkar contra um
  * simbolo unico; fora do full profile com blob embutido devolve -1 e o
  * chamador mostra o erro ao usuario. */
-int kernel_desktop_open_browser_graphical(void) {
+int kernel_desktop_open_browser_graphical(void (*progress)(void)) {
 #if !defined(CAPYOS_PROFILE_CORE_ONLY) && defined(CAPYOS_DESKTOP_GRAPHICAL_BROWSER)
-  return kernel_spawn_capygfx_desktop() == KERNEL_SPAWN_OK ? 0 : -1;
+  return kernel_spawn_capygfx_desktop_with_progress(progress) == KERNEL_SPAWN_OK
+             ? 0 : -1;
 #else
+  (void)progress;
   return -1;
 #endif
 }

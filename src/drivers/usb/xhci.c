@@ -109,6 +109,11 @@ int xhci_find(struct xhci_controller *xhci) {
     return -1; /* No USB controller found */
   }
 
+  return xhci_attach(xhci, &pci_dev);
+}
+
+int xhci_attach(struct xhci_controller *xhci, const struct pci_device *device) {
+  const struct pci_device pci_dev = *device;
   /* Check prog_if for XHCI (0x30) */
   if (pci_dev.prog_if != PCI_PROGIF_XHCI) {
     return -2; /* Not XHCI (might be EHCI/OHCI/UHCI) */

@@ -22,13 +22,33 @@ struct pmm_stats {
   uint64_t free_bytes;
 };
 
+enum pmm_alloc_tier {
+  PMM_TIER_CORE_CRITICAL = 0,
+  PMM_TIER_DESKTOP_INTERACTIVE = 1,
+  PMM_TIER_APP_CONTAINER = 2,
+  PMM_TIER_BACKGROUND_WORKER = 3
+};
+
+struct pmm_tier_reserve_stats {
+  uint64_t core_reserve_pages;
+  uint64_t desktop_reserve_pages;
+  uint64_t user_available_pages;
+  uint64_t tier23_denials;
+  int core_protected_ok;
+};
+
 void pmm_init(const struct pmm_region *regions, size_t count);
 uint64_t pmm_alloc_page(void);
+uint64_t pmm_alloc_page_for_tier(uint32_t tier);
 void pmm_free_page(uint64_t phys_addr);
 uint64_t pmm_alloc_pages(size_t count);
 void pmm_free_pages(uint64_t phys_addr, size_t count);
 void pmm_reserve_range(uint64_t start, uint64_t length);
 void pmm_stats_get(struct pmm_stats *out);
+void pmm_set_tier_reserves(uint64_t core_pages, uint64_t desktop_pages);
+void pmm_configure_default_tier_reserves(void);
+void pmm_tier_reserve_stats_get(struct pmm_tier_reserve_stats *out);
+int pmm_tier_has_headroom(uint32_t tier, uint64_t pages);
 
 /* alpha.310: report on COM1 how many firmware read-only RAM frames pmm_init
  * reserved (VMware firmware-reserved low RAM). Call once from kernel_main

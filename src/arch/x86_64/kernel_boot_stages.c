@@ -1,3 +1,4 @@
+#include "kernel/scheduler_work.h"
 /* kernel_boot_stages.c — boot-stage bodies extracted from kernel_main64().
  *
  * This file is part of the kernel_main translation-unit group (see
@@ -453,6 +454,9 @@ static void acpi_buf_append_u32(char *buf, size_t cap, size_t *len, uint32_t v) 
 }
 
 void kernel_boot_probe_acpi_power(void) {
+#ifdef CAPYOS_SMP_LOAD_SMOKE
+  scheduler_work_smoke();
+#endif
   struct acpi_power_info power_info;
   if (acpi_power_snapshot(&power_info) == 0) {
     klog(KLOG_INFO, power_info.uses_xsdt ? "[acpi] power tables: XSDT validated" :

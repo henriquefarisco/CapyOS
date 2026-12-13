@@ -5,6 +5,8 @@
 
 void gdt_init(void);
 void idt_install(void);
+void x64_copy_kernel_gdt(uint64_t gdt[7]);
+void x64_load_secondary_tables(uint64_t gdt[7]);
 void irq_install_handler(int irq, void (*handler)(void));
 void irq_uninstall_handler(int irq);
 /* Install only with local IRQs disabled. Cleared on handler replacement.

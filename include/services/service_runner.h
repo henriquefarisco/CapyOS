@@ -49,6 +49,8 @@ struct service_runner_stats {
  * is safe and a no-op. Designed to be called once during kernel bring-up
  * (after task system zero-init and after service_manager_init/work_queue_init). */
 void service_runner_init(void);
+void service_runner_schedule(void);
+int service_runner_is_scheduled(void);
 
 /* Test-only: drop the runner task handle and zero counters. Production
  * never calls this; host tests call it between scenarios. */

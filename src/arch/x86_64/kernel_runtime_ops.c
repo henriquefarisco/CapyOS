@@ -533,6 +533,8 @@ static void adopt_interactive_task(void) {
   /* The first switch saves the running boot-stack context into this task.
    * Both the console and desktop can then wait on isolated user workers. */
   task->active_session = session_active();
+  task->qos_tier = 1u;
+  task->priority = TASK_PRIORITY_HIGH;
   scheduler_add(task);
   task->state = TASK_STATE_RUNNING;
   task_set_current(task);
