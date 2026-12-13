@@ -27,9 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Cursor sprite metrics. Used by `compositor_render.c::draw_cursor_on_front`
- * and by `compositor.c::reset_window_slot` to size the cursor backup
- * region. */
+/* Cursor sprite dimensions in pixels. */
 #define COMP_CURSOR_WIDTH  16
 #define COMP_CURSOR_HEIGHT 16
 #define COMP_DIRTY_RECT_MAX 32u
@@ -55,7 +53,6 @@ extern struct compositor_stats comp_stats;
 extern struct gui_theme_palette g_theme;
 extern void (*comp_desktop_paint_cb)(struct gui_surface *);
 extern int      comp_scene_dirty;
-extern int      comp_full_presented;
 extern int      comp_cursor_valid;
 extern int32_t  comp_cursor_x;
 extern int32_t  comp_cursor_y;
@@ -70,11 +67,18 @@ extern int      comp_full_redraw_pending;
 extern uint8_t  comp_cursor_kind_active;
 extern uint8_t  comp_cursor_kind_rendered;
 
+void comp_cursor_erase(void);
+void comp_cursor_draw(void);
+void comp_cursor_suspend(void);
+void comp_cursor_resume(void);
+void comp_cursor_reset(void);
+void comp_record_present_tick(void);
+
 /* === Shared helpers =================================================== */
 /* Implemented by the compositor core TUs; callers only use this header. */
 
 void     comp_memset32(uint32_t *dst, uint32_t val, size_t count);
-void     comp_memcpy(void *dst, const void *src, size_t len);
+void     comp_copy_pixels(uint32_t *dst, const uint32_t *src, size_t pixels);
 int      comp_streq(const char *a, const char *b);
 int      comp_dirty_append_rect(const struct gui_rect *rect);
 void     comp_dirty_mark_full_redraw(void);

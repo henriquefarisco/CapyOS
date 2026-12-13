@@ -1026,11 +1026,14 @@ channels:
         date: 2024-02-18
         summary: "Primeira build beta com suporte a multiplos usuarios"
   stable:
-    current: 0.15.0
-    extended: 0.15.0+20261210
+    current: 0.16.0
+    extended: 0.16.0+20261213
     stability: production
-    current_summary: "0.15.0+20261210 evolui a Etapa 12 do navegador nativo integrando CapyCodecs v0.2.0 (GIF87a/89a LZW + capy-codec-video v1: Y4M, MJPEG, AVI-MJPEG, GIF animado) e CapyBrowser v0.8.0 (CAPY_DL_VIDEO, data:image/ base64, shorthand CSS background, querySelector, createElement/appendChild, className, video.play/pause/paused) no runtime de producao capygfx (browser_image 4 MiB/1024x1024, browser_video 4 MiB, browser_media com fetch progressivo de CSS externo, imagens e video sem travar a UI). Validado em host (`make test-browser-media`), QEMU e VMware Workstation 26.0.1 (`[smoke] browser-media ready` + `[smoke] browser-js-dom ready`)."
+    current_summary: "0.16.0+20261213 conclui a Etapa 14 e consolida a Etapa 13 do instalador paralelo: downloads HTTPS paralelos com 4 workers por padrao, SHA-256 incremental e retomada via HTTP Range; SMP x86-64 (MADT/LAPIC/IOAPIC/IPIs) com filas por CPU e execucao Ring-3 nos APs; 4 tiers QoS (CORE_CRITICAL, DESKTOP_INTERACTIVE, APP_CONTAINER, BACKGROUND_WORKER) com reserva fisica obrigatoria para Core e Desktop; containers capy-container-v1 com quotas de RAM/CPU/FDs/janelas, OOM seletivo, heartbeat watchdog e Forcar Encerramento (Ctrl+Alt+Esc ou aba Containers do CapyUI v2.29.0) com reclaim integral de recursos sem vazamentos. Validado em host (make test ASan/UBSan), QEMU/KVM e VMware Workstation 26.0.1."
     history:
+      - version: 0.15.0+20261210
+        date: 2026-12-10
+        summary: "0.15.0+20261210 evolui a Etapa 12 do navegador nativo integrando CapyCodecs v0.2.0 (GIF87a/89a LZW + capy-codec-video v1: Y4M, MJPEG, AVI-MJPEG, GIF animado) e CapyBrowser v0.8.0 (CAPY_DL_VIDEO, data:image/ base64, shorthand CSS background, querySelector, createElement/appendChild, className, video.play/pause/paused) no runtime de producao capygfx (browser_image 4 MiB/1024x1024, browser_video 4 MiB, browser_media com fetch progressivo de CSS externo, imagens e video sem travar a UI). Validado em host (`make test-browser-media`), QEMU e VMware Workstation 26.0.1 (`[smoke] browser-media ready` + `[smoke] browser-js-dom ready`)."
       - version: 0.14.0+20261210
         date: 2026-12-10
         summary: "0.14.0+20261210 entrega a Etapa 12 com engine JavaScript sandboxed CapyJS (CapyBrowser v0.7.0, pure C11 freestanding, zero syscalls diretas), bridge DOM versionada (`capy-js-dom-bridge` ABI v1) com capability bitmask, allow-list de atributos e budgets deterministicos de passos/profundidade/memoria/mutacoes integrados ao runtime Ring-3 (`capygfx` + `browser_pipeline`), alem dos novos gates host ASan/UBSan (`test-browser-js-dom`), QEMU e VMware Workstation 26.0.1 (`smoke-x64-vmware-browser-js-dom`)."

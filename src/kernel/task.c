@@ -4,6 +4,10 @@
 #include "memory/kmem.h"
 #include "memory/vmm.h"
 #include <stddef.h>
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+#include "arch/x86_64/cpu_local.h"
+#include "kernel/scheduler_work.h"
+#endif
 
 static struct task task_table[TASK_MAX_COUNT];
 static uint32_t next_pid = 1;
@@ -84,11 +88,16 @@ struct task *task_create(const char *name, task_entry_fn entry, void *arg,
   t->cpu_window_ticks = 0;
   t->cpu_used_ticks = 0;
   t->exit_code = 0;
+  t->ap_eligible = 0;
+  t->ap_user_boundary = 0;
+  t->qos_tier = 0u;
+  t->container_id = 0u;
   /* M4 phase 8a: every task gets a fresh quantum so the very first
    * preemptive tick after schedule(t) does not immediately context-switch
    * away (which would happen if quantum_remaining were 0 from kmalloc-zero
    * and the tick decremented-and-checked in the same pass). */
   t->quantum_remaining = SCHED_DEFAULT_QUANTUM;
+  t->quantum_ticks = SCHED_DEFAULT_QUANTUM;
   t->next = NULL;
   t->prev = NULL;
   t->wait_channel = NULL;
@@ -157,6 +166,9 @@ struct task *task_create_kernel(const char *name, task_entry_fn entry,
 }
 
 struct task *task_current(void) {
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+  if (cpu_local_index() != 0) return NULL;
+#endif
   return current_task;
 }
 
@@ -183,6 +195,9 @@ int task_kill(uint32_t pid) {
   struct task *t = task_by_pid(pid);
   if (!t || t->state == TASK_STATE_UNUSED) return -1;
   if (t == current_task) return -2;
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+  if (t->state == TASK_STATE_ON_AP) scheduler_work_cancel_user(t);
+#endif
   scheduler_remove(t);
   t->state = TASK_STATE_DEAD;
   if (t->kernel_stack) {
@@ -291,7 +306,7 @@ static void task_itoa(uint32_t v, char *buf, int sz) {
 }
 
 static const char *state_names[] = {
-  "unused", "created", "ready", "running", "blocked", "sleeping", "zombie", "dead"
+  "unused", "created", "ready", "running", "blocked", "sleeping", "zombie", "dead", "running"
 };
 
 void task_list(void (*print)(const char *)) {
@@ -303,7 +318,7 @@ void task_list(void (*print)(const char *)) {
     int p = 0;
     for (int j = 0; pid_str[j] && p < 120; j++) buf[p++] = pid_str[j];
     while (p < 5) buf[p++] = ' ';
-    const char *st = (task_table[i].state < 8) ? state_names[task_table[i].state] : "?";
+    const char *st = (task_table[i].state <= TASK_STATE_ON_AP) ? state_names[task_table[i].state] : "?";
     for (int j = 0; st[j] && p < 120; j++) buf[p++] = st[j];
     while (p < 15) buf[p++] = ' ';
     char pri_str[4]; task_itoa(task_table[i].priority, pri_str, 4);

@@ -146,6 +146,7 @@ int kernel_boot_run_capygfx(void);
  * request creates a fresh instance. Returns a KERNEL_SPAWN_* status (0 = OK);
  * never noreturn. */
 int kernel_spawn_capygfx_desktop(void);
+int kernel_spawn_capygfx_desktop_with_progress(void (*progress)(void));
 
 /* Governed counterpart to the launcher. Terminates only the registered live
  * capygfx root process; it never accepts a PID or executable name from user

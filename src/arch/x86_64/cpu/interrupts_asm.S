@@ -1,3 +1,5 @@
+#include "arch/x86_64/smp.h"
+
 .intel_syntax noprefix
 .section .text
 .code64
@@ -59,6 +61,22 @@ x64_vector_\num:
 x64_unhandled_vector_stub:
     push 0
     push 255
+    jmp x64_exception_common
+
+.global x64_apic_spurious_stub
+x64_apic_spurious_stub:
+    iretq  # The LAPIC does not set an in-service bit for a spurious IRQ.
+
+.global x64_smp_ipi_stub
+x64_smp_ipi_stub:
+    push 0
+    push SMP_IPI_VECTOR
+    jmp x64_exception_common
+
+.global x64_smp_work_timer_stub
+x64_smp_work_timer_stub:
+    push 0
+    push SMP_WORK_TIMER_VECTOR
     jmp x64_exception_common
 
 x64_exception_common:

@@ -82,7 +82,10 @@ class FPContextContract(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         syscall = (root / "src/arch/x86_64/syscall/syscall_entry.S").read_text()
         interrupt = (root / "src/arch/x86_64/cpu/interrupts_asm.S").read_text()
-        self.assertIn("call x64_syscall_dispatch_fp", syscall.split(".size syscall_entry", 1)[0])
+        self.assertIn("call .Ldispatch_native_fp", syscall.split(".size syscall_entry", 1)[0])
+        entry = syscall.split(".Ldispatch_fp:", 1)[1]
+        self.assertLess(entry.index("fxsave64"), entry.index("call scheduler_work_return_user_to_bsp"))
+        self.assertLess(entry.index("call scheduler_user_boundary"), entry.index("fxrstor64"))
         self.assertIn("call x64_exception_dispatch_fp", interrupt.split(".global x64_user_first_dispatch", 1)[0])
 
     def test_syscall_frame_rip_rsp_match_c_layout(self):

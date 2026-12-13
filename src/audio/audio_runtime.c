@@ -1,9 +1,14 @@
 #include "audio/audio_engine.h"
 #include "arch/x86_64/platform_timer.h"
+#include "auth/session.h"
 #include "kernel/scheduler.h"
 #include "kernel/task.h"
+#ifndef UNIT_TEST
+#include "kernel/scheduler_work.h"
+#endif
+#include "memory/kmem.h"
 
-/* The current scheduler dispatches tasks on the BSP. The worker never yields
+/* Device service and request handling run on the BSP. The worker never yields
  * or permits preemption while holding this gate, so foreground stop cannot
  * encounter a suspended worker owning the engine. Decode/VFS I/O owns only a
  * request-local prepared source and runs WITHOUT this gate, so timer/worker
@@ -17,6 +22,14 @@ static unsigned char engine_busy;
 static unsigned char preparation_busy;
 static struct task *audio_worker;
 static int runtime_unavailable;
+static struct {
+    char path[256];
+    struct session_context session;
+    int has_session;
+    uint32_t serial, ticket, app;
+    uint64_t playback_id;
+    int result;
+} file_request;
 #ifdef CAPYOS_MEDIA_PLAYER_SMOKE
 #include "arch/x86_64/timebase.h"
 #ifdef CAPYOS_AUDIO_OGG_SMOKE
@@ -39,11 +52,128 @@ static void audio_timer_service(void) {
     }
 }
 
+#ifndef UNIT_TEST
+struct audio_decode_request {
+    const uint8_t *data;
+    size_t size;
+    struct audio_prepared_source *prepared;
+};
+
+static void audio_decode_work(void *argument) {
+    struct audio_decode_request *request = argument;
+    (void)audio_prepare_memory(request->data, request->size, request->prepared);
+}
+
+static void audio_decode_file(const uint8_t *data, size_t size,
+                              struct audio_prepared_source *prepared) {
+    static struct scheduler_work work;
+    static _Alignas(16) uint8_t stack[SCHED_WORK_STACK_BYTES];
+    struct audio_decode_request request = {data, size, prepared};
+    if (scheduler_work_submit_tier(&work, stack, audio_decode_work,
+                                   &request, 1u) == 0) {
+        while (!scheduler_work_done(&work)) task_sleep(1);
+    } else {
+        audio_decode_work(&request);
+    }
+}
+#else
+static void audio_decode_file(const uint8_t *data, size_t size,
+                              struct audio_prepared_source *prepared) {
+    (void)audio_prepare_memory(data, size, prepared);
+}
+#endif
+
+uint32_t audio_service_queue_file(uint32_t app, const char *path) {
+    if (!app || !path || !audio_worker || runtime_unavailable) return 0;
+    size_t n = 0;
+    while (n < sizeof(file_request.path) && path[n]) ++n;
+    if (!n || n == sizeof(file_request.path)) return 0;
+    scheduler_preempt_disable();
+    struct task *caller = task_current();
+    const struct session_context *session = caller ? caller->active_session : NULL;
+    file_request.has_session = session != NULL;
+    if (session) {
+        /* VFS checks the principal's numeric identity. Avoid retaining an
+         * authenticated session or copying its password-derived material. */
+        file_request.session.user.uid = session->user.uid;
+        file_request.session.user.gid = session->user.gid;
+    }
+    for (size_t i = 0; i <= n; ++i) file_request.path[i] = path[i];
+    if (++file_request.serial == 0) ++file_request.serial;
+    uint32_t ticket = file_request.ticket = file_request.serial;
+    file_request.app = app;
+    file_request.result = 0;
+    file_request.playback_id = 0;
+    scheduler_preempt_enable();
+    return ticket;
+}
+
+int audio_service_file_result(uint32_t ticket, uint64_t *playback_id) {
+    scheduler_preempt_disable();
+    int result = ticket && ticket == file_request.ticket ? file_request.result : -1;
+    if (result > 0 && playback_id) *playback_id = file_request.playback_id;
+    scheduler_preempt_enable();
+    return result;
+}
+
+void audio_service_cancel_file(uint32_t ticket) {
+    scheduler_preempt_disable();
+    if (file_request.ticket == ticket) file_request.ticket = 0;
+    scheduler_preempt_enable();
+}
+
+static void audio_file_worker(void) {
+    char path[sizeof(file_request.path)];
+    struct session_context session;
+    scheduler_preempt_disable();
+    uint32_t ticket = file_request.ticket;
+    if (!ticket || file_request.result ||
+        __atomic_test_and_set(&preparation_busy, __ATOMIC_ACQUIRE)) {
+        scheduler_preempt_enable();
+        return;
+    }
+    uint32_t app = file_request.app;
+    int has_session = file_request.has_session;
+    session = file_request.session;
+    for (size_t i = 0; i < sizeof(path); ++i) path[i] = file_request.path[i];
+    scheduler_preempt_enable();
+
+    /* Use the request's copied principal, including across logout or a
+     * replacement. VFS runs in BSP task context, outside the frame guard. */
+    audio_worker->active_session = has_session ? &session : NULL;
+    struct audio_prepared_source prepared = {.error = -1};
+    uint8_t *data;
+    size_t size;
+    int read_result = audio_read_file(path, &data, &size);
+    audio_worker->active_session = NULL;
+    if (read_result == 0) {
+        audio_decode_file(data, size, &prepared);
+        kfree(data);
+    }
+
+    scheduler_preempt_disable();
+    if (file_request.ticket == ticket) {
+        file_request.result = -1;
+        if (enter()) {
+            struct audio_service_status status;
+            if (audio_engine_start_prepared(app, &prepared, 1) == 0 &&
+                audio_engine_get_status(&status) == 0) {
+                file_request.playback_id = status.playback_id;
+                file_request.result = 1;
+            }
+            leave();
+        }
+    }
+    scheduler_preempt_enable();
+    audio_prepared_release(&prepared);
+    __atomic_clear(&preparation_busy, __ATOMIC_RELEASE);
+}
+
 void audio_service_poll(void) {
     scheduler_preempt_disable();
     if (enter()) {
-        /* The legacy heap/VFS is not reentrant. IRQ-phase progress remains
-         * available, but defer worker frees until preparation has returned. */
+        /* Defer source cleanup while preparation is spending its heap
+         * budget. Ring maintenance remains available. */
         if (__atomic_load_n(&preparation_busy, __ATOMIC_ACQUIRE))
             audio_engine_poll_irq();
         else
@@ -57,6 +187,7 @@ static void audio_worker_entry(void *arg) {
     (void)arg;
     for (;;) {
         audio_service_poll();
+        audio_file_worker();
 #ifdef CAPYOS_MEDIA_PLAYER_SMOKE
         __atomic_add_fetch(&worker_dispatches, 1u, __ATOMIC_RELAXED);
         /* Deliberately clobber a caller-saved SIMD register. The interrupted
@@ -150,9 +281,10 @@ int audio_service_start_worker(void) {
         audio_worker = task_create("audio-pump", audio_worker_entry, 0,
                                    TASK_PRIORITY_HIGH);
         if (audio_worker) {
-            /* No borrowed desktop session pointer survives desktop teardown.
-             * This worker touches only owned PCM/mixer/HDA, never the VFS. */
+            /* File preparation temporarily installs its copied principal. */
             audio_worker->active_session = 0;
+            audio_worker->quantum_ticks = 1;
+            audio_worker->quantum_remaining = 1;
             scheduler_add(audio_worker);
         }
     }
@@ -209,7 +341,13 @@ int audio_service_play_test_tone(uint32_t app) {
     int rc = audio_engine_play_test_tone(app);
     leave(); return rc;
 }
+void audio_service_expect_next(uint64_t playback_id) {
+    if (!enter()) return;
+    audio_engine_expect_next(playback_id);
+    leave();
+}
 void audio_service_stop(void) {
+    audio_service_cancel_file(file_request.ticket);
     if (!enter()) return;
     audio_engine_stop();
     leave();

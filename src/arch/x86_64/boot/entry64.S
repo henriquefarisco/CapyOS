@@ -29,6 +29,7 @@ _start:
     mov cr0, rax
 
     mov rax, cr4
+    and rax, ~(1 << 16)  # GS base is reserved for the per-CPU area
     or  rax, (1 << 9) | (1 << 10)    # OSFXSR | OSXMMEXCPT
     mov cr4, rax
     fninit

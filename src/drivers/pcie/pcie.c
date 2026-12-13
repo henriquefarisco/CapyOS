@@ -82,7 +82,13 @@ void pci_init(void) {
 
 int pci_find_device(uint8_t class_code, uint8_t subclass,
                     struct pci_device *out) {
-  for (uint16_t bus = 0; bus < PCI_MAX_BUS; bus++) {
+  return pci_find_device_range(class_code, subclass, out, 0, PCI_MAX_BUS);
+}
+
+int pci_find_device_range(uint8_t class_code, uint8_t subclass,
+                          struct pci_device *out, uint16_t first, uint16_t end) {
+  if (end > PCI_MAX_BUS) return -1;
+  for (uint16_t bus = first; bus < end; bus++) {
     for (uint8_t dev = 0; dev < PCI_MAX_DEV; dev++) {
       for (uint8_t func = 0; func < PCI_MAX_FUNC; func++) {
         uint16_t vendor =

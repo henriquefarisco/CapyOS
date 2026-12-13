@@ -181,6 +181,16 @@ long capy_clock_realtime(void);
  * selection default). */
 long capy_get_session_lang(void);
 
+/* Etapa 14: native CapyOS virtual memory & container process control. */
+void *capy_mmap(void *addr_hint, size_t len, unsigned int prot, unsigned int flags);
+int capy_munmap(void *addr, size_t len);
+long capy_brk(unsigned long addr);
+int capy_kill(unsigned int pid, int signal);
+
+#define CAPY_PROT_READ  0x1u
+#define CAPY_PROT_WRITE 0x2u
+#define CAPY_PROT_EXEC  0x4u
+
 #ifdef __cplusplus
 }
 #endif

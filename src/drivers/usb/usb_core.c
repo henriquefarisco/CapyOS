@@ -3,6 +3,8 @@
 #include "drivers/usb/xhci.h"
 #include "kernel/log/klog.h"
 #include "kernel/scheduler.h"
+#include "kernel/task.h"
+#include "drivers/pcie.h"
 #include "drivers/serial/serial_com1.h"
 #include <stddef.h>
 
@@ -174,13 +176,13 @@ static int usb_configure_hid_interrupt_endpoint(struct usb_device_info *dev) {
   return 0;
 }
 
-static void usb_core_init_impl(void) {
+static void usb_core_init_impl(const struct pci_device *device) {
   if (g_usb_initialized) return;
   usb_memset(g_devices, 0, sizeof(g_devices));
   usb_memset(&g_xhci, 0, sizeof(g_xhci));
   g_device_count = 0;
 
-  if (xhci_find(&g_xhci) != 0) {
+  if (xhci_attach(&g_xhci, device) != 0) {
     klog(KLOG_INFO, "[usb] No XHCI controller found.");
     return;
   }
@@ -399,9 +401,21 @@ static void usb_hotplug_check_impl(void) {
  * commands/lifetime transitions together; IRQ event pumping has its own gate.
  * These paths never yield or sleep while the task-dispatch guard is held. */
 void usb_core_init(void) {
-  scheduler_preempt_disable();
-  usb_core_init_impl();
-  scheduler_preempt_enable();
+  if (g_usb_initialized) return;
+  /* Keep CF8/CFC transactions and controller publication protected. Only
+   * the private PCI result survives a yield between batches. */
+  struct pci_device device;
+  for (uint16_t bus = 0; bus < PCI_MAX_BUS; bus += 8u) {
+    scheduler_preempt_disable();
+    int found = pci_find_device_range(PCI_CLASS_SERIAL_BUS, PCI_SUBCLASS_USB,
+                                      &device, bus, bus + 8u) == 0;
+    if (found) usb_core_init_impl(&device);
+    scheduler_preempt_enable();
+    if (found || g_usb_initialized) return;
+    if (scheduler_running() && !scheduler_preempt_disabled() && task_current())
+      task_yield();
+  }
+  klog(KLOG_INFO, "[usb] No XHCI controller found.");
 }
 int usb_enumerate_devices(void) {
   scheduler_preempt_disable();

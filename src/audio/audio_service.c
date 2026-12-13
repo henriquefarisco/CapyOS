@@ -64,6 +64,11 @@ static struct audio_service_source g_sources[AUDIO_SERVICE_MAX_SOURCES];
 static size_t g_primary = AUDIO_SERVICE_NO_SOURCE;
 static int g_dma_running;  /* Tone or stream started: poll_irq services hardware. */
 static int g_streaming;    /* Ring fed from decoded sources (never the tone). */
+/* After VMware drains a playlist entry, feed silence for at most two
+ * ring rotations while the next file is prepared. Keep DMA ownership on
+ * the BSP and avoid resetting the virtual codec between adjacent tracks. */
+static int g_expect_next;
+static uint64_t g_silence_until;
 static int g_pending_result; /* 1 = EOF; negative = error; task drains it. */
 static uint64_t g_played_bytes;
 static uint64_t g_queued_bytes; /* Bytes written into the ring since DMA start. */
@@ -74,20 +79,6 @@ static uint32_t g_last_wallclock;
 static uint32_t g_last_progress_clock;
 static struct audio_service_app_volume
     g_app_volumes[AUDIO_SERVICE_MAX_APP_VOLUMES];
-
-/* Preparation does not own the engine gate. Keep only heap operations atomic
- * with respect to BSP task dispatch; interrupts may still service the ring. */
-static void *audio_request_alloc(size_t bytes) {
-    scheduler_preempt_disable();
-    void *result = kalloc(bytes);
-    scheduler_preempt_enable();
-    return result;
-}
-static void audio_request_free(void *ptr) {
-    scheduler_preempt_disable();
-    kfree(ptr);
-    scheduler_preempt_enable();
-}
 
 static uint16_t audio_service_app_volume(uint32_t app_id) {
     size_t i;
@@ -203,12 +194,12 @@ static size_t audio_service_source_alloc(void) {
 
 static void *audio_codec_alloc(size_t size, void *user_data) {
     (void)user_data;
-    return size <= AUDIO_SERVICE_MAX_DECODED_BYTES ? audio_request_alloc(size) : 0;
+    return size <= AUDIO_SERVICE_MAX_DECODED_BYTES ? kalloc(size) : 0;
 }
 
 static void audio_codec_free(void *ptr, void *user_data) {
     (void)user_data;
-    audio_request_free(ptr);
+    kfree(ptr);
 }
 #endif
 
@@ -381,7 +372,10 @@ int audio_engine_start_prepared(uint32_t app_id,
      * serviced in the meantime. Revalidate before changing source ownership.
      * A rejected replacement leaves the application's old source intact. */
     audio_engine_poll();
-    if (!exclusive && g_streaming && !g_pending_result && audio_service_ring_healthy())
+    if (exclusive && g_silence_until && !g_pending_result &&
+        !audio_service_sources_in_use() && audio_service_ring_healthy()) {
+        g_silence_until = 0;
+    } else if (!exclusive && g_streaming && !g_pending_result && audio_service_ring_healthy())
         (void)audio_engine_stop_app(app_id);
     else
         audio_engine_stop();
@@ -393,6 +387,8 @@ int audio_engine_start_prepared(uint32_t app_id,
     /* Ownership transfers to the service until EOF/stop/error. DMA only sees
      * mixed copies in its own ring, never this decoded allocation. */
     source = &g_sources[slot];
+    g_expect_next = 0;
+    g_silence_until = 0;
     source->used = 1;
     source->completed = 0;
     source->channels = prepared->channels;
@@ -476,26 +472,25 @@ int audio_engine_start_prepared(uint32_t app_id,
 
 void audio_prepared_release(struct audio_prepared_source *source) {
     if (!source) return;
-    if (source->samples) audio_request_free(source->samples);
+    if (source->samples) kfree(source->samples);
     *source = (struct audio_prepared_source){0};
 }
 
-int audio_prepare_file(const char *path, struct audio_prepared_source *out) {
+int audio_read_file(const char *path, uint8_t **out, size_t *size) {
     struct vfs_stat stat;
     struct file *file;
     uint8_t *data;
     size_t total = 0;
     unsigned reads = 0;
-    int rc;
-    if (!out) return -1;
-    *out = (struct audio_prepared_source){.error = -1};
+    *out = NULL;
+    *size = 0;
     if (!path || vfs_stat_path(path, &stat) != VFS_OK ||
         stat.mode != VFS_MODE_FILE || stat.size == 0 ||
         stat.size > AUDIO_SERVICE_MAX_FILE_BYTES)
         return -1;
     file = vfs_open(path, VFS_OPEN_READ);
     if (!file) return -1;
-    data = (uint8_t *)audio_request_alloc(stat.size);
+    data = kalloc(stat.size);
     if (!data) {
         vfs_close(file);
         return -1;
@@ -510,11 +505,22 @@ int audio_prepare_file(const char *path, struct audio_prepared_source *out) {
     }
     vfs_close(file);
     if (total != stat.size) {
-        audio_request_free(data);
+        kfree(data);
         return -1;
     }
-    rc = audio_prepare_memory(data, stat.size, out);
-    audio_request_free(data);
+    *out = data;
+    *size = total;
+    return 0;
+}
+
+int audio_prepare_file(const char *path, struct audio_prepared_source *out) {
+    uint8_t *data;
+    size_t size;
+    if (!out) return -1;
+    *out = (struct audio_prepared_source){.error = -1};
+    if (audio_read_file(path, &data, &size) != 0) return -1;
+    int rc = audio_prepare_memory(data, size, out);
+    kfree(data);
     return rc;
 }
 
@@ -535,7 +541,15 @@ int audio_engine_play_test_tone(uint32_t app_id) {
     return 0;
 }
 
+void audio_engine_expect_next(uint64_t playback_id) {
+    if (g_streaming && !g_pending_result && g_status.playing &&
+        g_status.playback_id == playback_id && playback_id)
+        g_expect_next = 1;
+}
+
 void audio_engine_stop(void) {
+    g_expect_next = 0;
+    g_silence_until = 0;
     g_pending_result = 0;
     if (g_output) g_output->stop();
     audio_service_sources_release_all();
@@ -667,7 +681,11 @@ void audio_engine_poll_irq(void) {
         if (g_primary != AUDIO_SERVICE_NO_SOURCE)
             g_status.played_frames =
                 audio_service_source_played(&g_sources[g_primary]);
-        if (all_completed) {
+        if (all_completed && g_expect_next && !g_silence_until && status.drain_padding_bytes) {
+            g_expect_next = 0;
+            g_silence_until = g_played_bytes + 2u * AUDIO_SERVICE_MAX_PCM_BYTES;
+        }
+        if (all_completed && g_played_bytes >= g_silence_until) {
             audio_request_finish(1);
             return;
         }

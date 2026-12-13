@@ -47,6 +47,11 @@
 extern void task_set_current(struct task *t);
 extern void process_set_current(struct process *p);
 
+static int reject_destination;
+int vmm_prepare_user_write(uint64_t start, size_t bytes) {
+    return !reject_destination && (!bytes || start != 0);
+}
+
 static int tests_run = 0;
 static int tests_passed = 0;
 
@@ -410,6 +415,11 @@ static void test_connect_send_recv_round_trip(void) {
                                              (uint64_t)(uintptr_t)buf,
                                              (uint64_t)sizeof(buf),
                                              /*flags*/ 0u);
+    reject_destination = 1;
+    TEST("unwritable recv buffer does not consume socket data");
+    if (sys_recv(&rcv) == -1 && g_log.recv_calls == 0) PASS();
+    else FAIL("recv reached backend before validating destination");
+    reject_destination = 0;
     int64_t rrx = sys_recv(&rcv);
     TEST("sys_recv copies canned bytes from backend");
     if (rrx == (int64_t)(sizeof(canned) - 1) &&

@@ -17,7 +17,8 @@ enum task_state {
   TASK_STATE_BLOCKED,
   TASK_STATE_SLEEPING,
   TASK_STATE_ZOMBIE,
-  TASK_STATE_DEAD
+  TASK_STATE_DEAD,
+  TASK_STATE_ON_AP
 };
 
 enum task_priority {
@@ -68,6 +69,7 @@ struct task {
   uint32_t cpu_used_ticks;
   int exit_code;
   uint32_t quantum_remaining;
+  uint32_t quantum_ticks;
   struct task *next;
   struct task *prev;
   void *wait_channel;
@@ -75,6 +77,12 @@ struct task {
    * a worker that performs governed VFS operations from changing the identity
    * observed concurrently by the desktop or another user session. */
   void *active_session;
+  /* An opted-in process may dispatch on an AP only at a user boundary.
+   * The BSP owns these flags and all calls into shared kernel services. */
+  unsigned ap_eligible;
+  unsigned ap_user_boundary;
+  uint32_t qos_tier;
+  uint32_t container_id;
 };
 
 typedef void (*task_entry_fn)(void *arg);

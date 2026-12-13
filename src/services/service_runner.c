@@ -9,6 +9,9 @@
 #include "core/work_queue.h"
 #include "kernel/process.h"
 #include "kernel/task.h"
+#ifndef UNIT_TEST
+#include "kernel/scheduler.h"
+#endif
 #include "services/service_manager.h"
 
 /* The PIT driver is x86_64-only; tests provide a stub via tests/stub_vmm.c.
@@ -17,6 +20,7 @@ extern uint64_t pit_ticks(void);
 
 static struct task *g_runner_task = (struct task *)0;
 static uint32_t g_runner_pid = 0u;
+static int g_runner_scheduled;
 static uint64_t g_runner_step_count = 0u;
 static uint64_t g_runner_services_polled_total = 0u;
 static uint64_t g_runner_last_tick = 0u;
@@ -54,7 +58,25 @@ void service_runner_init(void) {
     }
 }
 
+void service_runner_schedule(void) {
+#ifndef UNIT_TEST
+    if (g_runner_scheduled) return;
+    scheduler_preempt_disable();
+    service_runner_init();
+    if (g_runner_task) {
+        g_runner_task->quantum_ticks = 1;
+        g_runner_task->quantum_remaining = 1;
+        g_runner_scheduled = 1;
+        scheduler_add(g_runner_task);
+    }
+    scheduler_preempt_enable();
+#endif
+}
+
+int service_runner_is_scheduled(void) { return g_runner_scheduled; }
+
 void service_runner_reset(void) {
+    g_runner_scheduled = 0;
     g_runner_task = (struct task *)0;
     g_runner_pid = 0u;
     g_runner_step_count = 0u;

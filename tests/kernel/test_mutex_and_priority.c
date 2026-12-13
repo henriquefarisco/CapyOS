@@ -155,7 +155,7 @@ static void test_schedule_irq_contract(void) {
   fclose(f);
   buf[n] = '\0';
 
-  const char *fn = strstr(buf, "static void schedule(void)");
+  const char *fn = strstr(buf, "static void schedule(");
   const char *fn_end = fn ? strstr(fn, "void scheduler_yield(void)") : NULL;
   const char *irq_save = fn ? strstr(fn, "sched_irq_save_disable()") : NULL;
   const char *set_cur = fn ? strstr(fn, "task_set_current(next)") : NULL;

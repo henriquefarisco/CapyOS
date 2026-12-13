@@ -149,22 +149,23 @@ void rtc_init(void) {
   /* RTC is accessed via CMOS when present, or UEFI/monotonic fallback on Gen2. */
 }
 
-void rtc_read(struct rtc_time *out) {
-  if (!out) return;
+static int rtc_sample(struct rtc_time *out, int wait) {
+  if (!out) return 0;
 
   if (g_rtc_efi_base_unix != 0ULL) {
     rtc_fill_fallback(out);
-    return;
+    return 1;
   }
 
   uint8_t regA = cmos_read(0x0A);
   uint8_t regB = cmos_read(0x0B);
   if (regA == 0xFFu && regB == 0xFFu) {
     rtc_fill_fallback(out);
-    return;
+    return 1;
   }
 
-  for (uint32_t spin = 0; spin < 100000u && cmos_updating(); ++spin) {
+  if (!wait && (regA & 0x80u)) return 0;
+  for (uint32_t spin = 0; wait && spin < 100000u && cmos_updating(); ++spin) {
     __asm__ volatile("pause");
   }
 
@@ -176,6 +177,8 @@ void rtc_read(struct rtc_time *out) {
   uint8_t year = cmos_read(0x09);
   uint8_t century = cmos_read(0x32);
   regB = cmos_read(0x0B);
+
+  if (!wait && (cmos_updating() || cmos_read(0x00) != sec)) return 0;
 
   uint8_t pm = (uint8_t)(hour & 0x80u);
   if (!(regB & 0x04)) {
@@ -211,7 +214,7 @@ void rtc_read(struct rtc_time *out) {
   if (mon < 1u || mon > 12u || day < 1u || day > 31u || hour > 23u ||
       min > 59u || sec > 59u || full_year < 2020u || full_year > 2099u) {
     rtc_fill_fallback(out);
-    return;
+    return 1;
   }
 
   out->second = sec;
@@ -221,6 +224,15 @@ void rtc_read(struct rtc_time *out) {
   out->month = mon;
   out->year = full_year;
   out->weekday = 0;
+  return 1;
+}
+
+int rtc_try_read(struct rtc_time *out) {
+  return rtc_sample(out, 0);
+}
+
+void rtc_read(struct rtc_time *out) {
+  (void)rtc_sample(out, 1);
 }
 
 uint64_t rtc_unix_timestamp(void) {

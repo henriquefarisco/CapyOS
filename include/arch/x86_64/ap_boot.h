@@ -1,0 +1,9 @@
+#ifndef ARCH_X86_64_AP_BOOT_H
+#define ARCH_X86_64_AP_BOOT_H
+
+#define AP_BOOT_SLOT_SIZE 16
+#define AP_BOOT_APIC_ID 0
+#define AP_BOOT_CPU_INDEX 4
+#define AP_BOOT_STACK_TOP 8
+
+#endif

@@ -407,5 +407,39 @@ capy_window_destroy:
     ret
 .size capy_window_destroy, .-capy_window_destroy
 
+# void *capy_mmap(void *addr_hint, size_t len, unsigned int prot, unsigned int flags);
+# 4 args -> move %rcx (flags) into %r10.
+.global capy_mmap
+capy_mmap:
+    movq %rcx, %r10
+    movq $SYS_MMAP, %rax
+    syscall
+    ret
+.size capy_mmap, .-capy_mmap
+
+# int capy_munmap(void *addr, size_t len);
+.global capy_munmap
+capy_munmap:
+    movq $SYS_MUNMAP, %rax
+    syscall
+    ret
+.size capy_munmap, .-capy_munmap
+
+# long capy_brk(unsigned long addr);
+.global capy_brk
+capy_brk:
+    movq $SYS_BRK, %rax
+    syscall
+    ret
+.size capy_brk, .-capy_brk
+
+# int capy_kill(unsigned int pid, int signal);
+.global capy_kill
+capy_kill:
+    movq $SYS_KILL, %rax
+    syscall
+    ret
+.size capy_kill, .-capy_kill
+
 # Mark stack as non-executable to satisfy modern binutils hardening.
 .section .note.GNU-stack,"",@progbits

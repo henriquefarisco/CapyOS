@@ -54,4 +54,11 @@ x64_exception_dispatch:
     movabsq $0x465053595343414c, %rax
     ret
 .size syscall_dispatch, .-syscall_dispatch
+# Host calls the FP wrapper only. These callbacks belong to native entry.
+.global scheduler_work_return_user_to_bsp
+.global scheduler_user_boundary
+scheduler_work_return_user_to_bsp:
+scheduler_user_boundary:
+    ud2
+
 .section .note.GNU-stack,"",@progbits

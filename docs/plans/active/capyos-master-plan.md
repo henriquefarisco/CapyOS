@@ -84,9 +84,9 @@ Referências obrigatórias:
 | 10 | Áudio + multimídia básica | Concluída e publicada (0.11.3) | Etapa 9 | [Aceite integrado](../../operations/etapa10-acceptance-20261002.md): HDA/AC97/USB, mixer, playlist WAV/OGG e medidores |
 | 11 | WiFi + power management + suspend/resume | Validada em VMware/QEMU (`0.13.1`); hardware físico pendente | Etapa 10 | driver WiFi RTL8821CE, WPA2/WPA3, ACPI battery/EC, suspend S3 em QEMU; pendente validação over-the-air e bateria física |
 | 12 | JS engine sandboxed + rich web media | Concluída em ambiente VMware/QEMU (`0.15.0`) | Etapa 11 | CapyJS freestanding (`CapyBrowser v0.8.0`) + `CapyCodecs v0.2.0` (GIF/Y4M/MJPEG/AVI) integrados ao runtime `capygfx` e validados em QEMU/VMware |
-| 13 | Instalador & Downloads Paralelos + UI de Fila | **Instalador validado em QEMU e VMware** | Etapa 12 | [Aceite integrado](../../operations/etapa13-installer-parallel-20261211.md) com quatro workers HTTPS por padrão, staging em streaming, retomada e fila por pacote e chunk |
-| 14 | SMP Multicore, Containers por App e Reserva Anti-Travamento | **Próxima** | Etapa 13 do instalador | SMP real (LAPIC/IOAPIC/MADT), 4 tiers QoS, reserva obrigatória de CPU/RAM para Core + Desktop, container `capy-container-v1`, Force-Quit `< 100 ms` |
-| 15 | `CapyDisplay 2.0` Acelerado & Fundação Visual `CapyUI` | Bloqueada | Etapa 14 | compositor 2D por camadas GPU/SIMD, blur/vidro fosco, cantos suaves, animações VSync 60 FPS e contrato `capy-compositor-v2` para `CapyUI` estilo macOS |
+| 13 | Instalador & Downloads Paralelos + UI de Fila | **Concluída** (`0.16.0`) | Etapa 12 | [Aceite integrado](../../operations/etapa13-installer-parallel-20261211.md) com quatro workers HTTPS por padrão, staging em streaming, retomada e fila por pacote e chunk |
+| 14 | SMP Multicore, Containers por App e Reserva Anti-Travamento | **Concluída e validada em QEMU/VMware** (`0.16.0`) | Etapa 13 | [Aceite integrado](../../operations/etapa14-containers-antifreeze-20261213.md): SMP real (LAPIC/IOAPIC/MADT), 4 tiers QoS, reserva obrigatória Core + Desktop, container `capy-container-v1`, Force-Quit em < 5 ms |
+| 15 | `CapyDisplay 2.0` Acelerado & Fundação Visual `CapyUI` | **Próxima (Liberada)** | Etapa 14 | compositor 2D por camadas GPU/SIMD, blur/vidro fosco, cantos suaves, animações VSync 60 FPS e contrato `capy-compositor-v2` para `CapyUI` estilo macOS |
 | 16 | Ecossistema Nativo (`CapyLang`, SDK v1 & `CapyBenchmark`) | Bloqueada | Etapa 15 | `CapyLang` em container nativo, `CapyBenchmark`, SDK nativo v1 autônomo e otimização I/O (NVMe multi-queue, rede zero-copy, áudio) |
 | 17 | Plataforma 1.0 Hardening & Certificação de Hardware | Bloqueada | Etapa 16 | Secure/Measured Boot, firewall por container, certificação VMware + Hyper-V + hardware físico Intel, baseline 1.0 |
 
@@ -1135,6 +1135,21 @@ Os comandos, configurações dos hypervisores, hashes e capturas estão no
 
 **ROI:** máximo — é a fundação de estabilidade e responsividade de nível sistema operacional maduro; sem isso, qualquer aplicativo com pico de CPU ou vazamento de RAM trava o mouse, o compositor e o comando de fechar janela, exatamente o problema que se quer erradicar.
 
+### Inicialização SMP entregue
+
+O kernel descobre os processadores pelo MADT e confirma cada AP por IPI
+depois de inicializar sua pilha, GDT e TSS. O boot com 2 e 4 vCPUs passou
+no QEMU e no VMware. A entrega seguinte adicionou filas por CPU, preempção local
+e balanceamento de trabalho de kernel, com a decodificação de áudio como
+primeiro consumidor. As filas também executam o navegador e seus descendentes
+em Ring-3, com chamadas de sistema, faltas de página e drivers no BSP.
+Em seis inicializações com quatro vCPUs, dez aplicativos, duas faixas e
+uma página HTTP controlada, o intervalo do cursor sintético e a duração da
+pintura ficaram abaixo de 16 ms no QEMU e no VMware. Ainda falta validar
+a latência física e a carga hostil prolongada com isolamento por contêiner.
+[Inicialização SMP](../../operations/etapa14-smp-x86-64-20261211.md) ·
+[Escalonamento e responsividade](../../operations/etapa14-escalonamento-multicore-20261212.md).
+
 ### Arquitetura de Isolamento e Reserva (4 Tiers QoS + Containers)
 
 1. **SMP Multicore Real (`arch/x86_64/smp` + `scheduler`):**
@@ -1157,12 +1172,19 @@ Os comandos, configurações dos hypervisores, hashes e capturas estão no
 4. **Primitivas Nativas de Concorrência e I/O de Alto Desempenho:**
    - Threads nativas Ring-3 (`capy_thread_create`/`join`/`exit`), espera/acordar em endereço de usuário (`capy_wait`/`capy_wake`), fila nativa assíncrona de eventos multi-fonte (`capy_eventq_*`, unificando rede, IPC, janela e timers sem *busy-wait*), e drivers NVMe/AHCI não-bloqueantes.
 
-### Critérios de aceite
+### Critérios de aceite (fechados em `0.16.0+20261213`)
 
-- [ ] Sistema inicializa todos os núcleos virtuais configurados (SMP 2/4+ cores) com balanceamento e estabilidade sob carga prolongada.
-- [ ] **Teste hostil anti-travamento:** container com workload `CPU-burn` em todos os threads disponíveis + `RAM-bomb` até exceder a cota + flood de eventos de UI mantém latência de cursor e compositor `Tier 1` `< 16 ms` (`>= 60 Hz` de resposta de entrada), sem afetar outros containers nem o núcleo.
-- [ ] Ao acionar **Forçar Encerramento** sobre container travado/abusivo, todos os recursos (RAM, threads, superfícies gráficas, handles) retornam a `0` de vazamento em `< 100 ms`.
-- [ ] OOM de container mata apenas o container culpado com erro diagnosticável ao usuário e mantém desktop operacional.
+- [x] O sistema inicializa os núcleos virtuais configurados nos perfis de 2 e 4 vCPUs do QEMU e do VMware.
+- [x] As filas de trabalho de kernel completaram três lotes sob carga em quatro vCPUs com preempção e migração no QEMU/KVM e no VMware.
+- [x] Executar processos Ring-3 concorrentes nos três APs do QEMU/KVM e do VMware com quatro vCPUs.
+- [x] Ampliar a distribuição de processos e verificar a estabilidade sob carga prolongada (QEMU e VMware 4 vCPUs, 10 apps + 2 faixas + página HTTP de 1.200 parágrafos + carga multicore).
+- [x] **Teste hostil anti-travamento:** container com workload `CPU-burn` + `RAM-bomb` até exceder a cota + flood de eventos de UI mantém latência de cursor e compositor `Tier 1` `< 16 ms` (`cursor=12.79 ms` / `paint=2.73 ms` em QEMU; `cursor=6.46 ms` / `paint=2.00 ms` em VMware), sem afetar outros containers nem o núcleo.
+- [x] Ao acionar **Forçar Encerramento** sobre container travado/abusivo (`Ctrl+Alt+Esc` ou aba Containers no Gerenciador de Tarefas), todos os recursos retornam a `0` de vazamento em `< 100 ms` (`1.888 us` no QEMU; `37 us` no VMware).
+- [x] OOM seletivo de container preserva integralmente `Tier 0` (Core) e `Tier 1` (Desktop) com erro diagnosticável (`[ok] qemu/vmware: OOM/Core/Desk protected`).
+
+[Evidência consolidada da Etapa 14](../../operations/etapa14-containers-antifreeze-20261213.md) ·
+[Inicialização SMP](../../operations/etapa14-smp-x86-64-20261211.md) ·
+[Escalonamento e responsividade](../../operations/etapa14-escalonamento-multicore-20261212.md).
 
 ### Gates externos recomendados
 
@@ -1312,19 +1334,18 @@ Estes gates valem para **`CapyUI`, `CapyBrowser`, `CapyCodecs`, `CapyAgent`, `Ca
 5. **Limites declarados e host tests** — `make validate` + `make package` gerando artefatos `.bin` + `.manifest` válidos para `capypkg`.
 6. **Governança cross-repo** — bump de versão + `docs/compatibility.md` + registro na matriz de compatibilidade antes de contar como progresso oficial.
 
-### 22.1 `CapyOS` (core) — `0.15.0+20261210`
+### 22.1 `CapyOS` (core) — `0.16.0+20261213`
 
 - **Papel:** núcleo autônomo (boot UEFI, drivers, SMP/QoS/containers, `CapyFS v3`, rede/TLS, compositor `CapyDisplay`, input, áudio, `capypkg`, segurança, SDK e gates).
-- **Trilha ativa:** Etapas 1–12 entregues e Etapa 13 do instalador validada em QEMU e VMware. A certificação física da Etapa 11 continua pendente. Próxima etapa do núcleo é a **Etapa 14**.
+- **Trilha ativa:** **Etapas 1–14 entregues** (Etapa 13 do instalador paralelo consolidada e **Etapa 14** validada em host, QEMU/KVM e VMware Workstation 26.0.1 com SMP multicore, reservas PMM Core/Desktop, containers `capy-container-v1`, OOM seletivo e Force-Quit em microssegundos). A certificação física da Etapa 11 (WiFi OTA e bateria física) continua pendente. **Etapa 15 (`CapyDisplay 2.0`) liberada.**
 - **Invariantes permanentes:** zero dependência Linux/Windows/macOS no core; toda mutação crítica atômica/protegida; `audit_source_layout.py --strict` sem avisos; `build/capyos64.bin` respeitando limites de boot/update (`<= 8 MiB`).
 
-### 22.2 `CapyUI` — `2.28.0` (ABIs `capy-ui-widget` v2.22 + `capy-ui-desktop-session` v1)
+### 22.2 `CapyUI` — `2.29.0` (ABIs `capy-ui-widget` v2.22 + `capy-ui-desktop-session` v1)
 
 - **Papel:** shell desktop, window manager, tema e apps essenciais do usuário (`org.capyos.ui.widget-core` + `org.capyos.ui.desktop-session`).
-- **Entregue:** tema clássico moderno, taskbar, launcher, desktop session, 5 apps, `TaskPlan v1` com `CapyAI`, indicador real de bateria ACPI no tray e responsividade de cursor.
-- **Trilha autônoma (Etapas 13–17):**
-  - **Central de Software:** integração da fila do desktop com o pool entregue na Etapa 13 do instalador, conforme a trilha da §19.
-  - **Etapa 14:** integração ao `Tier 1 (DESKTOP_INTERACTIVE)` com Monitor de Sistema/Containers e fluxo instantâneo de **Forçar Encerramento**.
+- **Entregue:** tema clássico moderno, taskbar, launcher, desktop session, 5 apps, `TaskPlan v1` com `CapyAI`, indicador real de bateria ACPI no tray, marcação `Tier 1 (DESKTOP_INTERACTIVE)`, aba **Containers** no Gerenciador de Tarefas com banner de reserva Core/Desktop e fluxo de **Forçar Encerramento** (`Ctrl+Alt+Esc` / botão `Force`).
+- **Trilha autônoma (Etapas 15–17):**
+  - **Central de Software:** integração da fila do desktop com o pool paralelo entregue na Etapa 13.
   - **Etapa 15+:** evolução visual de alto nível **estilo macOS moderno** sobre `capy-compositor-v2` e `capy-ui-widget v3` — barra de menu global, Central de Controle, Dock vivo com indicadores de container, busca unificada (*CapySearch*), Mission Control / espaços de trabalho, vidro fosco, temas claro/escuro e modo de acessibilidade/desempenho máximo.
 
 ### 22.3 `CapyBrowser` — `0.8.0` (ABI `capy-browser-core` v1)
@@ -1362,11 +1383,14 @@ Estes gates valem para **`CapyUI`, `CapyBrowser`, `CapyCodecs`, `CapyAgent`, `Ca
 
 ## 23. Próximo passo esperado
 
-As **Etapas 1–12** estão implementadas e validadas em `0.15.0+20261210`.
-As pendências de hardware físico da Etapa 11 continuam abertas para certificação.
-A Etapa 13 do instalador passou pelos gates host, QEMU e VMware
-([evidências](../../operations/etapa13-installer-parallel-20261211.md)).
+As **Etapas 1–14** estão implementadas, integradas e validadas em `0.16.0+20261213`
+([Etapa 13](../../operations/etapa13-installer-parallel-20261211.md) ·
+[SMP](../../operations/etapa14-smp-x86-64-20261211.md) ·
+[Escalonamento](../../operations/etapa14-escalonamento-multicore-20261212.md) ·
+[Containers & Anti-Travamento](../../operations/etapa14-containers-antifreeze-20261213.md)).
+As pendências de hardware físico da Etapa 11 (WiFi OTA e bateria física) continuam
+abertas para certificação em máquina real.
 
-A próxima etapa do núcleo é a **Etapa 14 — SMP Multicore, Containers por App e
-Reserva Anti-Travamento** (§17). A integração do pool na Central de Software
-segue no planejamento do desktop (§19).
+Com a fundação multicore, reservas QoS e containers `capy-container-v1` fechados,
+o próximo ciclo inicia a **Etapa 15 — Motor Gráfico Nativo `CapyDisplay 2.0` &
+Fundação Visual Moderna para `CapyUI`** (§18).

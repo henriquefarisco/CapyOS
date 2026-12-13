@@ -19,6 +19,7 @@ struct desktop_session {
   uint32_t *framebuffer;
   uint32_t pitch;
   struct taskbar taskbar;
+  uint64_t clock_next_tick;
   struct window_manager wm;
   struct terminal *active_terminal;
   const struct system_settings *settings;

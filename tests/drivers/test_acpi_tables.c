@@ -71,6 +71,85 @@ static int rejected_and_cleared(struct acpi_power_info *info) {
   int rc = acpi_tables_discover(base, map, NULL, info);
   return rc == -1 && memcmp(info, &empty, sizeof(empty)) == 0;
 }
+
+static int madt_rejected(void) {
+  struct acpi_madt_info info;
+  memset(&info, 0xa5, sizeof(info));
+  return acpi_madt_discover(base, map, NULL, &info) == -1 &&
+         !info.cpu_count && !info.ioapic_count && !info.lapic_address;
+}
+
+static uint8_t *madt_fixture(int xsdt, unsigned bytes) {
+  fixture(xsdt, xsdt ? 0x100000000ull : 4096);
+  header(512, "APIC", bytes);
+  uint8_t *madt = memory + 512;
+  memset(madt + 36, 0, bytes - 36);
+  put32(madt + 36, 0xfee00000u);
+  sum(madt, bytes, 9);
+  return madt;
+}
+
+static int run_madt_tests(void) {
+  int checks = 0, failures = 0;
+  struct acpi_madt_info info;
+  for (int xsdt = 0; xsdt <= 1; ++xsdt) {
+    uint8_t *madt = madt_fixture(xsdt, 108);
+    memcpy(madt + 44, (uint8_t[]){0, 8, 1, 6, 1, 0, 0, 0}, 8);
+    memcpy(madt + 52, (uint8_t[]){0, 8, 2, 7, 2, 0, 0, 0}, 8);
+    memcpy(madt + 60, (uint8_t[]){0, 8, 3, 6, 1, 0, 0, 0}, 8);
+    memcpy(madt + 68, (uint8_t[]){9, 16, 0, 0}, 4);
+    put32(madt + 72, 0x102u);
+    put32(madt + 76, 1);
+    memcpy(madt + 84, (uint8_t[]){1, 12, 4, 0}, 4);
+    put32(madt + 88, 0xfec00000u);
+    put32(madt + 92, 24);
+    memcpy(madt + 96, (uint8_t[]){5, 12, 0, 0}, 4);
+    put64(madt + 100, 0x10fee01000ull);
+    sum(madt, 108, 9);
+    CHECK(acpi_madt_discover(base, map, NULL, &info) == 0);
+    CHECK(info.cpu_count == 2 && info.cpu_ids[0] == 6 && info.cpu_ids[1] == 0x102);
+    CHECK(info.ioapic_count == 1 && info.ioapics[0].id == 4 &&
+          info.ioapics[0].address == 0xfec00000u && info.ioapics[0].gsi_base == 24);
+    CHECK(info.lapic_address == 0x10fee01000ull && !info.truncated);
+    madt[99] ^= 1;
+    CHECK(madt_rejected());
+    madt[99] ^= 1;
+    madt[69] = 0;
+    sum(madt, 108, 9);
+    CHECK(madt_rejected());
+    madt[69] = 7;
+    sum(madt, 108, 9);
+    CHECK(madt_rejected());
+  }
+
+  uint8_t *madt = madt_fixture(1, 45);
+  CHECK(madt_rejected()); /* partial subtable header */
+  madt = madt_fixture(1, 52);
+  madt[45] = 9;
+  sum(madt, 52, 9);
+  CHECK(madt_rejected()); /* subtable beyond declared end */
+  madt = madt_fixture(1, 48);
+  madt[44] = 0xfe;
+  madt[45] = 4;
+  sum(madt, 48, 9);
+  CHECK(acpi_madt_discover(base, map, NULL, &info) == 0 && !info.cpu_count);
+
+  const unsigned bytes = 44u + (ACPI_MADT_MAX_CPUS + 1u) * 8u;
+  madt = madt_fixture(0, bytes);
+  for (unsigned i = 0; i <= ACPI_MADT_MAX_CPUS; ++i) {
+    uint8_t *entry = madt + 44u + i * 8u;
+    memcpy(entry, (uint8_t[]){0, 8, 0, (uint8_t)i, 1, 0, 0, 0}, 8);
+  }
+  sum(madt, bytes, 9);
+  CHECK(acpi_madt_discover(base, map, NULL, &info) == 0 &&
+        info.cpu_count == ACPI_MADT_MAX_CPUS && info.truncated);
+  fixture(1, 4096);
+  CHECK(madt_rejected()); /* absent MADT */
+
+  printf("[acpi-madt] %d checks, %d failures\n", checks, failures);
+  return failures;
+}
+
 int run_acpi_tables_tests(void) {
   int checks = 0, failures = 0;
   struct acpi_power_info info;
@@ -221,7 +300,7 @@ int run_acpi_tables_tests(void) {
   CHECK(info.ecdt.present == 0);
 
   printf("[acpi-tables] %d checks, %d failures\n", checks, failures);
-  return failures;
+  return failures + run_madt_tests();
 }
 #ifdef ACPI_TABLES_TEST_MAIN
 int main(void) { return run_acpi_tables_tests() ? 1 : 0; }

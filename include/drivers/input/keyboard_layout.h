@@ -29,6 +29,7 @@
 #define KEY_F12         0x9B
 #define KEY_SUPER       0x9C
 #define KEY_TTY_FALLBACK 0x9D
+#define KEY_FORCE_QUIT  0x9E
 
 struct keyboard_layout {
     const char *name;

@@ -1,262 +1,268 @@
 #include "arch/x86_64/smp.h"
+#include "arch/x86_64/ap_boot.h"
 #include "arch/x86_64/apic.h"
-#include "kernel/log/klog.h"
-#include "memory/kmem.h"
-#include <stddef.h>
+#include "arch/x86_64/cpu_local.h"
+#include "arch/x86_64/interrupts.h"
+#include "arch/x86_64/realmode.h"
+#include "arch/x86_64/timebase.h"
+#include "arch/x86_64/tss.h"
+#include "boot/handoff.h"
+#include "drivers/acpi/acpi_s3.h"
+#include "drivers/acpi/acpi_tables.h"
+#include "drivers/serial/serial_com1.h"
+#include "kernel/scheduler_work.h"
+#include "memory/vmm.h"
 
-/* ACPI MADT (Multiple APIC Description Table) parsing for CPU discovery */
+#define AP_STACK_BYTES 16384u
+#define AP_BOOT_TIMEOUT_US 100000u
+#define AP_TSS_SELECTOR 0x28u
 
-#define ACPI_MADT_SIGNATURE 0x43495041 /* "APIC" */
-#define MADT_TYPE_LOCAL_APIC 0
-#define MADT_TYPE_IO_APIC    1
-#define MADT_TYPE_OVERRIDE   2
-#define MADT_TYPE_LOCAL_X2APIC 9
+struct ap_boot_slot {
+  uint32_t apic_id, cpu_index;
+  uint64_t stack_top;
+};
 
-#define MADT_LAPIC_ENABLED   1
+_Static_assert(sizeof(struct ap_boot_slot) == AP_BOOT_SLOT_SIZE, "slot size");
+_Static_assert(offsetof(struct ap_boot_slot, apic_id) == AP_BOOT_APIC_ID, "APIC ID");
+_Static_assert(offsetof(struct ap_boot_slot, cpu_index) == AP_BOOT_CPU_INDEX, "CPU index");
+_Static_assert(offsetof(struct ap_boot_slot, stack_top) == AP_BOOT_STACK_TOP, "AP stack");
+_Static_assert(SMP_MAX_CPUS == ACPI_MADT_MAX_CPUS, "MADT capacity");
 
-struct acpi_rsdp {
-  char signature[8];
-  uint8_t checksum;
-  char oem_id[6];
-  uint8_t revision;
-  uint32_t rsdt_addr;
-  uint32_t length;
-  uint64_t xsdt_addr;
-  uint8_t ext_checksum;
-  uint8_t reserved[3];
-} __attribute__((packed));
+struct __attribute__((aligned(16))) ap_context {
+  uint8_t stack[AP_STACK_BYTES];
+  uint8_t df_stack[AP_STACK_BYTES];
+  uint64_t gdt[7];
+  struct tss tss;
+  struct cpu_local local;
+};
 
-struct acpi_sdt_header {
-  uint32_t signature;
-  uint32_t length;
-  uint8_t revision;
-  uint8_t checksum;
-  char oem_id[6];
-  char oem_table_id[8];
-  uint32_t oem_revision;
-  uint32_t creator_id;
-  uint32_t creator_revision;
-} __attribute__((packed));
+extern void x64_ap_entry(void);
+extern void syscall_init_msr(void);
+static struct smp_info topology = {
+    .cpu_count = 1, .online_count = 1,
+    .cpus = {{.state = CPU_STATE_ONLINE, .is_bsp = 1}}};
+static struct ap_context contexts[SMP_MAX_CPUS - 1];
+static struct ap_boot_slot slots[SMP_MAX_CPUS];
+static uint64_t trampoline;
+static uint64_t lapic_address;
+static int need_x2apic;
+static int madt_valid;
 
-struct acpi_madt {
-  struct acpi_sdt_header header;
-  uint32_t local_apic_addr;
-  uint32_t flags;
-} __attribute__((packed));
+/* The BSP owns topology and logging. APs use their own descriptor tables and
+ * never enter the BSP scheduler. READY publishes completed CPU-local setup;
+ * ACKED proves the AP received and returned from the boot IPI handler.
+ * A retired AP cannot rejoin after a timeout, even if its SIPI arrived late. */
+enum ap_start_state { AP_INACTIVE, AP_STARTING, AP_READY, AP_IPI_RECEIVED, AP_ACKED };
+static unsigned ap_start_state[SMP_MAX_CPUS];
 
-struct madt_entry_header {
-  uint8_t type;
-  uint8_t length;
-} __attribute__((packed));
-
-struct madt_local_apic {
-  struct madt_entry_header header;
-  uint8_t processor_id;
-  uint8_t apic_id;
-  uint32_t flags;
-} __attribute__((packed));
-
-static struct smp_info g_smp;
-static int g_smp_initialized = 0;
-
-static void smp_memset(void *dst, int v, size_t n) {
-  uint8_t *p = (uint8_t *)dst;
-  for (size_t i = 0; i < n; i++) p[i] = (uint8_t)v;
+static int wait_for(uint32_t index, unsigned state, uint64_t timeout) {
+  const uint64_t start = x64_timebase_now_us();
+  do {
+    if (__atomic_load_n(&ap_start_state[index], __ATOMIC_ACQUIRE) == state)
+      return 0;
+    __asm__ volatile("pause");
+  } while (x64_timebase_now_us() - start < timeout);
+  return -1;
 }
 
-void smp_init(void) {
-  smp_memset(&g_smp, 0, sizeof(g_smp));
-  g_smp_initialized = 0;
+void x64_ap_main(uint32_t index) {
+  struct ap_context *ap = &contexts[index - 1];
+  if (__atomic_load_n(&ap_start_state[index], __ATOMIC_ACQUIRE) == AP_STARTING) {
+    uint64_t stack_top = slots[index].stack_top;
+    /* INIT may have reset TR and the busy bit remains in the memory GDT. */
+    uint64_t base = (uintptr_t)&ap->tss;
+    ap->gdt[5] = tss_descriptor_low(base, sizeof(ap->tss) - 1u, 0);
+    ap->gdt[6] = tss_descriptor_high(base);
+    x64_load_secondary_tables(ap->gdt);
+    __asm__ volatile("ltr %w0" : : "r"((uint16_t)AP_TSS_SELECTOR) : "memory");
+    cpu_local_init_secondary(&ap->local, stack_top, index, &ap->tss);
+    syscall_init_msr();
+    if (apic_init_secondary() == 0 && apic_id() == slots[index].apic_id) {
+      unsigned expected = AP_STARTING;
+      if (__atomic_compare_exchange_n(&ap_start_state[index], &expected, AP_READY,
+                                      0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+        for (;;) {
+          /* Check with IRQs masked so this wakeup cannot land between the
+           * state read and HLT. STI's interrupt shadow covers HLT itself. */
+          __asm__ volatile("cli" ::: "memory");
+          expected = AP_IPI_RECEIVED;
+          if (__atomic_compare_exchange_n(&ap_start_state[index], &expected,
+                                          AP_ACKED, 0, __ATOMIC_RELEASE,
+                                          __ATOMIC_RELAXED))
+            scheduler_work_secondary(index);
+          __asm__ volatile("sti; hlt" ::: "memory");
+        }
+      }
+    }
+  }
+  for (;;) __asm__ volatile("cli; hlt" ::: "memory");
 }
 
-static struct acpi_sdt_header *find_table(uint64_t rsdp_addr, uint32_t sig) {
-  if (!rsdp_addr) return NULL;
+int smp_wake_cpu(unsigned cpu) {
+  return cpu && cpu < topology.cpu_count
+      ? apic_send_fixed(slots[cpu].apic_id, SMP_IPI_VECTOR) : -1;
+}
 
-  struct acpi_rsdp *rsdp = (struct acpi_rsdp *)(uintptr_t)rsdp_addr;
+void smp_ipi_ack(void) {
+  uint32_t id = apic_id();
+  apic_eoi();
+  for (uint32_t i = 1; i < topology.cpu_count; ++i) {
+    if (slots[i].apic_id != id) continue;
+    unsigned expected = AP_READY;
+    (void)__atomic_compare_exchange_n(&ap_start_state[i], &expected,
+                                     AP_IPI_RECEIVED, 0, __ATOMIC_RELEASE,
+                                     __ATOMIC_RELAXED);
+    return;
+  }
+}
 
-  /* Try XSDT first (ACPI 2.0+) */
-  if (rsdp->revision >= 2 && rsdp->xsdt_addr) {
-    struct acpi_sdt_header *xsdt = (struct acpi_sdt_header *)(uintptr_t)rsdp->xsdt_addr;
-    uint32_t entries = (xsdt->length - sizeof(*xsdt)) / 8;
-    uint64_t *ptrs = (uint64_t *)((uint8_t *)xsdt + sizeof(*xsdt));
-    for (uint32_t i = 0; i < entries; i++) {
-      struct acpi_sdt_header *hdr = (struct acpi_sdt_header *)(uintptr_t)ptrs[i];
-      if (hdr && hdr->signature == sig) return hdr;
+static int start_ap(uint32_t index) {
+  uint32_t id = slots[index].apic_id;
+  uint8_t vector = (uint8_t)(trampoline >> 12);
+  __atomic_store_n(&ap_start_state[index], AP_STARTING, __ATOMIC_RELEASE);
+  if (apic_send_init(id) != 0) return -1;
+  x64_timebase_wait_us(10000);
+  if (apic_send_startup(id, vector) != 0) return -1;
+  if (wait_for(index, AP_READY, 200) != 0) {
+    if (apic_send_startup(id, vector) != 0 ||
+        wait_for(index, AP_READY, AP_BOOT_TIMEOUT_US) != 0)
+      return -1;
+  }
+  return apic_send_fixed(id, SMP_IPI_VECTOR) == 0
+             ? wait_for(index, AP_ACKED, AP_BOOT_TIMEOUT_US)
+             : -1;
+}
+
+static void serial_uint(uint32_t value) {
+  char digits[10];
+  unsigned count = 0;
+  do {
+    digits[count++] = (char)('0' + value % 10u);
+    value /= 10u;
+  } while (value);
+  while (count) com1_putc(digits[--count]);
+}
+
+static void log_cpu(const char *prefix, const struct cpu_info *cpu) {
+  com1_puts(prefix);
+  serial_uint(cpu->cpu_index);
+  com1_puts(" apic=");
+  serial_uint(cpu->apic_id);
+  com1_puts("\r\n");
+}
+
+static void start_secondaries(int transport_ready) {
+  topology.online_count = 1;
+  log_cpu("[smp] online cpu=", &topology.cpus[0]);
+  for (uint32_t i = 1; i < topology.cpu_count; ++i) {
+    struct cpu_info *cpu = &topology.cpus[i];
+    cpu->state = CPU_STATE_STARTING;
+    if (transport_ready && start_ap(i) == 0) {
+      cpu->state = CPU_STATE_ONLINE;
+      scheduler_work_set_online(i, 1);
+      ++topology.online_count;
+      log_cpu("[smp] online cpu=", cpu);
+    } else {
+      __atomic_store_n(&ap_start_state[i], AP_INACTIVE, __ATOMIC_RELEASE);
+      cpu->state = CPU_STATE_HALTED;
+      scheduler_work_set_online(i, 0);
+      log_cpu("[smp] startup failed cpu=", cpu);
     }
   }
+  com1_puts("[smp] ready online=");
+  serial_uint(topology.online_count);
+  com1_puts(" discovered=");
+  serial_uint(topology.cpu_count);
+  com1_puts("\r\n");
+}
 
-  /* Fallback to RSDT */
-  if (rsdp->rsdt_addr) {
-    struct acpi_sdt_header *rsdt = (struct acpi_sdt_header *)(uintptr_t)rsdp->rsdt_addr;
-    uint32_t entries = (rsdt->length - sizeof(*rsdt)) / 4;
-    uint32_t *ptrs = (uint32_t *)((uint8_t *)rsdt + sizeof(*rsdt));
-    for (uint32_t i = 0; i < entries; i++) {
-      struct acpi_sdt_header *hdr = (struct acpi_sdt_header *)(uintptr_t)ptrs[i];
-      if (hdr && hdr->signature == sig) return hdr;
-    }
+void smp_boot(const struct boot_handoff *handoff) {
+  struct acpi_madt_info madt;
+  const uint32_t bsp = apic_initial_id();
+  topology.bsp_apic_id = bsp;
+  topology.cpus[0].apic_id = bsp;
+
+  if (!handoff || (handoff->runtime_flags & BOOT_HANDOFF_RUNTIME_BOOT_SERVICES_ACTIVE) ||
+      !x64_platform_tables_active()) {
+    com1_puts("[smp] firmware owns application processors\r\n");
+    start_secondaries(0);
+    return;
+  }
+  if (acpi_madt_snapshot(&madt) != 0) {
+    com1_puts("[smp] MADT unavailable\r\n");
+    start_secondaries(0);
+    return;
   }
 
+  madt_valid = 1;
+  if (madt.truncated) com1_puts("[smp] MADT topology exceeds capacity\r\n");
+  lapic_address = madt.lapic_address;
+  need_x2apic = bsp >= UINT8_MAX;
+  int bsp_described = 0;
+  for (unsigned i = 0; i < madt.cpu_count; ++i) {
+    const uint32_t id = madt.cpu_ids[i];
+    if (id == bsp) {
+      bsp_described = 1;
+      continue;
+    }
+    if (topology.cpu_count == SMP_MAX_CPUS) continue;
+    struct cpu_info *cpu = &topology.cpus[topology.cpu_count];
+    cpu->apic_id = id;
+    cpu->cpu_index = topology.cpu_count++;
+    need_x2apic |= id >= UINT8_MAX;
+  }
+  if (!bsp_described && !madt.truncated) {
+    com1_puts("[smp] MADT omits the boot processor\r\n");
+    start_secondaries(0);
+    return;
+  }
+
+  uint64_t page;
+  if (topology.cpu_count > 1 &&
+      apic_prepare_ipi(lapic_address, need_x2apic) == 0 &&
+      apic_id() == bsp &&
+      acpi_s3_select_wake_page(handoff, vmm_identity_is_writable, &page) == 0) {
+    /* The PMM reserves all RAM below 1 MiB. Keep the EFI conventional page
+     * assigned to SMP, including across a late SIPI or an S3 resume. */
+    for (uint32_t i = 0; i < SMP_MAX_CPUS; ++i) slots[i].apic_id = UINT32_MAX;
+    for (uint32_t i = 1; i < topology.cpu_count; ++i) {
+      struct ap_context *ap = &contexts[i - 1];
+      uint64_t stack_top = (uintptr_t)(ap->stack + sizeof(ap->stack));
+      slots[i] = (struct ap_boot_slot){topology.cpus[i].apic_id, i, stack_top};
+      topology.cpus[i].kernel_stack = (uint64_t *)(uintptr_t)stack_top;
+      x64_copy_kernel_gdt(ap->gdt);
+      ap->tss.rsp0 = stack_top;
+      ap->tss.ist1 = (uintptr_t)(ap->df_stack + sizeof(ap->df_stack));
+      ap->tss.iomap_base = sizeof(ap->tss);
+    }
+    if (x64_prepare_realmode_page(page, vmm_kernel_pml4_phys(),
+                                  (uintptr_t)x64_ap_entry, (uintptr_t)slots) == 0)
+      trampoline = page;
+  }
+  start_secondaries(trampoline != 0);
+}
+
+void smp_resume(void) {
+  if (trampoline)
+    start_secondaries(apic_prepare_ipi(lapic_address, need_x2apic) == 0);
+}
+
+uint64_t smp_trampoline_page(void) { return trampoline; }
+uint32_t smp_cpu_count(void) { return topology.cpu_count; }
+uint32_t smp_online_count(void) { return topology.online_count; }
+int smp_available(void) { return madt_valid; }
+
+struct cpu_info *smp_current_cpu(void) {
+  const uint32_t id = apic_initial_id();
+  for (uint32_t i = 0; i < topology.cpu_count; ++i)
+    if (topology.cpus[i].apic_id == id) return &topology.cpus[i];
   return NULL;
 }
 
-int smp_detect_cpus(uint64_t rsdp_addr) {
-  smp_init();
-
-  /* Get BSP APIC ID */
-  uint32_t bsp_id = apic_id();
-  g_smp.bsp_apic_id = bsp_id;
-
-  struct acpi_sdt_header *madt_hdr = find_table(rsdp_addr, ACPI_MADT_SIGNATURE);
-  if (!madt_hdr) {
-    /* No MADT — assume single CPU (BSP only) */
-    g_smp.cpus[0].apic_id = bsp_id;
-    g_smp.cpus[0].cpu_index = 0;
-    g_smp.cpus[0].is_bsp = 1;
-    g_smp.cpus[0].state = CPU_STATE_ONLINE;
-    g_smp.cpu_count = 1;
-    g_smp.online_count = 1;
-    g_smp_initialized = 1;
-    klog(KLOG_INFO, "[smp] No MADT found. Single CPU mode.");
-    return 1;
-  }
-
-  struct acpi_madt *madt = (struct acpi_madt *)madt_hdr;
-  uint32_t madt_length = madt->header.length;
-  uint8_t *entry_ptr = (uint8_t *)madt + sizeof(struct acpi_madt);
-  uint8_t *end = (uint8_t *)madt + madt_length;
-
-  uint32_t cpu_count = 0;
-
-  while (entry_ptr < end && cpu_count < SMP_MAX_CPUS) {
-    struct madt_entry_header *eh = (struct madt_entry_header *)entry_ptr;
-    if (eh->length == 0) break;
-
-    if (eh->type == MADT_TYPE_LOCAL_APIC) {
-      struct madt_local_apic *lapic = (struct madt_local_apic *)entry_ptr;
-      if (lapic->flags & MADT_LAPIC_ENABLED) {
-        struct cpu_info *cpu = &g_smp.cpus[cpu_count];
-        cpu->apic_id = lapic->apic_id;
-        cpu->cpu_index = cpu_count;
-        cpu->is_bsp = (lapic->apic_id == bsp_id) ? 1 : 0;
-        cpu->state = cpu->is_bsp ? CPU_STATE_ONLINE : CPU_STATE_OFFLINE;
-        cpu->kernel_stack = NULL;
-        cpu->ticks = 0;
-        cpu->current_task_pid = 0;
-        cpu_count++;
-      }
-    }
-
-    entry_ptr += eh->length;
-  }
-
-  if (cpu_count == 0) {
-    /* No CPUs found in MADT — add BSP manually */
-    g_smp.cpus[0].apic_id = bsp_id;
-    g_smp.cpus[0].cpu_index = 0;
-    g_smp.cpus[0].is_bsp = 1;
-    g_smp.cpus[0].state = CPU_STATE_ONLINE;
-    cpu_count = 1;
-  }
-
-  g_smp.cpu_count = cpu_count;
-  g_smp.online_count = 1; /* Only BSP is online initially */
-  g_smp_initialized = 1;
-
-  klog(KLOG_INFO, "[smp] Detected CPUs via MADT.");
-  klog_dec(KLOG_INFO, "[smp] CPU count: ", cpu_count);
-  klog_dec(KLOG_INFO, "[smp] BSP APIC ID: ", bsp_id);
-
-  return (int)cpu_count;
-}
-
-int smp_start_aps(void) {
-  if (!g_smp_initialized || g_smp.cpu_count <= 1) return 0;
-
-  int started = 0;
-
-  for (uint32_t i = 0; i < g_smp.cpu_count; i++) {
-    struct cpu_info *cpu = &g_smp.cpus[i];
-    if (cpu->is_bsp || cpu->state != CPU_STATE_OFFLINE) continue;
-
-    /* Allocate kernel stack for this AP */
-    cpu->kernel_stack = (uint64_t *)kmalloc(16384);
-    if (!cpu->kernel_stack) continue;
-
-    cpu->state = CPU_STATE_STARTING;
-
-    /* Send INIT IPI */
-    volatile uint32_t *icr_lo = (volatile uint32_t *)(uintptr_t)(apic_base_address() + 0x300);
-    volatile uint32_t *icr_hi = (volatile uint32_t *)(uintptr_t)(apic_base_address() + 0x310);
-
-    /* INIT IPI: delivery=INIT, level=assert, target=apic_id */
-    *icr_hi = ((uint32_t)cpu->apic_id) << 24;
-    *icr_lo = 0x00004500; /* INIT, level assert */
-
-    /* Delay ~10ms */
-    for (volatile int d = 0; d < 1000000; d++) {}
-
-    /* Deassert */
-    *icr_hi = ((uint32_t)cpu->apic_id) << 24;
-    *icr_lo = 0x00008500; /* INIT, level deassert */
-
-    for (volatile int d = 0; d < 100000; d++) {}
-
-    /* STARTUP IPI: vector = trampoline page (0x08 = physical addr 0x8000) */
-    /* The AP will start executing at physical address vector*4096 = 0x8000 */
-    *icr_hi = ((uint32_t)cpu->apic_id) << 24;
-    *icr_lo = 0x00004608; /* STARTUP, vector=0x08 → addr 0x8000 */
-
-    for (volatile int d = 0; d < 200000; d++) {}
-
-    /* Send STARTUP IPI again (spec recommends two) */
-    *icr_hi = ((uint32_t)cpu->apic_id) << 24;
-    *icr_lo = 0x00004608;
-
-    /* Wait for AP to come online */
-    for (volatile int d = 0; d < 5000000; d++) {
-      if (cpu->state == CPU_STATE_ONLINE) break;
-    }
-
-    if (cpu->state == CPU_STATE_ONLINE) {
-      started++;
-      g_smp.online_count++;
-      klog_dec(KLOG_INFO, "[smp] AP online, APIC ID: ", cpu->apic_id);
-    } else {
-      cpu->state = CPU_STATE_HALTED;
-      klog_dec(KLOG_WARN, "[smp] AP failed to start, APIC ID: ", cpu->apic_id);
-    }
-  }
-
-  klog_dec(KLOG_INFO, "[smp] APs started: ", (uint32_t)started);
-  return started;
-}
-
-uint32_t smp_cpu_count(void) {
-  return g_smp_initialized ? g_smp.cpu_count : 1;
-}
-
-uint32_t smp_online_count(void) {
-  return g_smp_initialized ? g_smp.online_count : 1;
-}
-
-struct cpu_info *smp_current_cpu(void) {
-  if (!g_smp_initialized) return &g_smp.cpus[0];
-  uint32_t id = apic_id();
-  for (uint32_t i = 0; i < g_smp.cpu_count; i++) {
-    if (g_smp.cpus[i].apic_id == id) return &g_smp.cpus[i];
-  }
-  return &g_smp.cpus[0];
-}
-
 struct cpu_info *smp_cpu_at(uint32_t index) {
-  if (index >= g_smp.cpu_count) return NULL;
-  return &g_smp.cpus[index];
+  return index < topology.cpu_count ? &topology.cpus[index] : NULL;
 }
 
 void smp_get_info(struct smp_info *out) {
-  if (out) *out = g_smp;
-}
-
-int smp_available(void) {
-  return g_smp_initialized;
+  if (out) *out = topology;
 }

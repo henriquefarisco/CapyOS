@@ -51,8 +51,8 @@ static void test_layout_offsets(void) {
     if (CPU_LOCAL_USER_RSP_SCRATCH_OFFSET == 0x08) PASS();
     else FAIL("user_rsp_scratch offset constant drift");
 
-    TEST("CPU_LOCAL_SIZE == 0x10");
-    if (CPU_LOCAL_SIZE == 0x10) PASS();
+    TEST("CPU_LOCAL_SIZE == 0x28");
+    if (CPU_LOCAL_SIZE == 0x28) PASS();
     else FAIL("cpu_local size constant drift");
 
     TEST("offsetof(cpu_local, kernel_rsp) matches constant");

@@ -3,6 +3,7 @@
 #include "auth/session.h"
 #include "capy_functiongemma.h"
 #include "drivers/timer/pit.h"
+#include "kernel/container.h"
 #include "kernel/elf_loader.h"
 #include "kernel/pipe.h"
 #include "kernel/process.h"
@@ -210,8 +211,16 @@ static int launch_worker(struct broker *broker, const uint8_t *elf, size_t elf_b
     };
     p->pipe_only = 1;
     p->state = PROC_STATE_RUNNING;
+    {
+      struct capy_container_limits limits;
+      container_default_limits(CAPY_TIER_BACKGROUND_WORKER, &limits);
+      limits.max_ram_pages = (cache_bytes + 16u * 1024u * 1024u) / 4096u;
+      limits.cpu_quota_ticks = 6u;
+      limits.cpu_window_ticks = 10u;
+      (void)container_create_for_process(p, CAPY_TIER_BACKGROUND_WORKER, &limits);
+    }
     p->main_thread->priority = TASK_PRIORITY_LOW;
-    task_set_cpu_quota(p->main_thread, 7u, 10u);
+    task_set_cpu_quota(p->main_thread, 6u, 10u);
     broker->pid = p->pid;
     broker->task_pid = p->main_thread->pid;
     broker->request_pipe = request[0];

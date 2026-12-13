@@ -510,9 +510,6 @@ __attribute__((noreturn)) void kernel_main64(const struct boot_handoff *h) {
   boot_metrics_init();
   dbgcon_putc('j');
   boot_metrics_stage_begin("platform-core");
-  if (apic_available()) {
-    smp_detect_cpus(h->rsdp);
-  }
   dbgcon_putc('k');
   pmm_init_from_handoff(h);
   vmm_init();
@@ -660,6 +657,7 @@ __attribute__((noreturn)) void kernel_main64(const struct boot_handoff *h) {
   boot_metrics_stage_begin("serial-console");
   com1_init();
   com1_puts("[COM1] CapyOS 64-bit serial console ready\r\n");
+  smp_boot(h);
   /* alpha.310: now that COM1 is up, report any firmware read-only RAM frames
    * the PMM reserved during pmm_init (VMware firmware-reserved low RAM that
    * the memory map wrongly reported usable). Silent on QEMU/OVMF. */

@@ -1,9 +1,13 @@
+#include "arch/x86_64/apic.h"
 #include "arch/x86_64/fault_classify.h"
 #include "arch/x86_64/framebuffer_console.h"
 #include "arch/x86_64/interrupts.h"
 #include "arch/x86_64/irq_dispatch.h"
 #include "arch/x86_64/panic.h"
+#include "arch/x86_64/smp.h"
 #include "kernel/process.h"
+#include "kernel/scheduler.h"
+#include "kernel/scheduler_work.h"
 #include "memory/vmm.h"
 
 #include <stddef.h>
@@ -70,6 +74,9 @@ struct x64_exception_frame {
 extern void *x64_exception_stub_table[32];
 extern void *x64_irq_stub_table[16];
 extern void x64_unhandled_vector_stub(void);
+extern void x64_apic_spurious_stub(void);
+extern void x64_smp_ipi_stub(void);
+extern void x64_smp_work_timer_stub(void);
 
 /* GDT layout (mirrors include/arch/x86_64/syscall_msr.h):
  *   0 (0x00) null
@@ -273,6 +280,18 @@ void x64_gdt_write_tss_descriptor(uint64_t low_bytes, uint64_t high_bytes) {
   raw[1] = high_bytes;
 }
 
+void x64_copy_kernel_gdt(uint64_t gdt[7]) {
+  const uint8_t *source = (const uint8_t *)&g_gdt;
+  uint8_t *target = (uint8_t *)gdt;
+  for (size_t i = 0; i < sizeof(g_gdt); ++i) target[i] = source[i];
+}
+
+void x64_load_secondary_tables(uint64_t gdt[7]) {
+  const struct x64_descriptor_ptr gdtr = {sizeof(g_gdt) - 1u, (uintptr_t)gdt};
+  x64_load_gdt(&gdtr);
+  __asm__ volatile("lidt %0" : : "m"(g_idtr) : "memory");
+}
+
 /* Keep the early descriptor-table path scalar. Auto-vectorized XMM moves here
  * can fault before the kernel has taken full control of CPU feature state. */
 __attribute__((optimize("O0"))) void idt_install(void) {
@@ -300,6 +319,9 @@ __attribute__((optimize("O0"))) void idt_install(void) {
    * fault -> silent CPU reset (the "reboots by itself" symptom). With IST1
    * the #DF handler runs and panic_with_regs() can render the fault. */
   g_idt[8].ist = 1u;
+  x64_idt_set_gate(SMP_IPI_VECTOR, x64_smp_ipi_stub, IDT_GATE_INTERRUPT);
+  x64_idt_set_gate(SMP_WORK_TIMER_VECTOR, x64_smp_work_timer_stub, IDT_GATE_INTERRUPT);
+  x64_idt_set_gate(APIC_SPURIOUS_VECTOR, x64_apic_spurious_stub, IDT_GATE_INTERRUPT);
 
   g_idtr.limit = (uint16_t)(sizeof(g_idt) - 1u);
   g_idtr.base = (uint64_t)(uintptr_t)&g_idt[0];
@@ -449,6 +471,16 @@ x64_exception_dispatch(struct x64_exception_frame *frame) {
   uint64_t vector = frame ? frame->vector : 0xFFFFFFFFFFFFFFFFULL;
   int vmm_recovery_refused = 0;
 
+  if (vector == SMP_IPI_VECTOR) {
+    smp_ipi_ack();
+    return;
+  }
+  if (vector == SMP_WORK_TIMER_VECTOR) {
+    apic_eoi();
+    scheduler_work_tick();
+    return;
+  }
+
   if (vector >= 32u && vector <= 47u) {
     int irq = (int)(vector - 32u);
     void (*handler)(void) = g_irq_handlers[irq];
@@ -467,12 +499,16 @@ x64_exception_dispatch(struct x64_exception_frame *frame) {
    * is NULL and we fall through to the existing panic path so kernel
    * bugs remain immediately visible. */
   if (frame && vector < 32u) {
+    /* CR2 belongs to the CPU that took the fault. Capture it before the
+     * exception frame can move to the BSP. */
+    const uint64_t fault_address = vector == 14u ? read_cr2_local() : 0u;
+    if ((frame->cs & 3u) == 3u) scheduler_work_return_user_to_bsp();
     struct arch_fault_info finfo = {
         .vector = vector,
         .error_code = frame->error_code,
         .cs = frame->cs,
         .rip = frame->rip,
-        .cr2 = (vector == 14u) ? read_cr2_local() : 0u,
+        .cr2 = fault_address,
     };
     enum arch_fault_action action = arch_fault_classify(&finfo);
 
@@ -485,6 +521,7 @@ x64_exception_dispatch(struct x64_exception_frame *frame) {
     if (action == ARCH_FAULT_RECOVERABLE &&
         process_current() != NULL) {
       if (vmm_handle_page_fault(finfo.cr2, finfo.error_code) == 0) {
+        scheduler_user_boundary();
         return;
       }
       vmm_recovery_refused = 1;

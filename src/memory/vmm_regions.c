@@ -69,6 +69,47 @@ int vmm_register_anon_region(struct vmm_address_space *as, uint64_t start,
     return 0;
 }
 
+int vmm_unregister_anon_region(struct vmm_address_space *as, uint64_t start,
+                               size_t page_count) {
+    if (!as || page_count == 0) return -1;
+    uint64_t end = start + (uint64_t)page_count * (uint64_t)VMM_PAGE_SIZE;
+    if (end <= start) return -1;
+
+    int removed = 0;
+    struct vmm_anon_region **pp = &as->anon_regions;
+    while (*pp) {
+        struct vmm_anon_region *r = *pp;
+        if (!ranges_overlap(start, end, r->start, r->end)) {
+            pp = &r->next;
+            continue;
+        }
+        removed = 1;
+        if (start <= r->start && end >= r->end) {
+            *pp = r->next;
+            kfree(r);
+        } else if (start <= r->start) {
+            r->start = end;
+            pp = &r->next;
+        } else if (end >= r->end) {
+            r->end = start;
+            pp = &r->next;
+        } else {
+            struct vmm_anon_region *tail =
+                (struct vmm_anon_region *)kmalloc(sizeof(*tail));
+            if (tail) {
+                tail->start = end;
+                tail->end = r->end;
+                tail->flags = r->flags;
+                tail->next = r->next;
+                r->next = tail;
+            }
+            r->end = start;
+            pp = &r->next;
+        }
+    }
+    return removed ? 0 : -1;
+}
+
 void vmm_clear_anon_regions(struct vmm_address_space *as) {
     if (!as) return;
     struct vmm_anon_region *r = as->anon_regions;

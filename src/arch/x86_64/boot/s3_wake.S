@@ -1,17 +1,10 @@
-# x86_64 ACPI S3 Suspend-to-RAM / Resume trampoline and state switch.
+# x86_64 real-mode trampoline and ACPI S3 state switch.
 #
 # The 16->32->64 wake trampoline is copied into a reserved page-aligned low
-# physical page (`wake_phys` < 1 MiB) before entering S3. On resume, firmware
-# jumps in 16-bit real mode to `wake_phys` (CS = wake_phys >> 4, IP = 0).
+# physical page below 1 MiB. S3 firmware and the SIPI vector both enter
+# at CS = physical >> 4, IP = 0.
 
-#define S3_TRAMP_DATA_OFF     0x200
-#define S3_TRAMP_GDTR_OFF     0x220
-#define S3_TRAMP_PM32_PTR_OFF 0x228
-#define S3_TRAMP_LM64_PTR_OFF 0x230
-#define S3_TRAMP_CR3_OFF      0x238
-#define S3_TRAMP_EFER_OFF     0x23C
-#define S3_TRAMP_RESUME_OFF   0x240
-#define S3_TRAMP_STATE_OFF    0x248
+#include "arch/x86_64/realmode.h"
 
 #define ST_RBX            0x000
 #define ST_RBP            0x008
@@ -48,15 +41,15 @@
 #define MSR_KERNEL_GS     0xC0000102
 
 .section .text
-.global x64_s3_wake_trampoline_start
-.global x64_s3_wake_pm32
-.global x64_s3_wake_lm64
-.global x64_s3_wake_trampoline_end
+.global x64_realmode_start
+.global x64_realmode_pm32
+.global x64_realmode_lm64
+.global x64_realmode_end
 .global x64_s3_enter_asm
 .global x64_s3_resume_64
 
 .code16
-x64_s3_wake_trampoline_start:
+x64_realmode_start:
     cli
     cld
     movw %cs, %ax
@@ -69,14 +62,14 @@ x64_s3_wake_trampoline_start:
     movw %ax, %bx
     shll $4, %ebx
 
-    lgdtl S3_TRAMP_GDTR_OFF
+    lgdtl REALMODE_GDTR_OFF
     movl %cr0, %eax
     orl $1, %eax
     movl %eax, %cr0
-    ljmpl *S3_TRAMP_PM32_PTR_OFF
+    ljmpl *REALMODE_PM32_OFF
 
 .code32
-x64_s3_wake_pm32:
+x64_realmode_pm32:
     movw $0x10, %ax
     movw %ax, %ds
     movw %ax, %es
@@ -89,12 +82,12 @@ x64_s3_wake_pm32:
     orl $(1 << 5), %eax
     movl %eax, %cr4
 
-    movl S3_TRAMP_CR3_OFF(%ebx), %eax
+    movl REALMODE_CR3_OFF(%ebx), %eax
     movl %eax, %cr3
 
     movl $MSR_EFER, %ecx
     rdmsr
-    orl S3_TRAMP_EFER_OFF(%ebx), %eax
+    orl REALMODE_EFER_OFF(%ebx), %eax
     wrmsr
 
     movl %cr0, %eax
@@ -102,16 +95,16 @@ x64_s3_wake_pm32:
     orl $0x80000003, %eax
     movl %eax, %cr0
 
-    ljmpl *S3_TRAMP_LM64_PTR_OFF(%ebx)
+    ljmpl *REALMODE_LM64_OFF(%ebx)
 
 .code64
-x64_s3_wake_lm64:
+x64_realmode_lm64:
     movl %ebx, %ebx
-    movq S3_TRAMP_STATE_OFF(%rbx), %rdi
-    movq S3_TRAMP_RESUME_OFF(%rbx), %rax
+    movq REALMODE_ARG_OFF(%rbx), %rdi
+    movq REALMODE_ENTRY_OFF(%rbx), %rax
     jmp *%rax
 
-x64_s3_wake_trampoline_end:
+x64_realmode_end:
 
 # int x64_s3_enter_asm(struct x64_s3_cpu_state *state, uint16_t pm1a_cnt,
 #                      uint16_t pm1b_cnt, uint16_t pm1a_evt, uint16_t pm1b_evt,

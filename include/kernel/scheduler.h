@@ -34,6 +34,7 @@ void scheduler_tick(void);
 void scheduler_add(struct task *t);
 void scheduler_remove(struct task *t);
 void scheduler_yield(void);
+void scheduler_user_boundary(void);
 void scheduler_block_current(void *channel);
 void scheduler_unblock(void *channel);
 void scheduler_sleep_current(uint64_t ticks);

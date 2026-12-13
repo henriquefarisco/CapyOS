@@ -20,18 +20,16 @@
  * via offsetof and sizeof so a future field addition cannot silently
  * drift the asm offsets.
  *
- * The loader writes IA32_GS_BASE (MSR 0xC0000101) so that GS:0 lands
- * at the cpu_local area while running in kernel mode. A future SMP
- * step (M5+) will introduce one cpu_local per logical CPU and use
- * `swapgs` on the syscall boundary; today we only support a single
- * boot CPU so a static cpu_local + IA32_GS_BASE write is enough. */
+ * Each logical CPU sets IA32_GS_BASE (MSR 0xC0000101) to its area at boot.
+ * The BSP hosts the userland syscall path. APs use their area to resolve
+ * the local work queue and interrupt context. */
 
 /* Offsets used directly from .S sources. Must match struct cpu_local
  * declared below. tests/test_cpu_local.c locks both at host build
  * time. */
 #define CPU_LOCAL_KERNEL_RSP_OFFSET 0x00
 #define CPU_LOCAL_USER_RSP_SCRATCH_OFFSET 0x08
-#define CPU_LOCAL_SIZE 0x10
+#define CPU_LOCAL_SIZE 0x28
 
 /* IA32_GS_BASE - kernel-mode GS base address.
  * IA32_KERNEL_GS_BASE - shadow value used by `swapgs`.
@@ -47,6 +45,8 @@
 extern "C" {
 #endif
 
+struct tss;
+
 struct cpu_local {
   /* Kernel stack pointer for the active CPU. syscall_entry loads this
    * into %rsp via `mov %gs:0x00, %rsp` immediately after stashing the
@@ -56,6 +56,9 @@ struct cpu_local {
    * syscall path; nothing else may reuse it without coordinating with
    * syscall_entry.S. */
   uint64_t user_rsp_scratch;
+  uint64_t cpu_index;
+  struct tss *tss;
+  struct cpu_local *self;
 };
 
 /* Initialize the boot CPU's cpu_local area and write IA32_GS_BASE so
@@ -64,6 +67,10 @@ struct cpu_local {
  * Idempotent: a second call updates the kernel_rsp slot but does not
  * re-write the MSR. */
 void cpu_local_init(uint64_t kernel_rsp);
+void cpu_local_init_secondary(struct cpu_local *local, uint64_t kernel_rsp,
+                              unsigned cpu_index, struct tss *tss);
+unsigned cpu_local_index(void);
+struct cpu_local *cpu_local_current(void);
 
 /* Update only the kernel_rsp field for the active CPU. This is what
  * a future scheduler hook will call when the kernel-side stack of the

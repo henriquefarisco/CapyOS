@@ -82,11 +82,8 @@ syscall_entry:
     pushq %rdi
     pushq %rax                 # syscall number
 
-    # Call C dispatcher: syscall_dispatch(frame)
     movq %rsp, %rdi
-    call x64_syscall_dispatch_fp
-
-    # Return value is in RAX, it stays there for userspace
+    call .Ldispatch_native_fp
 
     # Restore registers
     addq $8, %rsp              # skip saved rax (return value already in rax)
@@ -111,18 +108,33 @@ syscall_entry:
 .global x64_syscall_dispatch_fp
 .type x64_syscall_dispatch_fp, @function
 x64_syscall_dispatch_fp:
-    # SysV function entry has RSP mod 16 == 8. The extra eight bytes align
-    # the 512-byte image and the C call, without changing syscall_frame/RDI.
-    # A blocking/yielding syscall keeps this image on its owning task stack.
-    subq $520, %rsp
+    xorl %esi, %esi
+    jmp .Ldispatch_fp
+.Ldispatch_native_fp:
+    movl $1, %esi
+.Ldispatch_fp:
+    # Keep the user FP image private across both migrations and C handlers.
+    subq $536, %rsp
     fxsave64 (%rsp)
-    # User rounding modes or unmasked exceptions must not govern kernel C.
     fninit
     ldmxcsr .Lsyscall_kernel_mxcsr(%rip)
-    movq %rsp, %rsi            # owning boundary's user FXSAVE image
+    movq %rdi, 512(%rsp)
+    movl %esi, 520(%rsp)
+    testl %esi, %esi
+    jz .Lhandle_syscall
+    call scheduler_work_return_user_to_bsp
+.Lhandle_syscall:
+    movq 512(%rsp), %rdi
+    movq %rsp, %rsi
     call syscall_dispatch_with_fp
+    cmpl $0, 520(%rsp)
+    je .Lsyscall_return
+    movq %rax, 512(%rsp)
+    call scheduler_user_boundary
+    movq 512(%rsp), %rax
+.Lsyscall_return:
     fxrstor64 (%rsp)
-    addq $520, %rsp
+    addq $536, %rsp
     ret
 .size x64_syscall_dispatch_fp, .-x64_syscall_dispatch_fp
 

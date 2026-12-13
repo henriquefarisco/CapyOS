@@ -7,16 +7,10 @@ CapyOS e um sistema operacional experimental, open source, focado na trilha
 grafico, login, shell, filesystem CAPYFS, rede, criptografia e um pipeline de
 release validado por testes automatizados.
 
-Versao de referencia: `0.15.0` (build `0.15.0+20261210`; canal `stable`; ver `VERSION.yaml`)
+Versao de referencia: `0.16.0` (build `0.16.0+20261213`; canal `stable`; ver `VERSION.yaml`)
 
-A versao integra CapyFS v3 (`CPY3`), FunctionGemma 270M (`selector-full-v2`,
-CapyAI `0.3.1`), CapyUI `2.28.0`, CapyBrowser `0.8.0` (`CapyJS` + DOM/media
-`querySelector`/`createElement`/`video.play`), CapyCodecs `0.2.0` (PNG/JPEG/BMP/
-QOI/ICO/GIF + video `Y4M`/`MJPEG`/`AVI-MJPEG`/`GIF animado` no runtime `capygfx`),
-gerenciamento ACPI de energia (AML, EC, bateria/AC/thermal e Suspend-to-RAM/Resume
-S3), stack IEEE 802.11 + WPA2-PSK/WPA3-SAE (`RTL8821CE` / `capywpa`) e gates
-VMware nativos no Linux.
-[Notas da release](docs/releases/capyos-0.15.0+20261210.md)
+A versao conclui a Etapa 14 (SMP x86-64 multi-core, containers por aplicacao `capy-container-v1`, hierarquia QoS em 4 tiers com reserva fisica obrigatoria para Core e Desktop, OOM seletivo e Forcar Encerramento via `Ctrl+Alt+Esc` ou Gerenciador de Tarefas do `CapyUI` `2.29.0`) e consolida o instalador paralelo da Etapa 13 (`4` workers HTTPS por padrao, SHA-256 incremental e retomada por HTTP Range), preservando CapyFS v3 (`CPY3`), FunctionGemma 270M (`selector-full-v2`, CapyAI `0.3.1`), CapyBrowser `0.8.0` (`CapyJS` + DOM/media), CapyCodecs `0.2.0`, gerenciamento ACPI de energia (AML, EC, bateria/AC/thermal e Suspend-to-RAM/Resume S3), stack IEEE 802.11 + WPA2-PSK/WPA3-SAE (`RTL8821CE` / `capywpa`) e gates VMware nativos no Linux.
+[Notas da release](docs/releases/capyos-0.16.0+20261213.md)
 
 Clientes 0.10.0 continuam exigindo a recuperacao offline assinada pela ponte
 0.11.2 antes de receber kernels maiores.
@@ -27,8 +21,9 @@ Clientes 0.10.0 continuam exigindo a recuperacao offline assinada pela ponte
 - Boot UEFI x86_64 com imagem ISO e disco GPT provisionado.
 - Instalador fail-closed com selecao explicita por `PathId`, preflight e token
   destrutivo literal antes do wipe.
-- Desktop CapyUI 2.28.0 com login grafico, taskbar com indicador real de bateria
-  ACPI quando presente, janelas, apps, terminal e isolamento de sessao para workers.
+- Desktop CapyUI 2.29.0 com login grafico, taskbar com indicador real de bateria
+  ACPI quando presente, aba de Containers no Gerenciador de Tarefas, Forcar
+  Encerramento (`Ctrl+Alt+Esc`) e reserva obrigatoria de QoS (`Tier 1`).
 - CapyAI 0.3.1 com FunctionGemma v2 (`selector-full-v2`, `149` partes SHA-256 no perfil Full e
   fallback `capy-ai-core` de ~45 KB), `32` rotas nativas tipadas, copia CoW
   (`file_copy`), worker ring-3 `pipe_only` sob demanda com quota de CPU `7/10`,

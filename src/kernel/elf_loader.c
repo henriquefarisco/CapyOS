@@ -3,21 +3,11 @@
 #include "memory/pmm.h"
 #include "memory/kmem.h"
 #include "fs/vfs.h"
+#include "util/kstring.h"
 #include <stddef.h>
 
 #define ELF_USER_STACK_EAGER_PAGES 16u
 #define ELF_USER_STACK_TOTAL_PAGES 256u
-
-static void elf_memcpy(void *dst, const void *src, size_t len) {
-  uint8_t *d = (uint8_t *)dst;
-  const uint8_t *s = (const uint8_t *)src;
-  for (size_t i = 0; i < len; i++) d[i] = s[i];
-}
-
-static void elf_memset(void *dst, int val, size_t len) {
-  uint8_t *d = (uint8_t *)dst;
-  for (size_t i = 0; i < len; i++) d[i] = (uint8_t)val;
-}
 
 #ifdef CAPYOS_ELFLOAD_RO_DIAG
 #include "memory/vmm.h"
@@ -75,8 +65,9 @@ int elf_validate(const uint8_t *data, size_t size) {
   return 0;
 }
 
-int elf_load(struct vmm_address_space *as, const uint8_t *data, size_t size,
-             struct elf_load_result *result) {
+static int elf_load_segments(struct vmm_address_space *as, const uint8_t *data,
+                             size_t size, struct elf_load_result *result,
+                             void (*progress)(void)) {
   if (!as || !data || !result) return -1;
   if (elf_validate(data, size) != 0) return -1;
 
@@ -153,8 +144,9 @@ int elf_load(struct vmm_address_space *as, const uint8_t *data, size_t size,
 #ifdef CAPYOS_ELFLOAD_RO_DIAG
       if (elf_diag_write_ok(phys, vaddr_start + p * VMM_PAGE_SIZE, "memset"))
 #endif
-        elf_memset((void *)(uintptr_t)phys, 0, VMM_PAGE_SIZE);
+        kmemzero((void *)(uintptr_t)phys, VMM_PAGE_SIZE);
       vmm_map_page(as, vaddr_start + p * VMM_PAGE_SIZE, phys, flags);
+      if (progress && (p & 31u) == 31u) progress();
     }
 
     /* 2026-05-01: copia pagina-a-pagina. As paginas fisicas alocadas
@@ -181,9 +173,11 @@ int elf_load(struct vmm_address_space *as, const uint8_t *data, size_t size,
 #ifdef CAPYOS_ELFLOAD_RO_DIAG
         if (elf_diag_write_ok(page_phys, page_base, "memcpy"))
 #endif
-          elf_memcpy((void *)(uintptr_t)(page_phys + page_off),
+          kmemcpy((void *)(uintptr_t)(page_phys + page_off),
                      data + phdr->p_offset + copied, (size_t)to_copy);
         copied += to_copy;
+        if (progress && ((cur_vaddr >> 12) & 31u) == 31u)
+          progress();
       }
     }
     /* alpha.311: restore the caller's address space now that this segment's
@@ -199,13 +193,18 @@ int elf_load(struct vmm_address_space *as, const uint8_t *data, size_t size,
   return 0;
 }
 
-int elf_load_into_process(struct process *proc, const uint8_t *data,
-                          size_t size) {
+int elf_load(struct vmm_address_space *as, const uint8_t *data, size_t size,
+             struct elf_load_result *result) {
+  return elf_load_segments(as, data, size, result, NULL);
+}
+
+int elf_load_into_process_with_progress(struct process *proc, const uint8_t *data,
+                                        size_t size, void (*progress)(void)) {
   if (!proc || !data) return -1;
   if (!proc->address_space) return -1;
 
   struct elf_load_result result;
-  int r = elf_load(proc->address_space, data, size, &result);
+  int r = elf_load_segments(proc->address_space, data, size, &result, progress);
   if (r != 0 || !result.success) return -1;
 
   proc->brk = result.brk;
@@ -269,6 +268,11 @@ int elf_load_into_process(struct process *proc, const uint8_t *data,
   }
 
   return 0;
+}
+
+int elf_load_into_process(struct process *proc, const uint8_t *data,
+                          size_t size) {
+  return elf_load_into_process_with_progress(proc, data, size, NULL);
 }
 
 int elf_load_from_file(struct process *proc, const char *path) {

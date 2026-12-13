@@ -26,8 +26,11 @@
  */
 
 #include "kernel/syscall_net.h"
+#include "kernel/container.h"
 #include "kernel/process.h"
 #include "net/socket.h"
+#include "net/tcp.h"
+#include "memory/vmm.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -49,6 +52,10 @@ const struct syscall_net_ops *syscall_net_get_ops(void) {
 static int resolve_socket_fd(int fd) {
   struct process *proc = process_current();
   if (!proc) return -1;
+  if (proc->container_id != 0u &&
+      !container_check_cap(proc->container_id, CONTAINER_CAP_NET)) {
+    return -1;
+  }
   if (fd < 0 || fd >= PROCESS_FD_MAX) return -1;
   struct file_descriptor *slot = &proc->fds[fd];
   if (slot->type != FD_TYPE_SOCKET) return -1;
@@ -89,6 +96,10 @@ int64_t sys_socket(struct syscall_frame *f) {
 
   struct process *proc = process_current();
   if (!proc) return -1;
+  if (proc->container_id != 0u &&
+      !container_check_cap(proc->container_id, CONTAINER_CAP_NET)) {
+    return -1;
+  }
 
   int kernel_fd = g_net_ops->sock_create(domain, type, protocol);
   if (kernel_fd < 0) return -1;
@@ -277,6 +288,8 @@ int64_t sys_recv(struct syscall_frame *f) {
   int kernel_fd = resolve_socket_fd(fd);
   if (kernel_fd < 0) return -1;
 
+  if (len > TCP_RECV_BUF_DEFAULT) len = TCP_RECV_BUF_DEFAULT;
+  if (!vmm_prepare_user_write((uintptr_t)buf, len)) return -1;
   return (int64_t)g_net_ops->sock_recv(kernel_fd, buf, len, flags);
 }
 
@@ -304,6 +317,7 @@ int64_t sys_dns_resolve(struct syscall_frame *f) {
   if (!name || !out_ip) return -1;
   if (flags != 0) return -1;
 
+  if (!vmm_prepare_user_write((uintptr_t)out_ip, sizeof(*out_ip))) return -1;
   return (int64_t)g_net_ops->dns_resolve(name, out_ip);
 }
 
@@ -311,6 +325,8 @@ int64_t syscall_net_fd_read(int kernel_fd, void *buf, size_t len) {
   if (!g_net_ops || !g_net_ops->sock_recv) return -1;
   if (kernel_fd < 0) return -1;
   if (!buf && len > 0) return -1;
+  if (len > TCP_RECV_BUF_DEFAULT) len = TCP_RECV_BUF_DEFAULT;
+  if (!vmm_prepare_user_write((uintptr_t)buf, len)) return -1;
   return (int64_t)g_net_ops->sock_recv(kernel_fd, buf, len, 0);
 }
 

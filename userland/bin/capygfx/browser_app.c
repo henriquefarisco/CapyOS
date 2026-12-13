@@ -78,6 +78,21 @@ static const struct capy_dl *g_display_list;
 static struct capyos_browser_pixel_opts g_pixel_opts;
 static int32_t g_scroll_y;
 static int32_t g_max_scroll_y;
+#if defined(CAPYGFX_DESKTOP_LOAD_SMOKE) && !defined(CAPYGFX_DESKTOP_LOAD_HTTP)
+static uint8_t desktop_load_document[128u * 1024u];
+
+static size_t desktop_load_page(void) {
+  const char open[] = "<html><head><style>p{color:#293451;} .card{padding:3px;}</style></head><body>";
+  const char row[] = "<p class='card'><b>Desktop load</b> <a href='/next'>link</a> paragraph.</p>";
+  const char close[] = "</body></html>";
+  size_t at = 0;
+  for (size_t i = 0; i < sizeof(open) - 1u; ++i) desktop_load_document[at++] = open[i];
+  for (unsigned n = 0; n < 1200u; ++n)
+    for (size_t i = 0; i < sizeof(row) - 1u; ++i) desktop_load_document[at++] = row[i];
+  for (size_t i = 0; i < sizeof(close); ++i) desktop_load_document[at++] = close[i];
+  return at - 1u;
+}
+#endif
 static int g_page_secure;
 static int g_compatibility_mode;
 
@@ -325,6 +340,7 @@ static int app_build_page(uint32_t page_width, uint32_t page_height) {
     return -1;
   page_budget_init(&g_budget, APP_PAGE_BYTES_MAX, APP_PAGE_TICKS_MAX, app_now());
   if (!page_budget_add_bytes(&g_budget, g_navigation.body_len)) return -1;
+  capy_yield();
 
   if (capy_page_render((const char *)g_navigation.body, g_navigation.body_len,
                        NULL, 0u, g_navigation.current_url, viewport,
@@ -333,6 +349,7 @@ static int app_build_page(uint32_t page_width, uint32_t page_height) {
   if (browser_resources_discover(&g_page.dom, g_navigation.current_url,
                                  &g_resources) != 0)
     return -1;
+  capy_yield();
 
   g_css_len = 0u;
   g_page_secure = app_page_secure();
@@ -346,6 +363,7 @@ static int app_build_page(uint32_t page_width, uint32_t page_height) {
     browser_media_fetch_css(&env, &g_resources, g_css, sizeof(g_css), &g_css_len,
                             g_compatibility_mode);
   }
+  capy_yield();
 
   {
     struct capy_js_policy js_policy;
@@ -425,6 +443,7 @@ static int app_do_navigation(enum capygfx_toolbar_action action,
   g_navigation.state = BROWSER_NAVIGATION_LOADING;
   capygfx_toolbar_set_detail(&g_toolbar, NULL);
   if (app_present(window, pixels, width, height) != 0) return -1;
+  capy_yield();
   if (action == CAPYGFX_TOOLBAR_ACTION_BACK)
     rc = browser_navigation_back(&g_navigation, app_fetch_navigation, NULL);
   else if (action == CAPYGFX_TOOLBAR_ACTION_FORWARD)
@@ -653,9 +672,48 @@ int capygfx_browser_run(int window, uint32_t *pixels, uint32_t width,
   g_pixel_opts.resolve_video = browser_media_resolve_video;
   g_pixel_opts.video_ctx = NULL;
   (void)capygfx_toolbar_set_address(&g_toolbar, CAPYGFX_INITIAL_URL);
+#ifdef CAPYGFX_DESKTOP_LOAD_SMOKE
+  static const char begin[] = "[desktop-load] browser layout begin\n";
+  static const char ready[] = "[desktop-load] browser rendered\n";
+  static const char fail[] = "[desktop-load] fail browser layout\n";
+  capy_write(1, begin, sizeof(begin) - 1u);
+#ifdef CAPYGFX_DESKTOP_LOAD_HTTP
+  int navigation_result = -1;
+  for (unsigned attempt = 0; attempt < 6; ++attempt) {
+    navigation_result = app_do_navigation(CAPYGFX_TOOLBAR_ACTION_GO,
+        CAPYGFX_DESKTOP_LOAD_HTTP, window, pixels, width, height);
+    if (navigation_result == 0 && g_navigation.state == BROWSER_NAVIGATION_READY &&
+        g_navigation.body_len >= 70000u) break;
+    capy_sleep(25u);
+  }
+  if (navigation_result != 0 || g_navigation.state != BROWSER_NAVIGATION_READY ||
+      g_navigation.body_len < 70000u) {
+    capy_write(1, fail, sizeof(fail) - 1u);
+    return -1;
+  }
+  static const char fetched[] = "[desktop-load] browser HTTP ready\n";
+  capy_write(1, fetched, sizeof(fetched) - 1u);
+#else
+  g_navigation.body = desktop_load_document;
+  g_navigation.body_len = desktop_load_page();
+  for (size_t i = 0; i < sizeof(CAPYGFX_START_URL); ++i)
+    g_navigation.current_url[i] = CAPYGFX_START_URL[i];
+  g_navigation.state = BROWSER_NAVIGATION_READY;
+  capygfx_toolbar_compute_layout(width, height, &layout);
+  if (app_build_page(width, layout.page_height) != 0 ||
+      app_present(window, pixels, width, height) != 0) {
+    capy_write(1, fail, sizeof(fail) - 1u);
+    return -1;
+  }
+#endif
+  extern void capygfx_load_smoke_join_workers(void);
+  capygfx_load_smoke_join_workers();
+  capy_write(1, ready, sizeof(ready) - 1u);
+#else
   if (app_do_navigation(CAPYGFX_TOOLBAR_ACTION_GO, g_toolbar.address, window,
                         pixels, width, height) != 0)
     return -1;
+#endif
 
 #ifdef CAPYGFX_SITE_SMOKE
   return app_site_smoke(window, pixels, width, height);

@@ -10,6 +10,21 @@ typedef const uint8_t *(*acpi_table_map_fn)(void *, uint64_t, size_t);
 #define ACPI_TABLE_MAX_BYTES (1024u * 1024u)
 #define ACPI_ROOT_MAX_ENTRIES 256u
 #define ACPI_MAX_SSDTS 16u
+#define ACPI_MADT_MAX_CPUS 16u
+#define ACPI_MADT_MAX_IOAPICS 8u
+
+struct acpi_ioapic {
+  uint32_t address, gsi_base;
+  uint8_t id;
+};
+
+struct acpi_madt_info {
+  uint64_t lapic_address;
+  uint32_t cpu_ids[ACPI_MADT_MAX_CPUS];
+  struct acpi_ioapic ioapics[ACPI_MADT_MAX_IOAPICS];
+  unsigned cpu_count, ioapic_count;
+  int truncated;
+};
 
 struct acpi_table_span {
   uint64_t address;
@@ -45,6 +60,9 @@ struct acpi_power_info {
  * advertised XSDT is authoritative: corruption never falls back to RSDT. */
 int acpi_tables_discover(uint64_t rsdp, acpi_table_map_fn map, void *context,
                          struct acpi_power_info *out);
+int acpi_madt_discover(uint64_t rsdp, acpi_table_map_fn map, void *context,
+                       struct acpi_madt_info *out);
+int acpi_madt_snapshot(struct acpi_madt_info *out);
 struct boot_handoff;
 void acpi_set_boot_context(const struct boot_handoff *handoff);
 int acpi_power_snapshot(struct acpi_power_info *out);

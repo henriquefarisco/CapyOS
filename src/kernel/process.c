@@ -1,7 +1,12 @@
 #include "kernel/process.h"
+#include "kernel/container.h"
 #include "kernel/task.h"
+#include "kernel/scheduler.h"
 #include "kernel/elf_loader.h"
 #include "kernel/pipe.h"
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+#include "arch/x86_64/smp.h"
+#endif
 #include "fs/vfs.h"
 #include "memory/vmm.h"
 #include "memory/kmem.h"
@@ -129,6 +134,7 @@ static struct process *process_create_with_parent(const char *name,
       p->state = PROC_STATE_EMBRYO;
       p->uid = uid;
       p->gid = gid;
+      p->mmap_next = 0x0000000010000000ULL;
       p->address_space = vmm_create_address_space();
       if (!p->address_space) {
         process_dbgcon_putc('P');
@@ -142,11 +148,20 @@ static struct process *process_create_with_parent(const char *name,
         p->state = PROC_STATE_UNUSED;
         return NULL;
       }
-      /* Phase 6.5: link into the caller-selected parent.
-       * `proc_memset` already zeroed `parent`/`children`/`next_sibling`
-       * a few lines above, so the helper's detached-input invariant
-       * is satisfied. */
       process_link_child(p, parent);
+      if (parent && parent->container_id != 0u) {
+        (void)container_attach_child(p, parent);
+      } else {
+        (void)container_create_for_process(p, CAPY_TIER_APP_CONTAINER, NULL);
+      }
+#if defined(__x86_64__) && !defined(UNIT_TEST) &&                              \
+    !defined(CAPYOS_GFX_SMOKE) && !defined(CAPYOS_CAPYGFX_LIFECYCLE_SMOKE) &&  \
+    !defined(CAPYOS_FP_CONTEXT_SMOKE) && !defined(CAPYOS_FP_TIMER_SMOKE)
+      if (p->main_thread && smp_online_count() > 1u) {
+        p->main_thread->ap_eligible = 1u;
+        p->main_thread->ap_user_boundary = 1u;
+      }
+#endif
       return p;
     }
   }
@@ -166,7 +181,7 @@ struct process *process_create_root(const char *name, uint32_t uid,
   return process_create_with_parent(name, uid, gid, NULL);
 }
 
-struct process *process_fork(struct process *parent) {
+static struct process *process_fork_in_kernel_tables(struct process *parent) {
   if (!parent) return NULL;
   struct process *child = process_create(parent->name, parent->uid, parent->gid);
   if (!child) return NULL;
@@ -210,6 +225,13 @@ struct process *process_fork(struct process *parent) {
   child->brk = parent->brk;
   child->heap_start = parent->heap_start;
   child->stack_top = parent->stack_top;
+  child->mmap_next = parent->mmap_next;
+  if (child->container_id != parent->container_id) {
+    container_detach_process(child);
+    if (parent->container_id != 0u) {
+      (void)container_attach_child(child, parent);
+    }
+  }
 
   /* M5 phase D: inherit the parent's open file descriptors so any
    * pipe ends opened pre-fork are observable from BOTH branches.
@@ -222,6 +244,15 @@ struct process *process_fork(struct process *parent) {
   for (int i = 0; i < PROCESS_FD_MAX; i++) {
     child->fds[i] = parent->fds[i];
   }
+  return child;
+}
+
+struct process *process_fork(struct process *parent) {
+  /* Use the kernel's writable identity map for page-table allocation.
+   * A user address space may map the same virtual address read-only. */
+  const uint64_t prev_cr3 = vmm_enter_kernel_tables();
+  struct process *child = process_fork_in_kernel_tables(parent);
+  vmm_leave_kernel_tables(prev_cr3);
   return child;
 }
 
@@ -375,6 +406,16 @@ int process_wait(uint32_t pid, int *status) {
   struct process *child = process_by_pid(pid);
   if (!child) return -1;
   while (child->state != PROC_STATE_ZOMBIE) {
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+    /* The child may be running on another CPU while every other BSP task
+     * sleeps. Let the timer run even if wait was entered with IF masked. */
+    if (!scheduler_can_sleep_current()) {
+      uint64_t flags;
+      __asm__ volatile("pushfq; popq %0; sti; hlt; cli" : "=r"(flags)
+                       :: "memory");
+      if (flags & (1u << 9)) __asm__ volatile("sti" ::: "memory");
+    }
+#endif
     task_yield();
   }
   if (status) *status = child->exit_code;
@@ -449,6 +490,8 @@ void process_destroy(struct process *p) {
    * force-destroyed/reaped owner is cleaned up here). No-op unless registered. */
   if (g_teardown_fn) g_teardown_fn(p->pid);
 
+  container_detach_process(p);
+
   /* Finally release the slot for reuse. We deliberately do NOT
    * zero the entire struct: `process_create` re-initialises the
    * slot from scratch, and leaving `pid` / `name` legible until
@@ -514,6 +557,12 @@ struct process *process_by_pid(uint32_t pid) {
 struct process *process_at_index(size_t index) {
   if (index >= (size_t)PROCESS_MAX) return NULL;
   return &proc_table[index];
+}
+
+void process_orphan(struct process *p) {
+  if (!p) return;
+  process_unlink_child(p);
+  p->ppid = 0u;
 }
 
 int process_kill(uint32_t pid, int signal) {
@@ -590,6 +639,14 @@ size_t process_reap_orphans(void) {
 
 int process_fd_alloc(struct process *proc) {
   if (!proc) return -1;
+  uint32_t open_count = 0u;
+  for (int i = 3; i < PROCESS_FD_MAX; i++) {
+    if (proc->fds[i].type != FD_TYPE_FREE) open_count++;
+  }
+  if (proc->container_id != 0u &&
+      !container_check_fd_limit(proc->container_id, open_count)) {
+    return -1;
+  }
   for (int i = 3; i < PROCESS_FD_MAX; i++) {
     if (proc->fds[i].type == 0) return i;
   }

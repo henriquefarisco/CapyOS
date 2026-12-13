@@ -6,9 +6,12 @@
     !defined(ACPI_S3_TEST_MAIN) && !defined(UNIT_TEST)
 #include "arch/x86_64/interrupts.h"
 #include "arch/x86_64/platform_timer.h"
+#include "arch/x86_64/realmode.h"
+#include "arch/x86_64/smp.h"
 #include "drivers/serial/serial_com1.h"
 #include "drivers/storage/ahci.h"
 #include "kernel/log/klog.h"
+#include "kernel/scheduler_work.h"
 #include "memory/vmm.h"
 #endif
 
@@ -16,15 +19,6 @@
 #define S3_WAKE_MIN_PHYS 0x10000ULL
 #define S3_WAKE_MAX_PHYS 0x8F000ULL
 #define S3_PAGE_SIZE 4096ULL
-
-#define S3_TRAMP_DATA_OFF 0x200u
-#define S3_TRAMP_GDTR_OFF 0x220u
-#define S3_TRAMP_PM32_PTR_OFF 0x228u
-#define S3_TRAMP_LM64_PTR_OFF 0x230u
-#define S3_TRAMP_CR3_OFF 0x238u
-#define S3_TRAMP_EFER_OFF 0x23Cu
-#define S3_TRAMP_RESUME_OFF 0x240u
-#define S3_TRAMP_STATE_OFF 0x248u
 
 struct __attribute__((packed, aligned(16))) x64_s3_cpu_state {
   uint64_t rbx;
@@ -190,13 +184,12 @@ int acpi_s3_select_wake_page(const struct boot_handoff *handoff,
     uint64_t start = (uint64_t)s3_le32(d + 8) | ((uint64_t)s3_le32(d + 12) << 32);
     uint64_t pages = (uint64_t)s3_le32(d + 24) | ((uint64_t)s3_le32(d + 28) << 32);
     if (type != EFI_CONVENTIONAL_MEMORY || pages == 0u) continue;
-    if (pages > UINT64_MAX / S3_PAGE_SIZE) continue;
+    if (pages > (UINT64_MAX - start) / S3_PAGE_SIZE ||
+        start > S3_WAKE_MAX_PHYS || (start & (S3_PAGE_SIZE - 1u))) continue;
     uint64_t end = start + pages * S3_PAGE_SIZE;
-    if (end <= S3_WAKE_MIN_PHYS || start > S3_WAKE_MAX_PHYS) continue;
+    if (end <= S3_WAKE_MIN_PHYS) continue;
 
-    uint64_t lo = start < S3_WAKE_MIN_PHYS
-                      ? S3_WAKE_MIN_PHYS
-                      : ((start + S3_PAGE_SIZE - 1u) & ~(S3_PAGE_SIZE - 1u));
+    uint64_t lo = start < S3_WAKE_MIN_PHYS ? S3_WAKE_MIN_PHYS : start;
     uint64_t hi = end < (S3_WAKE_MAX_PHYS + S3_PAGE_SIZE)
                       ? end
                       : (S3_WAKE_MAX_PHYS + S3_PAGE_SIZE);
@@ -286,10 +279,6 @@ void acpi_s3_clear_tss_busy(uint64_t *gdt_tss_low) {
 #if defined(__x86_64__) && !defined(ACPI_TABLES_TEST_MAIN) && \
     !defined(ACPI_S3_TEST_MAIN) && !defined(UNIT_TEST)
 
-extern const uint8_t x64_s3_wake_trampoline_start[];
-extern const uint8_t x64_s3_wake_pm32[];
-extern const uint8_t x64_s3_wake_lm64[];
-extern const uint8_t x64_s3_wake_trampoline_end[];
 extern int x64_s3_enter_asm(struct x64_s3_cpu_state *state, uint16_t pm1a_cnt,
                             uint16_t pm1b_cnt, uint16_t pm1a_evt,
                             uint16_t pm1b_evt, uint32_t slp_packed);
@@ -305,53 +294,8 @@ static void s3_copy(void *dst, const void *src, size_t n) {
   for (size_t i = 0; i < n; ++i) d[i] = s[i];
 }
 
-static void s3_put16(uint8_t *p, uint16_t v) {
-  p[0] = (uint8_t)(v & 0xFFu);
-  p[1] = (uint8_t)((v >> 8) & 0xFFu);
-}
-
-static uint32_t s3_detect_efer_bits(void) {
-  uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
-  __asm__ volatile("cpuid"
-                   : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
-                   : "a"(0x80000001u));
-  uint32_t bits = 1u << 8; /* LME */
-  if (edx & (1u << 20)) bits |= (1u << 11); /* NXE */
-  return bits;
-}
-
-static void s3_prepare_trampoline(uint8_t *wake_page, uint64_t wake_phys,
-                                  uint64_t kernel_cr3) {
-  size_t code_len = (size_t)(x64_s3_wake_trampoline_end -
-                             x64_s3_wake_trampoline_start);
-  s3_zero(wake_page, 4096u);
-  if (code_len > S3_TRAMP_DATA_OFF) code_len = S3_TRAMP_DATA_OFF;
-  s3_copy(wake_page, x64_s3_wake_trampoline_start, code_len);
-
-  /* Temporary flat GDT at +0x200 (null, 32-bit code, 32-bit data, 64-bit code) */
-  s3_put64(wake_page + S3_TRAMP_DATA_OFF + 0x00, 0x0000000000000000ULL);
-  s3_put64(wake_page + S3_TRAMP_DATA_OFF + 0x08, 0x00CF9A000000FFFFULL);
-  s3_put64(wake_page + S3_TRAMP_DATA_OFF + 0x10, 0x00CF92000000FFFFULL);
-  s3_put64(wake_page + S3_TRAMP_DATA_OFF + 0x18, 0x00AF9A000000FFFFULL);
-
-  s3_put16(wake_page + S3_TRAMP_GDTR_OFF, 31u);
-  s3_put32(wake_page + S3_TRAMP_GDTR_OFF + 2u,
-           (uint32_t)(wake_phys + S3_TRAMP_DATA_OFF));
-
-  uint32_t pm32_off = (uint32_t)(x64_s3_wake_pm32 - x64_s3_wake_trampoline_start);
-  s3_put32(wake_page + S3_TRAMP_PM32_PTR_OFF, (uint32_t)wake_phys + pm32_off);
-  s3_put16(wake_page + S3_TRAMP_PM32_PTR_OFF + 4u, 0x08u);
-
-  uint32_t lm64_off = (uint32_t)(x64_s3_wake_lm64 - x64_s3_wake_trampoline_start);
-  s3_put32(wake_page + S3_TRAMP_LM64_PTR_OFF, (uint32_t)wake_phys + lm64_off);
-  s3_put16(wake_page + S3_TRAMP_LM64_PTR_OFF + 4u, 0x18u);
-
-  s3_put32(wake_page + S3_TRAMP_CR3_OFF, (uint32_t)kernel_cr3);
-  s3_put32(wake_page + S3_TRAMP_EFER_OFF, s3_detect_efer_bits());
-  s3_put64(wake_page + S3_TRAMP_RESUME_OFF,
-           (uint64_t)(uintptr_t)&x64_s3_resume_64);
-  s3_put64(wake_page + S3_TRAMP_STATE_OFF,
-           (uint64_t)(uintptr_t)&g_s3_cpu_state);
+static int s3_wake_page_available(uint64_t page) {
+  return page != smp_trampoline_page() && vmm_identity_is_writable(page);
 }
 
 static int s3_build_runtime_plan(struct acpi_s3_plan *out,
@@ -364,7 +308,7 @@ static int s3_build_runtime_plan(struct acpi_s3_plan *out,
   }
   uint64_t wake_phys = 0u;
   if (ctx.handoff) {
-    (void)acpi_s3_select_wake_page(ctx.handoff, vmm_identity_is_writable,
+    (void)acpi_s3_select_wake_page(ctx.handoff, s3_wake_page_available,
                                    &wake_phys);
   }
   uint32_t runtime_flags = ctx.handoff ? ctx.handoff->runtime_flags
@@ -402,6 +346,7 @@ int acpi_s3_suspend(void) {
     klog(KLOG_WARN, "[acpi] S3 suspend refused: preconditions unmet.");
     return -1;
   }
+  if (scheduler_work_suspend() != 0) return -1;
 
   uint64_t saved_rflags = 0u;
   __asm__ volatile("pushfq; popq %0" : "=r"(saved_rflags));
@@ -414,6 +359,7 @@ int acpi_s3_suspend(void) {
                                             (uint32_t)plan.wake_phys) != 0) {
     vmm_leave_kernel_tables(prev_cr3);
     x64_platform_timer_resume();
+    scheduler_work_resume();
     if (saved_rflags & (1ULL << 9)) x64_interrupts_enable();
     klog(KLOG_ERROR, "[acpi] S3 suspend refused: FACS unmapped.");
     return -1;
@@ -421,7 +367,16 @@ int acpi_s3_suspend(void) {
 
   uint8_t *wake_page = (uint8_t *)(uintptr_t)plan.wake_phys;
   s3_copy(g_s3_wake_backup, wake_page, sizeof(g_s3_wake_backup));
-  s3_prepare_trampoline(wake_page, plan.wake_phys, plan.kernel_cr3);
+  if (x64_prepare_realmode_page(plan.wake_phys, plan.kernel_cr3,
+                                (uintptr_t)x64_s3_resume_64,
+                                (uintptr_t)&g_s3_cpu_state) != 0) {
+    (void)acpi_s3_facs_set_wake_vector(facs, 64u, 0u);
+    vmm_leave_kernel_tables(prev_cr3);
+    x64_platform_timer_resume();
+    scheduler_work_resume();
+    if (saved_rflags & (1ULL << 9)) x64_interrupts_enable();
+    return -1;
+  }
   s3_zero(&g_s3_cpu_state, sizeof(g_s3_cpu_state));
 
   uint32_t slp_packed = (uint32_t)plan.slp_typa |
@@ -437,6 +392,8 @@ int acpi_s3_suspend(void) {
 
   x64_interrupts_resume_pic();
   com1_init();
+  if (rc == 0) smp_resume();
+  scheduler_work_resume();
   (void)ahci_resume();
   x64_platform_timer_resume();
   vmm_leave_kernel_tables(prev_cr3);

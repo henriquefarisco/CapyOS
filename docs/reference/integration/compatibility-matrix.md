@@ -1,5 +1,22 @@
 # Cross-repo compatibility matrix
 
+**Release 0.16.0+20261213 (2026-12-13 — Etapa 14):** atualiza o pin de produção
+para `CapyUI v2.29.0` (`org.capyos.ui.desktop-session` e `org.capyos.ui.widget-core`,
+preservando as ABIs `capy-ui-desktop-session v1` e `capy-ui-widget v2.22`),
+adicionando a aba **Containers** (`TASK_MANAGER_VIEW_CONTAINERS`), banner de
+reservas QoS de Core/Desktop, marcação `Tier 1` do shell e fluxo de Forçar
+Encerramento (`Ctrl+Alt+Esc` / `KEY_FORCE_QUIT`). No `CapyOS`, introduz isolamento
+por aplicativo `capy-container-v1` com cotas de RAM/CPU/FDs/janelas, reserva física
+obrigatória de PMM para `Tier 0` (Core) e `Tier 1` (Desktop), `capy_mmap`/`capy_munmap`/`capy_brk`/`capy_kill`
+em `capylibc`, escalonamento SMP x86-64 com APs em Ring-3 e OOM seletivo. Todos os
+demais pins (`CapyBrowser v0.8.0`, `CapyCodecs v0.2.0`, `CapyAI v0.3.1`,
+`CapyAgent v0.1.0`, `CapyLang v0.1.13`, `CapyBenchmark v0.0.12`) permanecem
+inalterados. Validado em host (`make test` com ASan/UBSan + `test-container-quotas` +
+`test-smp-scheduler`), QEMU/KVM e VMware Workstation 26.0.1 (`smoke-x64-vmware-antifreeze-container` +
+`smoke-x64-vmware-smp-stress`).
+[Notas 0.16.0+20261213](../../releases/capyos-0.16.0+20261213.md) |
+[Evidência Etapa 14](../../operations/etapa14-containers-antifreeze-20261213.md).
+
 **Release 0.15.0+20261210 (2026-12-10 — Etapa 12B):** atualiza os pins de
 produção para `CapyBrowser v0.8.0` e `CapyCodecs v0.2.0`, habilitando CSS externo
 progressivo no runtime `capygfx`, imagens reais PNG/JPEG/BMP/QOI/ICO/**GIF** e

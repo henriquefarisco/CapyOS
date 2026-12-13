@@ -138,6 +138,8 @@ uint64_t vmm_virt_to_phys(struct vmm_address_space *as, uint64_t virt);
  * nonpreemptible context because the walk temporarily uses kernel CR3. */
 int vmm_user_range_accessible(const struct vmm_address_space *as, uint64_t start,
                                size_t bytes, int writable);
+/* Resolve private writable user pages before a syscall copies out. */
+int vmm_prepare_user_write(uint64_t start, size_t bytes);
 int vmm_handle_page_fault(uint64_t fault_addr, uint64_t error_code);
 void vmm_stats_get(struct vmm_stats *out);
 
@@ -184,6 +186,10 @@ int vmm_identity_is_writable(uint64_t phys);
  * moment `vmm_clear_anon_regions` runs on the same AS. */
 int vmm_register_anon_region(struct vmm_address_space *as, uint64_t start,
                              size_t page_count, uint64_t flags);
+int vmm_unregister_anon_region(struct vmm_address_space *as, uint64_t start,
+                               size_t page_count);
+int vmm_unmap_anon_pages(struct vmm_address_space *as, uint64_t start,
+                         size_t page_count);
 void vmm_clear_anon_regions(struct vmm_address_space *as);
 uint64_t vmm_address_space_rss(const struct vmm_address_space *as);
 struct vmm_address_space *vmm_current_address_space(void);

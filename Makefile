@@ -288,6 +288,8 @@ LINKER64_SCRIPT = $(SRC_DIR)/arch/x86_64/linker64.ld
 # Build 64-bit: entry64 + kernel_main64 + drivers + core + fs + shell + security
 CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/arch/x86_64/boot/entry64.o \
+	$(BUILD)/x86_64/arch/x86_64/boot/realmode.o \
+	$(BUILD)/x86_64/arch/x86_64/boot/ap_entry.o \
 	$(BUILD)/x86_64/arch/x86_64/boot/s3_wake.o \
 	$(BUILD)/x86_64/arch/x86_64/interrupts.o \
 	$(BUILD)/x86_64/arch/x86_64/fault_classify.o \
@@ -641,6 +643,8 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/kernel/task.o \
 	$(BUILD)/x86_64/kernel/task_iter.o \
 	$(BUILD)/x86_64/kernel/scheduler.o \
+	$(BUILD)/x86_64/kernel/scheduler_work.o \
+	$(BUILD)/x86_64/kernel/scheduler_work_smoke.o \
 	$(BUILD)/x86_64/kernel/scheduler_smoke.o \
 	$(BUILD)/x86_64/kernel/scheduler_smoke_io.o \
 	$(BUILD)/x86_64/kernel/thread_crash_smoke.o \
@@ -761,6 +765,9 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/kernel/user_init.o \
 	$(BUILD)/x86_64/kernel/user_task_init.o \
 	$(BUILD)/x86_64/kernel/process.o \
+	$(BUILD)/x86_64/kernel/container.o \
+	$(BUILD)/x86_64/kernel/container_oom.o \
+	$(BUILD)/x86_64/kernel/antifreeze_smoke.o \
 	$(BUILD)/x86_64/kernel/process_iter.o \
 	$(BUILD)/x86_64/kernel/embedded_progs.o \
 	$(BUILD)/x86_64/kernel/module_gate.o \
@@ -828,6 +835,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/gui/core/compositor_smoke_io.o \
 	$(BUILD)/x86_64/gui/core/compositor_theme.o \
 	$(BUILD)/x86_64/gui/core/compositor_render.o \
+	$(BUILD)/x86_64/gui/core/compositor_cursor.o \
 	$(BUILD)/x86_64/gui/widgets/widget.o \
 	$(BUILD)/x86_64/gui/widgets/capyui_display_adapter.o \
 	$(BUILD)/x86_64/gui/widgets/context_menu.o \
@@ -902,6 +910,7 @@ APPS_OBJS := \
 	$(BUILD)/x86_64/capyui-apps/file_manager_dnd.o \
 	$(BUILD)/x86_64/capyui-apps/text_editor.o \
 	$(BUILD)/x86_64/capyui-apps/task_manager.o \
+	$(BUILD)/x86_64/capyui-apps/task_manager_containers.o \
 	$(BUILD)/x86_64/capyui-apps/capyai_chat.o \
 	$(BUILD)/x86_64/capyui-apps/capyai_chat_plan.o \
 	$(BUILD)/x86_64/capyui-apps/software_center.o \
@@ -1862,6 +1871,26 @@ ifdef CAPYOS_BROWSER_JS_DOM_SMOKE
 CAPYOS64_OBJS += $(CAPYJS_SMOKE_BLOB_OBJ)
 endif
 
+CAPY_STRESS_ELF = $(CAPYLIBC_BUILD_DIR)/bin/capy_stress/capy_stress.elf
+CAPY_STRESS_OBJS = $(CAPYLIBC_BUILD_DIR)/bin/capy_stress/main.o $(CAPYLIBC_OBJS)
+$(CAPY_STRESS_ELF): $(CAPY_STRESS_OBJS)
+	@mkdir -p $(dir $@)
+	$(LD64) -nostdlib -static -z noexecstack -e _start -o $@ $(CAPY_STRESS_OBJS)
+
+CAPY_STRESS_BLOB_OBJ = $(CAPYLIBC_BUILD_DIR)/bin/capy_stress/capy_stress_elf_blob.o
+$(CAPY_STRESS_BLOB_OBJ): $(CAPY_STRESS_ELF)
+	@mkdir -p '$(dir $@)'
+	cd '$(dir $<)' && $(OBJCOPY64) -I binary -O elf64-x86-64 \
+		-B i386:x86-64 \
+		--rename-section .data=.rodata,alloc,load,readonly,data,contents \
+		--add-section .note.GNU-stack=/dev/null \
+		--set-section-flags .note.GNU-stack=noload,readonly \
+		'$(notdir $<)' '$(abspath $@)'
+
+ifdef CAPYOS_ANTIFREEZE_SMOKE
+CAPYOS64_OBJS += $(CAPY_STRESS_BLOB_OBJ)
+endif
+
 # ── User binary: capygfx (Etapa 7 / Slice 7.2.2, ring-3 graphical surface smoke) ──
 # Self-contained ring-3 ELF (capylibc only; NO CapyBrowser dependency) that
 # exercises the Slice 7.2 graphical syscalls (window/fill/blit/present/poll)
@@ -2691,7 +2720,7 @@ TEST_SRCS   := \
                tests/fs/test_buffer_cache_pacing.c src/fs/cache/buffer_cache.c \
                \
                tests/gui/test_gui_event.c tests/gui/test_gui_event_helpers.c src/gui/core/event.c \
-               tests/gui/test_compositor_events.c src/gui/core/compositor.c src/gui/core/compositor_damage.c src/gui/core/compositor_theme.c src/gui/core/compositor_render.c \
+               tests/gui/test_compositor_events.c src/gui/core/compositor.c src/gui/core/compositor_damage.c src/gui/core/compositor_theme.c src/gui/core/compositor_render.c src/gui/core/compositor_cursor.c \
                tests/gui/test_syscall_gfx_backend.c src/kernel/syscall_gfx_init.c \
                tests/gui/test_compositor_smoke_gate.c src/gui/core/compositor_smoke.c tests/stubs/stub_compositor_smoke_io.c \
                tests/gui/test_widget_damage.c src/gui/widgets/widget.c \
@@ -2814,7 +2843,7 @@ TEST_SRCS   := \
                tests/kernel/test_task.c src/kernel/task.c \
                tests/kernel/test_task_iter.c src/kernel/task_iter.c \
                tests/kernel/test_task_stats.c \
-               tests/kernel/test_process_iter.c src/kernel/process.c src/kernel/process_iter.c src/memory/vmm_regions.c \
+               tests/kernel/test_process_iter.c src/kernel/process.c src/kernel/process_iter.c src/kernel/container.c src/kernel/container_oom.c src/memory/vmm_regions.c \
                tests/kernel/test_process_destroy.c \
                tests/kernel/test_vmm_anon_regions.c \
                tests/kernel/test_context_switch.c tests/kernel/test_context_switch_contract.c src/kernel/scheduler.c \
@@ -4404,7 +4433,7 @@ audio-selftest: $(BUILD_GEN)/audio_ogg_fixture.h
 		-o $(BUILD)/tests/ac97_core_tests
 	$(BUILD)/tests/ac97_core_tests
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iinclude -I$(CAPYCODECS_DIR)/src/audio \
-		-DCAPYOS_HAVE_CAPYCODECS_AUDIO tests/audio/test_audio_service.c \
+		-DUNIT_TEST -DCAPYOS_HAVE_CAPYCODECS_AUDIO tests/audio/test_audio_service.c \
 		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c \
 		src/audio/audio_output.c tests/audio/stub_audio_runtime.c \
 		src/drivers/audio/hda_core.c src/drivers/audio/ac97_core.c \
@@ -4412,7 +4441,7 @@ audio-selftest: $(BUILD_GEN)/audio_ogg_fixture.h
 		-o $(BUILD)/tests/audio_service_tests
 	$(BUILD)/tests/audio_service_tests
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iinclude -I$(CAPYCODECS_DIR)/src/audio \
-		-DCAPYOS_HAVE_CAPYCODECS_AUDIO tests/audio/test_audio_service_backend_probe.c \
+		-DUNIT_TEST -DCAPYOS_HAVE_CAPYCODECS_AUDIO tests/audio/test_audio_service_backend_probe.c \
 		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c \
 		src/audio/audio_output.c tests/audio/stub_audio_runtime.c \
 		src/drivers/audio/hda_core.c src/drivers/audio/ac97_core.c \
@@ -4421,7 +4450,7 @@ audio-selftest: $(BUILD_GEN)/audio_ogg_fixture.h
 	$(BUILD)/tests/audio_backend_probe_tests ac97
 	$(BUILD)/tests/audio_backend_probe_tests none
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iinclude -I$(CAPYCODECS_DIR)/src/audio \
-		-I$(BUILD_GEN) -DCAPYOS_HAVE_CAPYCODECS_AUDIO tests/audio/test_audio_service_multi.c \
+		-I$(BUILD_GEN) -DUNIT_TEST -DCAPYOS_HAVE_CAPYCODECS_AUDIO tests/audio/test_audio_service_multi.c \
 		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c \
 		src/audio/audio_output.c tests/audio/stub_audio_runtime.c \
 		src/drivers/audio/hda_core.c src/drivers/audio/ac97_core.c \
@@ -5297,6 +5326,45 @@ smoke-x64-qemu-acpi-s3:
 	$(MAKE) manifest64
 	python3 tools/scripts/smoke_x64_qemu_acpi_s3.py --log build/ci/smoke_x64_qemu_acpi_s3.log --disk build/ci/smoke_x64_qemu_acpi_s3.img $(SMOKE_X64_ACPI_S3_ARGS)
 
+.PHONY: smoke-x64-qemu-smp smoke-x64-vmware-smp
+smoke-x64-qemu-smp: iso-uefi
+	python3 tools/scripts/smoke_x64_smp.py --provider qemu --iso "$$(cat $(BUILD)/CapyOS-Installer-UEFI.last-built.txt)"
+
+smoke-x64-vmware-smp: iso-uefi
+	python3 tools/scripts/smoke_x64_smp.py --provider vmware --iso "$$(cat $(BUILD)/CapyOS-Installer-UEFI.last-built.txt)"
+
+.PHONY: smp-desktop-artifact smoke-x64-smp-desktop
+SMP_DESKTOP_BUILD ?= build/ci/smp-desktop
+SMP_DESKTOP_ISO := $(SMP_DESKTOP_BUILD)/ci/CapyOS-Smoke-Media-Player-UEFI.iso
+smp-desktop-artifact:
+	$(MAKE) media-player-artifact BUILD="$(SMP_DESKTOP_BUILD)" \
+		MEDIA_PLAYER_SMOKE_FLAGS='$(MEDIA_PLAYER_SMOKE_FLAGS) -DCAPYOS_SMP_LOAD_SMOKE -DCAPYOS_DESKTOP_LOAD_SMOKE' \
+		EXTRA_USERLAND_CFLAGS='-DCAPYGFX_DESKTOP_LOAD_SMOKE $(if $(SMP_DESKTOP_HTTP),-DCAPYGFX_DESKTOP_LOAD_HTTP=\"$(SMP_DESKTOP_HTTP)\")'
+
+smoke-x64-smp-desktop: smp-desktop-artifact
+	python3 tools/scripts/smoke_x64_smp.py --iso "$(SMP_DESKTOP_ISO)" --require-desktop
+
+.PHONY: antifreeze-smoke-artifact smoke-x64-qemu-antifreeze-container smoke-x64-vmware-antifreeze-container smoke-x64-vmware-smp-stress
+ANTIFREEZE_BUILD ?= build/ci/antifreeze-smoke
+ANTIFREEZE_ISO := $(ANTIFREEZE_BUILD)/ci/CapyOS-Smoke-Media-Player-UEFI.iso
+antifreeze-smoke-artifact:
+	$(MAKE) media-player-artifact BUILD="$(ANTIFREEZE_BUILD)" \
+		CAPYOS_ANTIFREEZE_SMOKE=1 \
+		MEDIA_PLAYER_SMOKE_FLAGS='$(MEDIA_PLAYER_SMOKE_FLAGS) -DCAPYOS_SMP_LOAD_SMOKE -DCAPYOS_ANTIFREEZE_SMOKE'
+
+smoke-x64-qemu-antifreeze-container: antifreeze-smoke-artifact
+	python3 tools/scripts/smoke_x64_antifreeze.py --provider qemu --iso "$(ANTIFREEZE_ISO)"
+
+smoke-x64-vmware-antifreeze-container: antifreeze-smoke-artifact
+	python3 tools/scripts/smoke_x64_antifreeze.py --provider vmware --iso "$(ANTIFREEZE_ISO)"
+
+smoke-x64-vmware-smp-stress:
+	$(MAKE) iso-uefi
+	python3 tools/scripts/smoke_x64_smp.py --provider vmware --iso "$$(cat $(BUILD)/CapyOS-Installer-UEFI.last-built.txt)"
+	@VMNET1_IP="$$(ip -o -4 addr show vmnet1 2>/dev/null | awk '{print $$4}' | cut -d/ -f1 | head -n1)"; \
+	if [ -z "$$VMNET1_IP" ]; then echo "[err] vmnet1 IPv4 not found"; exit 2; fi; \
+	python3 tools/scripts/smoke_smp_http.py vmware --vmnet1 "$$VMNET1_IP"
+
 smoke-x64-vmware-acpi-power:
 	@if command -v wslpath >/dev/null 2>&1 && command -v py.exe >/dev/null 2>&1; then \
 	  SCRIPT_WIN="$$(wslpath -w tools/scripts/smoke_x64_vmware_acpi_power.py)"; \
@@ -5401,9 +5469,51 @@ smoke-x64-vmware-capyai-parallel:
 	python3 -u tools/scripts/smoke_x64_qemu_capyai_parallel.py --vmware --catalog "$(CAPYAI_FG_CATALOG)"
 
 .PHONY: test-modules-progress
-test: test-modules-progress
+test: test-modules-progress test-container-quotas test-smp-scheduler
 test-modules-progress: $(BUILD)/tests/modules_progress
 	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+TEST_CONTAINER_QUOTAS_BIN := $(BUILD)/tests/container_quotas_tests
+TEST_CONTAINER_QUOTAS_SRCS := \
+	tests/kernel/test_container_quotas.c \
+	tests/stubs/stub_kmem.c \
+	tests/stubs/stub_vmm.c \
+	src/kernel/container.c \
+	src/kernel/container_oom.c \
+	src/kernel/process.c \
+	src/kernel/task.c \
+	src/kernel/scheduler.c \
+	src/kernel/pipe.c \
+	src/kernel/spinlock.c \
+	src/memory/pmm.c \
+	src/memory/pmm_refcount.c \
+	src/memory/vmm_regions.c
+
+.PHONY: test-container-quotas
+test-container-quotas: $(TEST_CONTAINER_QUOTAS_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_CONTAINER_QUOTAS_BIN): $(TEST_CONTAINER_QUOTAS_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_CONTAINER_QUOTAS_SRCS)
+
+TEST_SMP_SCHED_BIN := $(BUILD)/tests/smp_scheduler_tests
+TEST_SMP_SCHED_SRCS := \
+	tests/kernel/test_smp_scheduler.c \
+	tests/stubs/stub_kmem.c \
+	src/kernel/scheduler.c \
+	src/kernel/task.c \
+	src/kernel/spinlock.c
+
+.PHONY: test-smp-scheduler
+test-smp-scheduler: $(TEST_SMP_SCHED_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_SMP_SCHED_BIN): $(TEST_SMP_SCHED_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_SMP_SCHED_SRCS)
 
 $(BUILD)/tests/modules_progress: tests/config/test_modules_progress.c \
 		src/config/first_boot/modules_progress.c src/config/internal/modules_progress.h \
