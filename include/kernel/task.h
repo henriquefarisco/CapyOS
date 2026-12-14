@@ -6,7 +6,7 @@
 
 #define TASK_NAME_MAX 32
 #define TASK_MAX_COUNT 64
-#define TASK_KERNEL_STACK_SIZE 16384
+#define TASK_KERNEL_STACK_SIZE 65536
 #define TASK_USER_STACK_SIZE 65536
 
 enum task_state {
