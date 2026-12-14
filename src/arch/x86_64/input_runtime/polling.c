@@ -29,11 +29,40 @@ static int emit_arrow_escape(struct x64_input_runtime *runtime, uint8_t sc,
   return 1;
 }
 
-static int emit_super_key(uint8_t sc, char *out_char) {
-  if (!out_char) return 0;
-  if (sc != 0x5Bu && sc != 0x5Cu) return 0;
-  *out_char = (char)KEY_SUPER;
-  return 1;
+/* Handle Super make/break tap vs Super/Alt/Ctrl shell shortcuts.
+ * Returns 1 when *out_char is set, -1 when consumed silently, 0 otherwise. */
+static int handle_shell_hotkey(struct x64_input_runtime *runtime, uint8_t sc,
+                               int extended, int key_break, char *out_char) {
+  if (!runtime || !out_char) return 0;
+  if (extended && (sc == 0x5Bu || sc == 0x5Cu)) {
+    if (key_break) {
+      int emit = (runtime->super_active && !runtime->super_used) ? 1 : 0;
+      runtime->super_active = 0;
+      runtime->super_used = 0;
+      if (emit) {
+        *out_char = (char)KEY_SUPER;
+        return 1;
+      }
+      return -1;
+    }
+    runtime->super_active = 1;
+    runtime->super_used = 0;
+    return -1;
+  }
+  if (key_break) return 0;
+  if (!extended && sc == 0x39u &&
+      (runtime->alt_active || runtime->ctrl_active || runtime->super_active)) {
+    if (runtime->super_active) runtime->super_used = 1;
+    *out_char = (char)KEY_SEARCH;
+    return 1;
+  }
+  if (!extended && sc == 0x0Fu &&
+      (runtime->super_active || runtime->alt_active)) {
+    if (runtime->super_active) runtime->super_used = 1;
+    *out_char = (char)KEY_WORKSPACES;
+    return 1;
+  }
+  return 0;
 }
 
 static int emit_tty_fallback_key(const struct x64_input_runtime *runtime,
@@ -158,6 +187,15 @@ int x64_input_poll_char(struct x64_input_runtime *runtime, char *out_char) {
           runtime->alt_active = key_break ? 0 : 1;
           break;
         }
+        {
+          int hk = handle_shell_hotkey(runtime, sc, was_extended, key_break,
+                                       out_char);
+          if (hk > 0) {
+            x64_input_note_backend(runtime, backend);
+            return 1;
+          }
+          if (hk < 0) break;
+        }
         if (key_break) {
           break;
         }
@@ -169,8 +207,8 @@ int x64_input_poll_char(struct x64_input_runtime *runtime, char *out_char) {
           x64_input_note_backend(runtime, backend);
           return 1;
         }
-        /* Extended scancode hotkeys before VT100 arrow fallback. */
-        if (was_extended && emit_super_key(sc, out_char)) {
+        if (!was_extended && sc == 0x01u) {
+          *out_char = 0x1B;
           x64_input_note_backend(runtime, backend);
           return 1;
         }
@@ -229,6 +267,15 @@ int x64_input_poll_char(struct x64_input_runtime *runtime, char *out_char) {
               runtime->alt_active = hv_break ? 0 : 1;
               break;
             }
+            {
+              int hk = handle_shell_hotkey(runtime, hv_sc, hv_extended, hv_break,
+                                           out_char);
+              if (hk > 0) {
+                x64_input_note_backend(runtime, backend);
+                return 1;
+              }
+              if (hk < 0) break;
+            }
             if (hv_break) {
               break;
             }
@@ -240,8 +287,8 @@ int x64_input_poll_char(struct x64_input_runtime *runtime, char *out_char) {
               x64_input_note_backend(runtime, backend);
               return 1;
             }
-            /* Extended scancode hotkeys before VT100 arrow fallback. */
-            if (hv_extended && emit_super_key(hv_sc, out_char)) {
+            if (!hv_extended && hv_sc == 0x01u) {
+              *out_char = 0x1B;
               x64_input_note_backend(runtime, backend);
               return 1;
             }

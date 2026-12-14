@@ -60,6 +60,8 @@ struct x64_input_runtime {
   int shift_active;
   int ctrl_active;
   int alt_active;
+  int super_active;
+  int super_used;
   int ps2_extended_prefix;
   int hyperv_extended_prefix;
   char dead_accent;

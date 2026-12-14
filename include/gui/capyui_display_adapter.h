@@ -32,6 +32,7 @@ struct capyui_display_adapter_stats {
 
 int capyui_display_adapter_available(void);
 uint32_t capyui_display_adapter_schema_version(void);
+uint32_t capyui_display_adapter_capabilities(void);
 int capyui_display_adapter_render(const struct capy_display_list *dl,
                                   struct gui_surface *surface,
                                   const struct gui_rect *damage_clip,

@@ -110,7 +110,40 @@ void fbcon_init(const struct boot_handoff *h) {
 /* ── theme ───────────────────────────────────────────────────────────── */
 
 void system_platform_apply_theme(const char *theme) {
-  if (!theme || streq(theme, "capyos")) {
+  if (!theme || streq(theme, "aguas-claro")) {
+    g_con.bg = 0x0007565Bu;
+    g_con.fg = 0x00EFFAF8u;
+    g_theme_splash_bg = 0x0007565Bu;
+    g_theme_splash_icon = 0x00006B60u;
+    g_theme_splash_bar_border = 0x0066EDD2u;
+    g_theme_splash_bar_bg = 0x00102F31u;
+    g_theme_splash_bar_fill = 0x0066EDD2u;
+    return;
+  }
+
+  if (streq(theme, "aguas-escuro")) {
+    g_con.bg = 0x000B183Bu;
+    g_con.fg = 0x00EFFAF8u;
+    g_theme_splash_bg = 0x000B183Bu;
+    g_theme_splash_icon = 0x0066EDD2u;
+    g_theme_splash_bar_border = 0x002B3D54u;
+    g_theme_splash_bar_bg = 0x00151F30u;
+    g_theme_splash_bar_fill = 0x0066EDD2u;
+    return;
+  }
+
+  if (streq(theme, "aguas-buriti")) {
+    g_con.bg = 0x00743C52u;
+    g_con.fg = 0x00FAF6F4u;
+    g_theme_splash_bg = 0x00743C52u;
+    g_theme_splash_icon = 0x00006B60u;
+    g_theme_splash_bar_border = 0x00F7C761u;
+    g_theme_splash_bar_bg = 0x003A1B27u;
+    g_theme_splash_bar_fill = 0x00F7C761u;
+    return;
+  }
+
+  if (streq(theme, "capyos")) {
     g_con.bg = 0x00102030;
     g_con.fg = 0x00F0F0F0;
     g_theme_splash_bg = 0x000A1713;
@@ -158,8 +191,28 @@ void system_platform_apply_theme(const char *theme) {
   system_platform_apply_theme("capyos");
 }
 
+#if !defined(CAPYOS_PROFILE_CORE_ONLY)
+#include "core/system_init.h"
+#include "gui/compositor_v2.h"
+#endif
+
 void system_platform_sync_theme(const struct system_settings *settings) {
+#if !defined(CAPYOS_PROFILE_CORE_ONLY)
+  if (settings) {
+    uint8_t wp_id = CAPY_WALLPAPER_IGARAPE;
+    if (streq(settings->wallpaper, "vazante")) wp_id = CAPY_WALLPAPER_VAZANTE;
+    else if (streq(settings->wallpaper, "buriti")) wp_id = CAPY_WALLPAPER_BURITI;
+    else if (streq(settings->theme, "aguas-escuro")) wp_id = CAPY_WALLPAPER_VAZANTE;
+    else if (streq(settings->theme, "aguas-buriti")) wp_id = CAPY_WALLPAPER_BURITI;
+    comp2_set_visual_prefs(
+        settings->accent_color, wp_id, settings->reduce_transparency,
+        settings->reduce_motion, settings->max_performance,
+        settings->shell_mode,
+        settings->brightness_pct ? settings->brightness_pct : 100u);
+  }
+#else
   (void)settings;
+#endif
   if (!g_con.fb || g_con.width == 0 || g_con.height == 0) {
     return;
   }

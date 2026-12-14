@@ -30,6 +30,8 @@
 #define KEY_SUPER       0x9C
 #define KEY_TTY_FALLBACK 0x9D
 #define KEY_FORCE_QUIT  0x9E
+#define KEY_SEARCH      0x9F
+#define KEY_WORKSPACES  0xA0
 
 struct keyboard_layout {
     const char *name;

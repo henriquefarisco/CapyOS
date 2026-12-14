@@ -251,6 +251,19 @@ static int setup_write_settings(const char *setup_language,
    * apply_default_settings(). */
   cstring_copy(settings.browser_homepage, sizeof(settings.browser_homepage),
                "https://wikipedia.org");
+  cstring_copy(settings.wallpaper, sizeof(settings.wallpaper),
+               strings_equal(theme, "aguas-escuro")
+                   ? "vazante"
+                   : (strings_equal(theme, "aguas-buriti") ? "buriti"
+                                                           : "igarape"));
+  settings.accent_color =
+      strings_equal(theme, "aguas-escuro") ? 0x0066EDD2u : 0x00006B60u;
+  settings.reduce_transparency = 0u;
+  settings.reduce_motion = 0u;
+  settings.max_performance = 0u;
+  settings.shell_mode = 0u;
+  settings.brightness_pct = 100u;
+  settings.volume_pct = 85u;
 
   const char *keyboard_value = keyboard_current_layout();
   if (!keyboard_value || !keyboard_value[0]) {

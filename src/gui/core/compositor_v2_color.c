@@ -1,0 +1,403 @@
+#include "gui/core/internal/compositor_v2_internal.h"
+#include "gui/core/internal/compositor_v2_lut.h"
+
+#if defined(__SSE2__) && !defined(__AVX2__)
+#include <emmintrin.h>
+#endif
+
+static uint32_t isqrt_u32(uint32_t n) {
+  uint32_t x = n;
+  uint32_t c = 0u;
+  uint32_t d = 1u << 30;
+  while (d > n) d >>= 2;
+  while (d != 0u) {
+    if (x >= c + d) {
+      x -= c + d;
+      c = (c >> 1) + d;
+    } else {
+      c >>= 1;
+    }
+    d >>= 2;
+  }
+  return c;
+}
+
+static int64_t rect_end_i64(int32_t start, uint32_t extent) {
+  return (int64_t)start + (int64_t)extent;
+}
+
+int comp2_surface_clip(const struct gui_surface *dst,
+                       const struct gui_rect *clip,
+                       const struct gui_rect *rect, struct gui_rect *out) {
+  if (!dst || !dst->pixels || !rect || !out) return 0;
+  if (dst->width == 0u || dst->height == 0u || dst->pitch / 4u < dst->width)
+    return 0;
+  if (rect->width == 0u || rect->height == 0u) return 0;
+
+  int64_t x0 = rect->x;
+  int64_t y0 = rect->y;
+  int64_t x1 = rect_end_i64(rect->x, rect->width);
+  int64_t y1 = rect_end_i64(rect->y, rect->height);
+
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 > (int64_t)dst->width) x1 = (int64_t)dst->width;
+  if (y1 > (int64_t)dst->height) y1 = (int64_t)dst->height;
+
+  if (clip) {
+    int64_t cx0 = clip->x;
+    int64_t cy0 = clip->y;
+    int64_t cx1 = rect_end_i64(clip->x, clip->width);
+    int64_t cy1 = rect_end_i64(clip->y, clip->height);
+    if (cx0 > x0) x0 = cx0;
+    if (cy0 > y0) y0 = cy0;
+    if (cx1 < x1) x1 = cx1;
+    if (cy1 < y1) y1 = cy1;
+  }
+
+  if (x0 >= x1 || y0 >= y1) return 0;
+  out->x = (int32_t)x0;
+  out->y = (int32_t)y0;
+  out->width = (uint32_t)(x1 - x0);
+  out->height = (uint32_t)(y1 - y0);
+  return 1;
+}
+
+static inline uint32_t lin_blend_chan(uint8_t d8, uint8_t s8, uint32_t eff) {
+  uint32_t d_lin = k_srgb8_to_lin16[d8];
+  uint32_t s_lin = k_srgb8_to_lin16[s8];
+  uint32_t inv = 255u - eff;
+  uint32_t out_lin = (s_lin * eff + d_lin * inv + 127u) / 255u;
+  uint32_t idx = out_lin >> 4;
+  if (idx > 4095u) idx = 4095u;
+  return (uint32_t)k_lin12_to_srgb8[idx];
+}
+
+uint32_t comp2_blend_over_cov(uint32_t dst_rgb, uint32_t src_rgb, uint8_t alpha,
+                              uint8_t cov255) {
+  uint32_t eff = ((uint32_t)alpha * (uint32_t)cov255 + 127u) / 255u;
+  if (eff == 0u) return dst_rgb;
+  if (eff >= 255u) return src_rgb & 0x00FFFFFFu;
+
+  uint8_t sr = (uint8_t)((src_rgb >> 16) & 0xFFu);
+  uint8_t sg = (uint8_t)((src_rgb >> 8) & 0xFFu);
+  uint8_t sb = (uint8_t)(src_rgb & 0xFFu);
+  uint8_t dr = (uint8_t)((dst_rgb >> 16) & 0xFFu);
+  uint8_t dg = (uint8_t)((dst_rgb >> 8) & 0xFFu);
+  uint8_t db = (uint8_t)(dst_rgb & 0xFFu);
+
+  uint32_t r = lin_blend_chan(dr, sr, eff);
+  uint32_t g = lin_blend_chan(dg, sg, eff);
+  uint32_t b = lin_blend_chan(db, sb, eff);
+  return (r << 16) | (g << 8) | b;
+}
+
+uint32_t comp2_blend_over_argb(uint32_t dst_rgb, uint32_t src_rgb,
+                               uint8_t alpha) {
+  return comp2_blend_over_cov(dst_rgb, src_rgb, alpha, 255u);
+}
+
+void comp2_blend_scanline(uint32_t *dst, uint32_t src_rgb, uint8_t alpha,
+                          size_t count) {
+  if (!dst || count == 0u || alpha == 0u) return;
+  uint32_t opaque = src_rgb & 0x00FFFFFFu;
+  if (alpha == 255u) {
+    size_t i = 0u;
+#if defined(__SSE2__) && !defined(__AVX2__)
+    __m128i v = _mm_set1_epi32((int)opaque);
+    while (i + 4u <= count) {
+      _mm_storeu_si128((__m128i *)(dst + i), v);
+      i += 4u;
+    }
+#endif
+    while (i < count) {
+      dst[i++] = opaque;
+    }
+    return;
+  }
+
+  uint32_t sr_lin = k_srgb8_to_lin16[(opaque >> 16) & 0xFFu];
+  uint32_t sg_lin = k_srgb8_to_lin16[(opaque >> 8) & 0xFFu];
+  uint32_t sb_lin = k_srgb8_to_lin16[opaque & 0xFFu];
+  uint32_t eff = alpha;
+  uint32_t inv = 255u - eff;
+  uint32_t prev_dst = ~dst[0];
+  uint32_t prev_out = 0u;
+
+  for (size_t i = 0u; i < count; ++i) {
+    uint32_t d = dst[i] & 0x00FFFFFFu;
+    if (d == prev_dst) {
+      dst[i] = prev_out;
+      continue;
+    }
+    uint32_t dr = k_srgb8_to_lin16[(d >> 16) & 0xFFu];
+    uint32_t dg = k_srgb8_to_lin16[(d >> 8) & 0xFFu];
+    uint32_t db = k_srgb8_to_lin16[d & 0xFFu];
+    uint32_t lr = ((sr_lin * eff + dr * inv + 127u) / 255u) >> 4;
+    uint32_t lg = ((sg_lin * eff + dg * inv + 127u) / 255u) >> 4;
+    uint32_t lb = ((sb_lin * eff + db * inv + 127u) / 255u) >> 4;
+    if (lr > 4095u) lr = 4095u;
+    if (lg > 4095u) lg = 4095u;
+    if (lb > 4095u) lb = 4095u;
+    prev_dst = d;
+    prev_out = ((uint32_t)k_lin12_to_srgb8[lr] << 16) |
+               ((uint32_t)k_lin12_to_srgb8[lg] << 8) |
+               (uint32_t)k_lin12_to_srgb8[lb];
+    dst[i] = prev_out;
+  }
+}
+
+uint32_t comp2_apply_brightness(uint32_t rgb, uint8_t brightness_pct) {
+  if (brightness_pct >= 100u) return rgb & 0x00FFFFFFu;
+  uint32_t pct = brightness_pct < 25u ? 25u : brightness_pct;
+  uint32_t r = ((rgb >> 16) & 0xFFu) * pct / 100u;
+  uint32_t g = ((rgb >> 8) & 0xFFu) * pct / 100u;
+  uint32_t b = (rgb & 0xFFu) * pct / 100u;
+  return (r << 16) | (g << 8) | b;
+}
+
+void comp2_fill_rect_alpha(struct gui_surface *dst, const struct gui_rect *clip,
+                           const struct gui_rect *rect, uint32_t color_rgb,
+                           uint8_t alpha) {
+  struct gui_rect area;
+  if (alpha == 0u || !comp2_surface_clip(dst, clip, rect, &area)) return;
+  uint32_t pitch_px = dst->pitch / 4u;
+  for (uint32_t row = 0u; row < area.height; ++row) {
+    uint32_t *line = dst->pixels + (size_t)(area.y + (int32_t)row) * pitch_px +
+                     (size_t)area.x;
+    comp2_blend_scanline(line, color_rgb, alpha, area.width);
+  }
+}
+
+/* Quarter-pixel coverage in Q8 fixed-point radius (center of corner disc at
+ * (cx_q8, cy_q8), radius r_q8). Uses 4x4 subpixel sampling on corner fringe
+ * pixels only, yielding smooth anti-aliasing without any FPU usage. */
+static uint8_t corner_sdf_cov(int32_t lx, int32_t ly, int32_t w, int32_t h,
+                              int32_t r) {
+  if (r <= 0) return 255u;
+  int32_t dx = 0;
+  int32_t dy = 0;
+  int in_x = 0;
+  int in_y = 0;
+
+  if (lx < r) {
+    dx = r - lx - 1;
+    in_x = 1;
+  } else if (lx >= w - r) {
+    dx = lx - (w - r);
+    in_x = 1;
+  }
+  if (ly < r) {
+    dy = r - ly - 1;
+    in_y = 1;
+  } else if (ly >= h - r) {
+    dy = ly - (h - r);
+    in_y = 1;
+  }
+  if (!in_x || !in_y) return 255u;
+
+  /* Fast early accept/reject in integer pixel radius before 4x4 supersampling */
+  int32_t d2_min = (dx > 0 ? dx - 1 : 0) * (dx > 0 ? dx - 1 : 0) +
+                   (dy > 0 ? dy - 1 : 0) * (dy > 0 ? dy - 1 : 0);
+  if (d2_min >= (r + 1) * (r + 1)) return 0u;
+  int32_t d2_max = (dx + 1) * (dx + 1) + (dy + 1) * (dy + 1);
+  if (d2_max <= (r - 1) * (r - 1)) return 255u;
+
+  /* 4x4 supersampling scaled by 8 so centers sit at +1, +3, +5, +7. */
+  int32_t r8 = r * 8;
+  int32_t r8_sq = r8 * r8;
+  int32_t hits = 0;
+  for (int32_t sy = 0; sy < 4; ++sy) {
+    int32_t spy = dy * 8 + (sy * 2 + 1);
+    int32_t py2 = spy * spy;
+    for (int32_t sx = 0; sx < 4; ++sx) {
+      int32_t spx = dx * 8 + (sx * 2 + 1);
+      if (spx * spx + py2 <= r8_sq) hits++;
+    }
+  }
+  return (uint8_t)((hits * 255 + 8) / 16);
+}
+
+void comp2_fill_rounded_rect(struct gui_surface *dst, const struct gui_rect *clip,
+                             const struct gui_rect *rect, uint32_t radius,
+                             uint32_t color_rgb, uint8_t alpha) {
+  struct gui_rect area;
+  if (alpha == 0u || !comp2_surface_clip(dst, clip, rect, &area)) return;
+
+  uint32_t max_r = (rect->width < rect->height ? rect->width : rect->height) / 2u;
+  if (radius > max_r) radius = max_r;
+  if (radius == 0u) {
+    comp2_fill_rect_alpha(dst, clip, rect, color_rgb, alpha);
+    return;
+  }
+
+  int32_t r = (int32_t)radius;
+  int32_t rw = (int32_t)rect->width;
+  int32_t rh = (int32_t)rect->height;
+  uint32_t pitch_px = dst->pitch / 4u;
+
+  for (uint32_t row = 0u; row < area.height; ++row) {
+    int32_t gy = area.y + (int32_t)row;
+    int32_t ly = gy - rect->y;
+    uint32_t *line = dst->pixels + (size_t)gy * pitch_px;
+    if (ly >= r && ly < rh - r) {
+      comp2_blend_scanline(line + area.x, color_rgb, alpha, area.width);
+      continue;
+    }
+    for (uint32_t col = 0u; col < area.width; ++col) {
+      int32_t gx = area.x + (int32_t)col;
+      int32_t lx = gx - rect->x;
+      if (lx >= r && lx < rw - r) {
+        size_t span = (size_t)(area.x + (int32_t)area.width - gx);
+        int32_t mid_end = (rect->x + rw - r) - gx;
+        if (mid_end > 0 && (size_t)mid_end < span) span = (size_t)mid_end;
+        if (span > 0u) {
+          comp2_blend_scanline(line + gx, color_rgb, alpha, span);
+          col += (uint32_t)span - 1u;
+          continue;
+        }
+      }
+      uint8_t cov = corner_sdf_cov(lx, ly, rw, rh, r);
+      if (cov > 0u) {
+        line[gx] = comp2_blend_over_cov(line[gx], color_rgb, alpha, cov);
+      }
+    }
+  }
+}
+
+void comp2_stroke_rounded_rect(struct gui_surface *dst,
+                               const struct gui_rect *clip,
+                               const struct gui_rect *rect, uint32_t radius,
+                               uint32_t border_w, uint32_t color_rgb,
+                               uint8_t alpha) {
+  struct gui_rect area;
+  if (alpha == 0u || border_w == 0u ||
+      !comp2_surface_clip(dst, clip, rect, &area))
+    return;
+
+  uint32_t max_r = (rect->width < rect->height ? rect->width : rect->height) / 2u;
+  if (radius > max_r) radius = max_r;
+  int32_t rw = (int32_t)rect->width;
+  int32_t rh = (int32_t)rect->height;
+  int32_t bw = (int32_t)border_w;
+  int32_t r_out = (int32_t)radius;
+  int32_t r_in = r_out > bw ? (r_out - bw) : 0;
+  uint32_t pitch_px = dst->pitch / 4u;
+  int32_t area_x1 = area.x + (int32_t)area.width;
+
+  for (uint32_t row = 0u; row < area.height; ++row) {
+    int32_t gy = area.y + (int32_t)row;
+    int32_t ly = gy - rect->y;
+    uint32_t *line = dst->pixels + (size_t)gy * pitch_px;
+    if (ly >= r_out && ly < rh - r_out) {
+      int32_t lx0 = rect->x > area.x ? rect->x : area.x;
+      int32_t lx1 = (rect->x + bw) < area_x1 ? (rect->x + bw) : area_x1;
+      if (lx0 < lx1) {
+        comp2_blend_scanline(line + lx0, color_rgb, alpha, (size_t)(lx1 - lx0));
+      }
+      int32_t rx0 = (rect->x + rw - bw) > area.x ? (rect->x + rw - bw) : area.x;
+      int32_t rx1 = (rect->x + rw) < area_x1 ? (rect->x + rw) : area_x1;
+      if (rx0 < lx1) rx0 = lx1;
+      if (rx0 < rx1) {
+        comp2_blend_scanline(line + rx0, color_rgb, alpha, (size_t)(rx1 - rx0));
+      }
+      continue;
+    }
+    for (uint32_t col = 0u; col < area.width; ++col) {
+      int32_t gx = area.x + (int32_t)col;
+      int32_t lx = gx - rect->x;
+      if ((ly < bw || ly >= rh - bw) && lx >= r_out && lx < rw - r_out) {
+        int32_t mid_end = rect->x + rw - r_out;
+        if (area_x1 < mid_end) mid_end = area_x1;
+        if (mid_end > gx) {
+          comp2_blend_scanline(line + gx, color_rgb, alpha, (size_t)(mid_end - gx));
+          col = (uint32_t)(mid_end - 1 - area.x);
+          continue;
+        }
+      }
+      if (lx >= bw && lx < rw - bw && ly >= bw && ly < rh - bw) {
+        /* Interior of border box — only corner curves can encroach */
+        int near_corner = (lx < bw + r_in || lx >= rw - bw - r_in) &&
+                          (ly < bw + r_in || ly >= rh - bw - r_in);
+        if (!near_corner) {
+          int32_t skip_x = (rw - bw - r_in) - lx;
+          if (skip_x > 1 && col + (uint32_t)skip_x < area.width) {
+            col += (uint32_t)skip_x - 1u;
+          }
+          continue;
+        }
+      }
+      uint8_t out_cov = corner_sdf_cov(lx, ly, rw, rh, r_out);
+      if (out_cov == 0u) continue;
+      uint8_t in_cov = 0u;
+      if (lx >= bw && lx < rw - bw && ly >= bw && ly < rh - bw) {
+        in_cov = corner_sdf_cov(lx - bw, ly - bw, rw - 2 * bw, rh - 2 * bw,
+                                r_in);
+      }
+      uint8_t ring_cov = out_cov > in_cov ? (uint8_t)(out_cov - in_cov) : 0u;
+      if (ring_cov > 0u) {
+        line[gx] = comp2_blend_over_cov(line[gx], color_rgb, alpha, ring_cov);
+      }
+    }
+  }
+}
+
+void comp2_draw_circle_aa(struct gui_surface *dst, const struct gui_rect *clip,
+                          int32_t cx, int32_t cy, int32_t radius,
+                          uint32_t color_rgb, uint8_t alpha) {
+  if (radius <= 0 || alpha == 0u) return;
+  struct gui_rect box = {cx - radius, cy - radius, (uint32_t)(radius * 2 + 1),
+                         (uint32_t)(radius * 2 + 1)};
+  comp2_fill_rounded_rect(dst, clip, &box, (uint32_t)radius, color_rgb, alpha);
+}
+
+void comp2_draw_line_aa(struct gui_surface *dst, const struct gui_rect *clip,
+                        int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                        uint32_t color_rgb, uint8_t alpha) {
+  if (!dst || !dst->pixels || alpha == 0u) return;
+  int32_t minx = (x0 < x1 ? x0 : x1) - 2;
+  int32_t miny = (y0 < y1 ? y0 : y1) - 2;
+  int32_t maxx = (x0 > x1 ? x0 : x1) + 2;
+  int32_t maxy = (y0 > y1 ? y0 : y1) + 2;
+  struct gui_rect raw = {minx, miny, (uint32_t)(maxx - minx + 1),
+                         (uint32_t)(maxy - miny + 1)};
+  struct gui_rect area;
+  if (!comp2_surface_clip(dst, clip, &raw, &area)) return;
+
+  int64_t vx = (int64_t)x1 - (int64_t)x0;
+  int64_t vy = (int64_t)y1 - (int64_t)y0;
+  int64_t len2 = vx * vx + vy * vy;
+  uint32_t pitch_px = dst->pitch / 4u;
+
+  for (uint32_t row = 0u; row < area.height; ++row) {
+    int32_t py = area.y + (int32_t)row;
+    uint32_t *line = dst->pixels + (size_t)py * pitch_px;
+    for (uint32_t col = 0u; col < area.width; ++col) {
+      int32_t px = area.x + (int32_t)col;
+      int64_t wx = (int64_t)px - (int64_t)x0;
+      int64_t wy = (int64_t)py - (int64_t)y0;
+      int64_t dist2_q16;
+      if (len2 == 0) {
+        dist2_q16 = (wx * wx + wy * wy) << 16;
+      } else {
+        int64_t dot = wx * vx + wy * vy;
+        int64_t t_q8 = (dot * 256) / len2;
+        if (t_q8 < 0) t_q8 = 0;
+        if (t_q8 > 256) t_q8 = 256;
+        int64_t cx_q8 = ((int64_t)x0 << 8) + ((vx * t_q8));
+        int64_t cy_q8 = ((int64_t)y0 << 8) + ((vy * t_q8));
+        int64_t dx = ((int64_t)px << 8) - cx_q8;
+        int64_t dy = ((int64_t)py << 8) - cy_q8;
+        dist2_q16 = dx * dx + dy * dy;
+      }
+      if (dist2_q16 >= (int64_t)384 * 384) continue;
+      uint32_t d_q8 = isqrt_u32((uint32_t)dist2_q16);
+      if (d_q8 < 384u) {
+        uint8_t cov = d_q8 <= 128u
+                          ? 255u
+                          : (uint8_t)(((384u - d_q8) * 255u) / 256u);
+        line[px] = comp2_blend_over_cov(line[px], color_rgb, alpha, cov);
+      }
+    }
+  }
+}

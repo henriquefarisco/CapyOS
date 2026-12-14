@@ -18,10 +18,83 @@
  */
 
 #include "internal/compositor_internal.h"
+#include "gui/compositor_v2.h"
 
 void compositor_apply_theme(const char *theme, uint32_t screen_w,
                             uint32_t screen_h) {
   uint8_t scale = (screen_w >= 1280 || screen_h >= 900) ? 2 : 1;
+
+  if (!theme || comp_streq(theme, "aguas-claro")) {
+    g_theme.wallpaper = 0x0007565Bu;
+    g_theme.window_bg = 0x00FFFFFFu;
+    g_theme.window_border = 0x00C6DDD7u;
+    g_theme.title_active = 0x00F6FAF8u;
+    g_theme.title_inactive = 0x00EBF3F0u;
+    g_theme.text = 0x00102F31u;
+    g_theme.text_muted = 0x00456461u;
+    g_theme.accent = 0x00006B60u;
+    g_theme.accent_alt = 0x00CEF2E2u;
+    g_theme.accent_text = 0x00FFFFFFu;
+    g_theme.taskbar_bg = 0x00F6FAF8u;
+    g_theme.taskbar_fg = 0x00102F31u;
+    g_theme.taskbar_highlight = 0x00006B60u;
+    g_theme.terminal_bg = 0x00102226u;
+    g_theme.terminal_fg = 0x00EFFAF8u;
+    g_theme.ui_scale = scale;
+    comp_wallpaper = g_theme.wallpaper;
+    comp2_apply_theme_tokens("aguas-claro");
+    comp_mark_all_windows_dirty();
+    comp_request_scene_redraw();
+    return;
+  }
+
+  if (theme && comp_streq(theme, "aguas-escuro")) {
+    g_theme.wallpaper = 0x000B183Bu;
+    g_theme.window_bg = 0x00151F30u;
+    g_theme.window_border = 0x002B3D54u;
+    g_theme.title_active = 0x001C293Eu;
+    g_theme.title_inactive = 0x00111A29u;
+    g_theme.text = 0x00EFFAF8u;
+    g_theme.text_muted = 0x00B6C9D5u;
+    g_theme.accent = 0x0066EDD2u;
+    g_theme.accent_alt = 0x00203C42u;
+    g_theme.accent_text = 0x00102F31u;
+    g_theme.taskbar_bg = 0x00151F30u;
+    g_theme.taskbar_fg = 0x00EFFAF8u;
+    g_theme.taskbar_highlight = 0x0066EDD2u;
+    g_theme.terminal_bg = 0x000E1624u;
+    g_theme.terminal_fg = 0x00EFFAF8u;
+    g_theme.ui_scale = scale;
+    comp_wallpaper = g_theme.wallpaper;
+    comp2_apply_theme_tokens("aguas-escuro");
+    comp_mark_all_windows_dirty();
+    comp_request_scene_redraw();
+    return;
+  }
+
+  if (theme && comp_streq(theme, "aguas-buriti")) {
+    g_theme.wallpaper = 0x00743C52u;
+    g_theme.window_bg = 0x00FFFFFFu;
+    g_theme.window_border = 0x00E0D0C8u;
+    g_theme.title_active = 0x00FAF6F4u;
+    g_theme.title_inactive = 0x00F2ECE8u;
+    g_theme.text = 0x00102F31u;
+    g_theme.text_muted = 0x00456461u;
+    g_theme.accent = 0x00006B60u;
+    g_theme.accent_alt = 0x00CEF2E2u;
+    g_theme.accent_text = 0x00FFFFFFu;
+    g_theme.taskbar_bg = 0x00FAF6F4u;
+    g_theme.taskbar_fg = 0x00102F31u;
+    g_theme.taskbar_highlight = 0x00006B60u;
+    g_theme.terminal_bg = 0x0018151Cu;
+    g_theme.terminal_fg = 0x00FAF6F4u;
+    g_theme.ui_scale = scale;
+    comp_wallpaper = g_theme.wallpaper;
+    comp2_apply_theme_tokens("aguas-buriti");
+    comp_mark_all_windows_dirty();
+    comp_request_scene_redraw();
+    return;
+  }
 
   if (theme && (comp_streq(theme, "classic-modern") ||
                 comp_streq(theme, "classic") ||
@@ -160,6 +233,7 @@ void compositor_apply_theme(const char *theme, uint32_t screen_w,
   g_theme.terminal_fg      = 0x00F0FBF6;
   g_theme.ui_scale         = scale;
   comp_wallpaper           = g_theme.wallpaper;
+  comp_mark_all_windows_dirty();
   comp_request_scene_redraw();
 }
 

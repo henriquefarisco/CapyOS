@@ -24,6 +24,9 @@
 
 ## Progresso global
 
+- **Etapa 15 concluída e validada localmente em QEMU (`virtio-2d` e `gop-fb`) e VMware Workstation 26.0.1 (2026-12-14).**
+  Motor gráfico nativo **`CapyDisplay 2.0`** (`capy-compositor-v2` retido, triple-buffer PMM, regiões de dano, culling por oclusão, sombras/bordas SDF em SSE2, blur multi-resolução cacheado, composição por tiles nos APs, fonte proporcional Noto Sans + ícones Line 01 CC0 + cursores Kenney CC0 e `VirtIO-GPU 2D`) integrado ao desktop **`Águas do Brasil`** do `CapyUI` (Barra Global, Dock com preview/contexto, Central de Controle, `CapySearch`, Espaços, Menu Capivara e temas `Igarapé`, `Vazante` escuro e `Buriti`). Validado sem acoplamento externo (`avx2=0`, `348` contratos `capy-ui-widget v2.22` preservados) em host (`make test`, `audio-selftest`, `layout-audit`, `version-audit`), no gate 60 FPS (`paint_max_us = 10112` / `p95 = 3807` no QEMU `virtio-2d`; `8723` / `3044` no QEMU `gop-fb`; `8680` / `3159` no VMware `gop-fb`; `dropped = 0`, `smp_tiles = 84–141`) e na não-regressão SMP + anti-travamento (`vmware-smp-stress` `paint = 10268 us`, `force-kill = 37–39 us` com `0` vazamentos). [Aceite e evidências](../operations/etapa15-capydisplay2-aguas-do-brasil-20261214.md).
+
 - **Etapa 14 concluída e validada em QEMU e VMware (2026-12-13).**
   Containers `capy-container-v1`, reservas físicas obrigatórias de Core (`Tier 0`)
   e Desktop (`Tier 1`) no PMM, cotas de RAM/CPU/FDs/janelas, OOM seletivo,

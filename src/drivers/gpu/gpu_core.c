@@ -1,4 +1,5 @@
 #include "drivers/gpu/gpu_core.h"
+#include "drivers/gpu/virtio_gpu.h"
 #include "drivers/pcie.h"
 #include "kernel/log/klog.h"
 #include <stddef.h>
@@ -58,6 +59,9 @@ int gpu_detect(void) {
           klog(KLOG_INFO, "[gpu] AMD GPU detected.");
         } else if (vendor == GPU_VENDOR_INTEL) {
           klog(KLOG_INFO, "[gpu] Intel GPU detected.");
+        } else if (vendor == 0x1AF4u && device == 0x1050u) {
+          g_gpu.driver = GPU_DRIVER_VIRTIO_2D;
+          klog(KLOG_INFO, "[gpu] VirtIO-GPU 2D detected.");
         } else {
           klog(KLOG_INFO, "[gpu] Unknown GPU vendor detected.");
         }
@@ -98,10 +102,12 @@ int gpu_is_nvidia(void) {
 }
 
 const char *gpu_driver_name(void) {
+  if (virtio_gpu_is_active()) return "virtio-gpu-2d";
   switch (g_gpu.driver) {
     case GPU_DRIVER_NOUVEAU: return "nouveau";
     case GPU_DRIVER_UEFI_GOP: return "uefi-gop";
     case GPU_DRIVER_GENERIC_VBE: return "vbe";
+    case GPU_DRIVER_VIRTIO_2D: return "virtio-gpu-2d";
     default: return "none";
   }
 }

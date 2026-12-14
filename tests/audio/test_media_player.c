@@ -39,6 +39,43 @@ void font_draw_string(struct gui_surface *s, const struct font *f, int32_t x,
     (void)s; (void)f; (void)x; (void)y; (void)text; (void)color;
 }
 const struct gui_theme_palette *compositor_theme(void) { return &mock_theme; }
+static struct gui_theme_v2 mock_theme_v2 = {.shell_mode = CAPY_SHELL_CLASSIC};
+const struct gui_theme_v2 *comp2_theme(void) { return &mock_theme_v2; }
+void comp2_fill_rect_alpha(struct gui_surface *d, const struct gui_rect *c,
+                           const struct gui_rect *r, uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)r; (void)col; (void)a;
+}
+void comp2_fill_rounded_rect(struct gui_surface *d, const struct gui_rect *c,
+                             const struct gui_rect *r, uint32_t rad,
+                             uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)r; (void)rad; (void)col; (void)a;
+}
+void comp2_stroke_rounded_rect(struct gui_surface *d, const struct gui_rect *c,
+                               const struct gui_rect *r, uint32_t rad,
+                               uint32_t bw, uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)r; (void)rad; (void)bw; (void)col; (void)a;
+}
+void comp2_draw_icon(struct gui_surface *d, const struct gui_rect *c,
+                     int32_t x, int32_t y, uint32_t sz, uint16_t id,
+                     uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)x; (void)y; (void)sz; (void)id; (void)col; (void)a;
+}
+void comp2_draw_app_plaque(struct gui_surface *d, const struct gui_rect *c,
+                           int32_t x, int32_t y, uint32_t sz, uint8_t id,
+                           uint8_t a) {
+    (void)d; (void)c; (void)x; (void)y; (void)sz; (void)id; (void)a;
+}
+void comp2_draw_text(struct gui_surface *d, const struct gui_rect *c,
+                     int32_t x, int32_t y, uint8_t role, const char *s,
+                     uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)x; (void)y; (void)role; (void)s; (void)col; (void)a;
+}
+void comp2_draw_text_ellipsized(struct gui_surface *d, const struct gui_rect *c,
+                                int32_t x, int32_t y, uint32_t mw, uint8_t role,
+                                const char *s, uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)x; (void)y; (void)mw; (void)role; (void)s;
+    (void)col; (void)a;
+}
 struct gui_window *compositor_create_window(const char *title, int32_t x, int32_t y,
                                             uint32_t w, uint32_t h) {
     (void)title; (void)x; (void)y;

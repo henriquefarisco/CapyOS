@@ -836,6 +836,14 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/gui/core/compositor_theme.o \
 	$(BUILD)/x86_64/gui/core/compositor_render.o \
 	$(BUILD)/x86_64/gui/core/compositor_cursor.o \
+	$(BUILD)/x86_64/gui/core/compositor_v2_color.o \
+	$(BUILD)/x86_64/gui/core/compositor_v2_effects.o \
+	$(BUILD)/x86_64/gui/core/compositor_v2_buffers.o \
+	$(BUILD)/x86_64/gui/core/compositor_v2_tiles.o \
+	$(BUILD)/x86_64/gui/core/compositor_v2_wallpaper.o \
+	$(BUILD)/x86_64/gui/core/compositor_assets.o \
+	$(BUILD)/x86_64/gui/core/font_proportional.o \
+	$(BUILD)/x86_64/arch/x86_64/display_assets.o \
 	$(BUILD)/x86_64/gui/widgets/widget.o \
 	$(BUILD)/x86_64/gui/widgets/capyui_display_adapter.o \
 	$(BUILD)/x86_64/gui/widgets/context_menu.o \
@@ -856,6 +864,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/drivers/usb/usb_hid_smoke.o \
 	$(BUILD)/x86_64/drivers/usb/usb_hid_smoke_io.o \
 	$(BUILD)/x86_64/drivers/gpu/gpu_core.o \
+	$(BUILD)/x86_64/drivers/gpu/virtio_gpu.o \
 	$(BUILD)/x86_64/drivers/rtc/rtc.o \
 	$(BUILD)/x86_64/drivers/serial/serial_com1.o \
 	$(BUILD)/x86_64/security/sha512.o \
@@ -881,6 +890,14 @@ CAPYOS64_DEPS = $(CAPYOS64_OBJS:.o=.d)
 # is present (otherwise from the in-tree fallback path under src/gui|apps).
 ifeq ($(PROFILE),full)
 DESKTOP_OBJS := \
+	$(BUILD)/x86_64/capyui-desktop/aguas_shell.o \
+	$(BUILD)/x86_64/capyui-desktop/menubar.o \
+	$(BUILD)/x86_64/capyui-desktop/capy_menu.o \
+	$(BUILD)/x86_64/capyui-desktop/dock.o \
+	$(BUILD)/x86_64/capyui-desktop/dock_preview.o \
+	$(BUILD)/x86_64/capyui-desktop/control_center.o \
+	$(BUILD)/x86_64/capyui-desktop/capy_search.o \
+	$(BUILD)/x86_64/capyui-desktop/workspaces.o \
 	$(BUILD)/x86_64/capyui-desktop/desktop.o \
 	$(BUILD)/x86_64/capyui-desktop/desktop_runtime.o \
 	$(BUILD)/x86_64/capyui-desktop/desktop_mouse.o \
@@ -890,6 +907,9 @@ DESKTOP_OBJS := \
 	$(BUILD)/x86_64/capyui-desktop/taskbar.o \
 	$(BUILD)/x86_64/capyui-desktop/taskbar_menu.o \
 	$(BUILD)/x86_64/capyui-desktop/taskbar_menu_input.o
+ifdef CAPYOS_COMPOSITOR_V2_SMOKE
+DESKTOP_OBJS += $(BUILD)/x86_64/capyui-desktop/aguas_smoke.o
+endif
 ifneq ($(strip $(CAPYUI_WIDGET_DIR)),)
 DESKTOP_OBJS += $(BUILD)/x86_64/capyui-desktop/taskbar_display_list.o \
                 $(BUILD)/x86_64/capyui-desktop/taskbar_menu_display_list.o \
@@ -907,9 +927,11 @@ APPS_OBJS := \
 	$(BUILD)/x86_64/capyui-apps/apps_smoke.o \
 	$(BUILD)/x86_64/capyui-apps/file_manager.o \
 	$(BUILD)/x86_64/capyui-apps/file_manager_view.o \
+	$(BUILD)/x86_64/capyui-apps/file_manager_aguas.o \
 	$(BUILD)/x86_64/capyui-apps/file_manager_dnd.o \
 	$(BUILD)/x86_64/capyui-apps/text_editor.o \
 	$(BUILD)/x86_64/capyui-apps/task_manager.o \
+	$(BUILD)/x86_64/capyui-apps/task_manager_aguas.o \
 	$(BUILD)/x86_64/capyui-apps/task_manager_containers.o \
 	$(BUILD)/x86_64/capyui-apps/capyai_chat.o \
 	$(BUILD)/x86_64/capyui-apps/capyai_chat_plan.o \
@@ -917,6 +939,7 @@ APPS_OBJS := \
 	$(BUILD)/x86_64/capyui-apps/media_player.o \
 	$(BUILD)/x86_64/capyui-apps/settings.o \
 	$(BUILD)/x86_64/capyui-apps/settings_view.o \
+	$(BUILD)/x86_64/capyui-apps/settings_aguas.o \
 	$(BUILD)/x86_64/capyui-apps/settings_actions.o
 ifneq ($(strip $(CAPYUI_WIDGET_DIR)),)
 APPS_OBJS += $(BUILD)/x86_64/capyui-apps/app_display_list_bridge.o \
@@ -1333,6 +1356,19 @@ ifneq ($(strip $(CAPYCODECS_DIR)),)
 endif
 
 $(BUILD)/x86_64/capycodecs-audio/%.o: $(CAPYCODECS_DIR)/src/audio/%.c | $(BUILD) $(BUILD_GEN)
+	@mkdir -p $(dir $@)
+	$(CC64) $(CFLAGS64) $(DEPFLAGS64) -c $< -o $@
+
+ifneq ($(strip $(CAPYCODECS_IMAGE_AVAILABLE)),)
+  CFLAGS64 += -DCAPYOS_HAVE_KERNEL_CAPYCODECS_IMAGE -I$(CAPYCODECS_DIR)/src/image
+  CAPYOS64_OBJS += \
+	$(BUILD)/x86_64/capycodecs-image/image.o \
+	$(BUILD)/x86_64/capycodecs-image/bmp_decode.o \
+	$(BUILD)/x86_64/capycodecs-image/png_decode.o \
+	$(BUILD)/x86_64/capycodecs-image/jpeg_decode.o
+endif
+
+$(BUILD)/x86_64/capycodecs-image/%.o: $(CAPYCODECS_DIR)/src/image/%.c | $(BUILD) $(BUILD_GEN)
 	@mkdir -p $(dir $@)
 	$(CC64) $(CFLAGS64) $(DEPFLAGS64) -c $< -o $@
 TINF_IMAGE_SRCS := \
@@ -2721,6 +2757,7 @@ TEST_SRCS   := \
                \
                tests/gui/test_gui_event.c tests/gui/test_gui_event_helpers.c src/gui/core/event.c \
                tests/gui/test_compositor_events.c src/gui/core/compositor.c src/gui/core/compositor_damage.c src/gui/core/compositor_theme.c src/gui/core/compositor_render.c src/gui/core/compositor_cursor.c \
+               src/gui/core/compositor_v2_color.c src/gui/core/compositor_v2_effects.c src/gui/core/compositor_v2_buffers.c src/gui/core/compositor_v2_tiles.c src/gui/core/compositor_v2_wallpaper.c src/gui/core/compositor_assets.c src/gui/core/font_proportional.c \
                tests/gui/test_syscall_gfx_backend.c src/kernel/syscall_gfx_init.c \
                tests/gui/test_compositor_smoke_gate.c src/gui/core/compositor_smoke.c tests/stubs/stub_compositor_smoke_io.c \
                tests/gui/test_widget_damage.c src/gui/widgets/widget.c \
@@ -3023,8 +3060,44 @@ endif
 endif
 endif
 
-.PHONY: test-modules-index-assets
-test: test-efi-snp test-rtc hyperv-baseline-evidence-selftest uefi-kernel-load-contract-selftest
+test-compositor-v2-effects: src/arch/x86_64/display_assets.S \
+		tests/gui/test_compositor_v2_effects.c \
+		src/gui/core/compositor.c src/gui/core/compositor_damage.c \
+		src/gui/core/compositor_theme.c src/gui/core/compositor_render.c \
+		src/gui/core/compositor_cursor.c src/gui/core/compositor_smoke.c \
+		tests/stubs/stub_compositor_smoke_io.c \
+		src/gui/core/compositor_v2_color.c src/gui/core/compositor_v2_effects.c \
+		src/gui/core/compositor_v2_buffers.c src/gui/core/compositor_v2_tiles.c \
+		src/gui/core/compositor_v2_wallpaper.c src/gui/core/compositor_assets.c \
+		src/gui/core/font_proportional.c src/gui/core/font.c src/gui/core/event.c \
+		src/gui/widgets/capyui_display_adapter.c \
+		$(CAPYUI_WIDGET_DIR)/capy_display_list.c $(CAPYUI_WIDGET_DIR)/capy_widget.c \
+		src/util/kstring.c | $(BUILD)
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) -std=c11 -O2 -g -Wall -Wextra -Werror \
+		-fsanitize=address,undefined -fno-omit-frame-pointer \
+		-DUNIT_TEST -DCAPYOS_HAVE_CAPYUI_WIDGET -DCAPYOS_HAVE_KERNEL_CAPYCODECS_IMAGE \
+		-Iinclude -Isrc -I$(CAPYUI_WIDGET_DIR) -I$(CAPYCODECS_DIR)/src/image \
+		src/arch/x86_64/display_assets.S \
+		tests/gui/test_compositor_v2_effects.c \
+		src/gui/core/compositor.c src/gui/core/compositor_damage.c \
+		src/gui/core/compositor_theme.c src/gui/core/compositor_render.c \
+		src/gui/core/compositor_cursor.c src/gui/core/compositor_smoke.c \
+		tests/stubs/stub_compositor_smoke_io.c \
+		src/gui/core/compositor_v2_color.c src/gui/core/compositor_v2_effects.c \
+		src/gui/core/compositor_v2_buffers.c src/gui/core/compositor_v2_tiles.c \
+		src/gui/core/compositor_v2_wallpaper.c src/gui/core/compositor_assets.c \
+		src/gui/core/font_proportional.c src/gui/core/font.c src/gui/core/event.c \
+		src/gui/widgets/capyui_display_adapter.c \
+		$(CAPYUI_WIDGET_DIR)/capy_display_list.c $(CAPYUI_WIDGET_DIR)/capy_widget.c \
+		src/util/kstring.c \
+		$(CAPYCODECS_DIR)/src/image/image.c \
+		$(CAPYCODECS_DIR)/src/image/jpeg_decode.c \
+		-o $(BUILD)/tests/compositor_v2_effects
+	$(BUILD)/tests/compositor_v2_effects
+
+.PHONY: test-modules-index-assets test-compositor-v2-effects
+test: test-efi-snp test-rtc hyperv-baseline-evidence-selftest uefi-kernel-load-contract-selftest test-compositor-v2-effects
 .PHONY: test-efi-snp
 test-efi-snp:
 	@mkdir -p $(BUILD)/tests
@@ -5344,7 +5417,20 @@ smp-desktop-artifact:
 smoke-x64-smp-desktop: smp-desktop-artifact
 	python3 tools/scripts/smoke_x64_smp.py --iso "$(SMP_DESKTOP_ISO)" --require-desktop
 
-.PHONY: antifreeze-smoke-artifact smoke-x64-qemu-antifreeze-container smoke-x64-vmware-antifreeze-container smoke-x64-vmware-smp-stress
+.PHONY: antifreeze-smoke-artifact smoke-x64-qemu-antifreeze-container smoke-x64-vmware-antifreeze-container smoke-x64-vmware-smp-stress compositor-v2-smoke-artifact smoke-x64-qemu-virtio-gpu-effects smoke-x64-vmware-compositor-60fps
+COMPOSITOR_V2_BUILD ?= build/ci/compositor-v2-smoke
+COMPOSITOR_V2_ISO := $(COMPOSITOR_V2_BUILD)/ci/CapyOS-Smoke-Media-Player-UEFI.iso
+compositor-v2-smoke-artifact:
+	$(MAKE) media-player-artifact BUILD="$(COMPOSITOR_V2_BUILD)" \
+		CAPYOS_COMPOSITOR_V2_SMOKE=1 \
+		MEDIA_PLAYER_SMOKE_FLAGS='$(MEDIA_PLAYER_SMOKE_FLAGS) -DCAPYOS_SMP_LOAD_SMOKE -DCAPYOS_COMPOSITOR_V2_SMOKE'
+
+smoke-x64-qemu-virtio-gpu-effects: compositor-v2-smoke-artifact
+	python3 tools/scripts/smoke_x64_compositor_v2.py --provider qemu --gpu both --iso "$(COMPOSITOR_V2_ISO)"
+
+smoke-x64-vmware-compositor-60fps: compositor-v2-smoke-artifact
+	python3 tools/scripts/smoke_x64_compositor_v2.py --provider vmware --iso "$(COMPOSITOR_V2_ISO)"
+
 ANTIFREEZE_BUILD ?= build/ci/antifreeze-smoke
 ANTIFREEZE_ISO := $(ANTIFREEZE_BUILD)/ci/CapyOS-Smoke-Media-Player-UEFI.iso
 antifreeze-smoke-artifact:

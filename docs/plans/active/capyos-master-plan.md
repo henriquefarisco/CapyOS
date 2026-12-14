@@ -86,8 +86,8 @@ Referências obrigatórias:
 | 12 | JS engine sandboxed + rich web media | Concluída em ambiente VMware/QEMU (`0.15.0`) | Etapa 11 | CapyJS freestanding (`CapyBrowser v0.8.0`) + `CapyCodecs v0.2.0` (GIF/Y4M/MJPEG/AVI) integrados ao runtime `capygfx` e validados em QEMU/VMware |
 | 13 | Instalador & Downloads Paralelos + UI de Fila | **Concluída** (`0.16.0`) | Etapa 12 | [Aceite integrado](../../operations/etapa13-installer-parallel-20261211.md) com quatro workers HTTPS por padrão, staging em streaming, retomada e fila por pacote e chunk |
 | 14 | SMP Multicore, Containers por App e Reserva Anti-Travamento | **Concluída e validada em QEMU/VMware** (`0.16.0`) | Etapa 13 | [Aceite integrado](../../operations/etapa14-containers-antifreeze-20261213.md): SMP real (LAPIC/IOAPIC/MADT), 4 tiers QoS, reserva obrigatória Core + Desktop, container `capy-container-v1`, Force-Quit em < 5 ms |
-| 15 | `CapyDisplay 2.0` Acelerado & Fundação Visual `CapyUI` | **Próxima (Liberada)** | Etapa 14 | compositor 2D por camadas GPU/SIMD, blur/vidro fosco, cantos suaves, animações VSync 60 FPS e contrato `capy-compositor-v2` para `CapyUI` estilo macOS |
-| 16 | Ecossistema Nativo (`CapyLang`, SDK v1 & `CapyBenchmark`) | Bloqueada | Etapa 15 | `CapyLang` em container nativo, `CapyBenchmark`, SDK nativo v1 autônomo e otimização I/O (NVMe multi-queue, rede zero-copy, áudio) |
+| 15 | `CapyDisplay 2.0` Acelerado & Fundação Visual `CapyUI` | **Concluída e validada em QEMU/VMware (branch local)** | Etapa 14 | [Aceite integrado](../../operations/etapa15-capydisplay2-aguas-do-brasil-20261214.md): `capy-compositor-v2`, `virtio-2d` (`10,11 ms`) & `gop-fb` (`8,68 ms` VMware), blur/sombras/SDF/Noto/CC0 e desktop `Águas do Brasil` em 60 FPS |
+| 16 | Ecossistema Nativo (`CapyLang`, SDK v1 & `CapyBenchmark`) | **Próxima (Liberada)** | Etapa 15 | `CapyLang` em container nativo, `CapyBenchmark`, SDK nativo v1 autônomo e otimização I/O (NVMe multi-queue, rede zero-copy, áudio) |
 | 17 | Plataforma 1.0 Hardening & Certificação de Hardware | Bloqueada | Etapa 16 | Secure/Measured Boot, firewall por container, certificação VMware + Hyper-V + hardware físico Intel, baseline 1.0 |
 
 > **Horizonte Pós-1.0 (§21 — Opcional em Userland):** camadas opcionais de tradução para aplicativos externos (`CapyLX` Linux→CapyOS e `CapyWX` Windows→CapyOS), empacotadas via `capypkg` sobre mecanismo agnóstico em espaço de usuário, sem qualquer dependência no sistema operacional base.
@@ -1222,11 +1222,11 @@ a latência física e a carga hostil prolongada com isolamento por contêiner.
     - **Visão de Janelas & Espaços de Trabalho (*Mission Control*):** alternância rápida, organização lado a lado e acesso ao **Monitor de Containers / Forçar Encerramento**;
     - **Temas Claro / Escuro com Vidro Fosco** + chave de acessibilidade *"Reduzir Transparência / Modo Desempenho Máximo"* para hardware mais antigo.
 
-### Critérios de aceite
+### Critérios de aceite (validados localmente em `2026-12-14` — [Evidência consolidada](../../operations/etapa15-capydisplay2-aguas-do-brasil-20261214.md))
 
-- [ ] Compositor renderiza efeitos completos (vidro fosco, sombras, cantos arredondados, transparência e animações de janela) mantendo frame pacing estável em 60 FPS dentro do orçamento do `Tier 1`.
-- [ ] Modo *reduce-transparency* e fallback SSE2/AVX2 preservam layout e responsividade idênticos quando GPU dedicada não estiver presente.
-- [ ] Barra global, Central de Controle, Dock e Busca Unificada em `CapyUI` operam sobre display-list/camadas versionadas (`capy-compositor-v2`), com falhas de apps individuais incapazes de corromper ou travar o shell.
+- [x] Compositor renderiza efeitos completos (vidro fosco, sombras, cantos arredondados, transparência e animações de janela) mantendo frame pacing estável em 60 FPS dentro do orçamento do `Tier 1` (`paint_max_us = 10112` em QEMU `virtio-2d`, `8723` em QEMU `gop-fb` e `8680` em VMware `gop-fb`, `dropped = 0`, `avx2 = 0`).
+- [x] Modo *reduce-transparency* e fallback SSE2 em múltiplos núcleos preservam layout e responsividade idênticos quando GPU dedicada não estiver presente (`smp_tiles = 141` no QEMU `virtio-2d` e `84` no QEMU/VMware `gop-fb`).
+- [x] Barra global, Central de Controle, Dock, Busca Unificada (`CapySearch`) e Espaços em `CapyUI` operam sobre display-list/camadas versionadas (`capy-compositor-v2`), com regressão de 10 apps + anti-travamento aprovada em QEMU e VMware (`paint = 10268 us`, `force-kill = 37–39 us`).
 
 ### Gates externos recomendados
 
@@ -1337,7 +1337,7 @@ Estes gates valem para **`CapyUI`, `CapyBrowser`, `CapyCodecs`, `CapyAgent`, `Ca
 ### 22.1 `CapyOS` (core) — `0.16.0+20261213`
 
 - **Papel:** núcleo autônomo (boot UEFI, drivers, SMP/QoS/containers, `CapyFS v3`, rede/TLS, compositor `CapyDisplay`, input, áudio, `capypkg`, segurança, SDK e gates).
-- **Trilha ativa:** **Etapas 1–14 entregues** (Etapa 13 do instalador paralelo consolidada e **Etapa 14** validada em host, QEMU/KVM e VMware Workstation 26.0.1 com SMP multicore, reservas PMM Core/Desktop, containers `capy-container-v1`, OOM seletivo e Force-Quit em microssegundos). A certificação física da Etapa 11 (WiFi OTA e bateria física) continua pendente. **Etapa 15 (`CapyDisplay 2.0`) liberada.**
+- **Trilha ativa:** **Etapas 1–15 entregues nas branches locais de integração** (**Etapa 15** validada em host, QEMU `virtio-2d`/`gop-fb` e VMware Workstation 26.0.1 com `CapyDisplay 2.0` e desktop `Águas do Brasil` em 60 FPS — `8,68 ms` máx. no VMware e `10,11 ms` no QEMU — preservando `capy-ui-widget v2.22` e todos os gates da Etapa 14). A certificação física da Etapa 11 (WiFi OTA e bateria física) continua pendente. **Etapa 16 (`CapyLang`, SDK Nativo v1 & `CapyBenchmark`) liberada.**
 - **Invariantes permanentes:** zero dependência Linux/Windows/macOS no core; toda mutação crítica atômica/protegida; `audit_source_layout.py --strict` sem avisos; `build/capyos64.bin` respeitando limites de boot/update (`<= 8 MiB`).
 
 ### 22.2 `CapyUI` — `2.29.0` (ABIs `capy-ui-widget` v2.22 + `capy-ui-desktop-session` v1)

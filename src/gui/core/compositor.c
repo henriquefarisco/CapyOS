@@ -20,6 +20,7 @@
  */
 
 #include "internal/compositor_internal.h"
+#include "gui/compositor_v2.h"
 #include "gui/event.h"
 #include "gui/compositor_smoke.h"
 #include "kernel/scheduler.h"
@@ -43,6 +44,7 @@ struct gui_theme_palette g_theme = {
   0x00213A31, 0x00111B18, 0x00E9F8E7, 1
 };
 void (*comp_desktop_paint_cb)(struct gui_surface *) = NULL;
+void (*comp_shell_overlay_paint_cb)(struct gui_surface *) = NULL;
 int      comp_scene_dirty = 1;
 int      comp_cursor_valid = 0;
 int32_t  comp_cursor_x = 0;
@@ -54,6 +56,8 @@ uint8_t  comp_cursor_kind_rendered = (uint8_t)COMP_CURSOR_ARROW;
 /* A delayed ring-3 window handle must never resolve to a window from a new
  * desktop session. Window IDs therefore survive compositor restarts. */
 static uint32_t next_window_id = 1;
+static int g_using_v2_buffers = 0;
+static uint8_t comp_active_workspace = 0u;
 
 /* === Shared helpers (declared extern in internal hdr) ================== */
 void comp_memset32(uint32_t *dst, uint32_t val, size_t count) {
@@ -81,7 +85,34 @@ int comp_streq(const char *a, const char *b) {
 }
 
 uint32_t comp_window_title_height(void) {
-  return 24;
+  if (comp_width < 640u || comp2_theme()->shell_mode == CAPY_SHELL_CLASSIC) {
+    return 24u;
+  }
+  return (comp_width < 960u) ? 40u : 44u;
+}
+
+void comp_window_button_rect(const struct gui_window *win, int index,
+                             int32_t *out_x, int32_t *out_y,
+                             int32_t *out_size) {
+  uint32_t title_h = comp_window_title_height();
+  if (title_h >= 36u) {
+    int32_t btn_size = 24;
+    int32_t btn_y = win->frame.y - (int32_t)title_h +
+                    ((int32_t)title_h - btn_size) / 2;
+    int32_t btn_x = win->frame.x + (int32_t)win->frame.width - 12 -
+                    (index + 1) * btn_size - index * 8;
+    if (out_x) *out_x = btn_x;
+    if (out_y) *out_y = btn_y;
+    if (out_size) *out_size = btn_size;
+    return;
+  }
+  int32_t btn_size = (int32_t)title_h - 6;
+  int32_t btn_x = win->frame.x + (int32_t)win->frame.width -
+                  (index + 1) * btn_size - (index + 1) * 4;
+  int32_t btn_y = win->frame.y - (int32_t)title_h + 3;
+  if (out_x) *out_x = btn_x;
+  if (out_y) *out_y = btn_y;
+  if (out_size) *out_size = btn_size;
 }
 
 /* Returns 1 if (col,row) - both relative to the window's top-left,
@@ -223,6 +254,13 @@ static void reset_window_slot(struct gui_window *win) {
   win->on_hover = NULL;
   win->on_context_menu = NULL;
   win->on_cursor_hint = NULL;
+  win->gfx_owner_pid = 0;
+  win->workspace_id = 0;
+  win->is_private = 0;
+  win->glass_style = 0;
+  win->app_plaque_id = 0;
+  win->generation = 0;
+  win->owner_container_id = 0;
 }
 
 static void release_window(struct gui_window *win, int notify_close) {
@@ -251,7 +289,16 @@ void compositor_init(uint32_t *framebuffer, uint32_t width, uint32_t height,
   comp_pitch = pitch;
   comp_backbuffer_stride = pitch / 4;
   if (comp_backbuffer_stride < comp_width) comp_backbuffer_stride = comp_width;
-  if (comp_backbuffer_stride != 0 && comp_height != 0) {
+  g_using_v2_buffers = 0;
+  if (width >= 640u) {
+    capy_compositor_v2_init(width, height, pitch);
+    if (comp2_buffers_configure(width, height, pitch, framebuffer)) {
+      comp_backbuffer = comp2_buffers_write_ptr();
+      comp_backbuffer_stride = comp2_buffers_stride_pixels();
+      g_using_v2_buffers = 1;
+    }
+  }
+  if (!comp_backbuffer && comp_backbuffer_stride != 0 && comp_height != 0) {
     comp_backbuffer = alloc_surface(comp_backbuffer_stride, comp_height);
   }
 
@@ -283,7 +330,11 @@ void compositor_shutdown(void) {
     release_window(&comp_windows[i], 1);
   }
 
-  if (comp_backbuffer) {
+  if (g_using_v2_buffers) {
+    capy_compositor_v2_shutdown();
+    comp_backbuffer = NULL;
+    g_using_v2_buffers = 0;
+  } else if (comp_backbuffer) {
     free_surface(comp_backbuffer);
     comp_backbuffer = NULL;
   }
@@ -302,6 +353,7 @@ void compositor_shutdown(void) {
   comp_stats.dirty_rects_presented = 0;
   comp_stats.cursor_erases_partial = 0;
   comp_desktop_paint_cb = NULL;
+  comp_shell_overlay_paint_cb = NULL;
   comp_scene_dirty = 1;
   comp_dirty_mark_full_redraw();
   comp_cursor_reset();
@@ -349,7 +401,17 @@ struct gui_window *compositor_create_window(const char *title, int32_t x,
        * janelas decoradas (8 px). Overlays sao criados decorated=1
        * pelo compositor mas o caller pode setar decorated=0 + ajustar
        * corner_radius depois (p/ menu popup, context menu, etc.). */
-      win->corner_radius = COMP_WINDOW_CORNER_RADIUS;
+      win->corner_radius =
+          (comp_width >= 640u && comp2_theme()->shell_mode == CAPY_SHELL_AGUAS)
+              ? 18u
+              : COMP_WINDOW_CORNER_RADIUS;
+      win->workspace_id = comp_active_workspace;
+      win->is_private = 0u;
+      win->glass_style = 0u;
+      win->app_plaque_id = 0u;
+      win->generation++;
+      win->owner_container_id = 0u;
+      win->content_dirty = 1u;
       win->bg_color = g_theme.window_bg;
       win->border_color = g_theme.window_border;
       win->user_data = NULL;
@@ -427,7 +489,13 @@ void compositor_show_window(uint32_t window_id) {
     /* Ja visivel; apenas garantia do flag minimized=0 acima. */
     return;
   }
+  if (win->decorated && comp_width >= 640u &&
+      comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
+    int32_t min_y = (int32_t)(32u + comp_window_title_height());
+    if (win->frame.y < min_y) win->frame.y = min_y;
+  }
   win->visible = 1;
+  win->content_dirty = 1u;
   comp_stats.visible_count++;
   comp_request_scene_redraw();
 }
@@ -473,7 +541,11 @@ void compositor_focus_window(uint32_t window_id) {
   }
 
   for (int i = 0; i < COMPOSITOR_MAX_WINDOWS; i++) {
-    comp_windows[i].focused = (comp_windows[i].id == window_id) ? 1 : 0;
+    int should_focus = (comp_windows[i].id == window_id) ? 1 : 0;
+    if (comp_windows[i].id && comp_windows[i].focused != should_focus) {
+      comp_windows[i].content_dirty = 1u;
+    }
+    comp_windows[i].focused = should_focus;
   }
 
   if (previous_focused != window_id) {
@@ -507,6 +579,7 @@ void compositor_resize_window(uint32_t window_id, uint32_t w, uint32_t h) {
   win->surface.height = h;
   win->surface.pitch = w * 4;
   win->surface.pixels = pixels;
+  win->content_dirty = 1u;
   gui_event_push_window_resize(window_id, (int32_t)w, (int32_t)h, 0);
   if (win->on_resize) win->on_resize(win, w, h);
   comp_request_scene_redraw();
@@ -524,6 +597,7 @@ void compositor_invalidate(uint32_t window_id) {
   struct gui_rect local;
   struct gui_rect dirty;
   if (!win) return;
+  win->content_dirty = 1u;
   gui_event_push_paint(window_id, 0);
   local.x = 0;
   local.y = 0;
@@ -545,6 +619,7 @@ void compositor_invalidate_rect(uint32_t window_id, struct gui_rect *rect) {
     return;
   }
   if (rect->width == 0u || rect->height == 0u) return;
+  win->content_dirty = 1u;
   if (!comp_window_rect_to_screen(win, rect, &dirty)) {
     return;
   }
@@ -567,6 +642,12 @@ void compositor_invalidate_desktop_rect(const struct gui_rect *rect) {
  * janela com id). */
 void compositor_invalidate_all(void) {
   comp_request_scene_redraw();
+}
+
+void comp_mark_all_windows_dirty(void) {
+  for (int i = 0; i < COMPOSITOR_MAX_WINDOWS; i++) {
+    if (comp_windows[i].id) comp_windows[i].content_dirty = 1u;
+  }
 }
 
 /* === Hit-test + queries =============================================== */
@@ -631,6 +712,44 @@ void compositor_screen_size(uint32_t *out_w, uint32_t *out_h) {
   if (out_h) *out_h = comp_height;
 }
 
+uint32_t compositor_window_title_height(void) {
+  return comp_window_title_height();
+}
+
+uint32_t compositor_max_windows(void) {
+  return COMPOSITOR_MAX_WINDOWS;
+}
+
+struct gui_window *compositor_window_at_index(uint32_t index) {
+  if (index >= COMPOSITOR_MAX_WINDOWS) return NULL;
+  if (comp_windows[index].id == 0u) return NULL;
+  return &comp_windows[index];
+}
+
+uint8_t compositor_active_workspace(void) {
+  return comp_active_workspace;
+}
+
+void compositor_set_active_workspace(uint8_t ws) {
+  if (ws > 3u) ws = 3u;
+  if (comp_active_workspace == ws) return;
+  comp_active_workspace = ws;
+  for (int i = 0; i < COMPOSITOR_MAX_WINDOWS; i++) {
+    struct gui_window *w = &comp_windows[i];
+    if (!w->id || !w->decorated) continue;
+    int should_show = (!w->minimized && w->workspace_id == ws) ? 1 : 0;
+    if (should_show != w->visible) {
+      w->visible = should_show;
+      if (should_show) comp_stats.visible_count++;
+      else if (comp_stats.visible_count > 0u) {
+        comp_stats.visible_count--;
+        if (w->focused) w->focused = 0;
+      }
+    }
+  }
+  comp_request_scene_redraw();
+}
+
 void compositor_set_wallpaper(uint32_t color) {
   if (comp_wallpaper == color) return;
   comp_wallpaper = color;
@@ -642,40 +761,33 @@ void compositor_set_desktop_callback(void (*callback)(struct gui_surface *)) {
   comp_request_scene_redraw();
 }
 
+void compositor_set_shell_overlay_callback(void (*callback)(struct gui_surface *)) {
+  comp_shell_overlay_paint_cb = callback;
+  comp_request_scene_redraw();
+}
+
 int compositor_hit_close_button(struct gui_window *win, int32_t x, int32_t y) {
   if (!win || !win->decorated) return 0;
-  uint32_t title_h = comp_window_title_height();
-  int32_t btn_size = (int32_t)title_h - 6;
-  int32_t btn_x = win->frame.x + (int32_t)win->frame.width - btn_size - 4;
-  int32_t btn_y = win->frame.y - (int32_t)title_h + 3;
+  int32_t btn_x = 0, btn_y = 0, btn_size = 0;
+  comp_window_button_rect(win, 0, &btn_x, &btn_y, &btn_size);
   return (x >= btn_x && x < btn_x + btn_size &&
           y >= btn_y && y < btn_y + btn_size);
 }
 
-/* Etapa F4 minimize/maximize (2026-05-03): hit-test do botao
- * Maximize/Restore (segundo a partir da direita). 4 px de gap entre
- * botoes. */
 int compositor_hit_maximize_button(struct gui_window *win,
                                     int32_t x, int32_t y) {
   if (!win || !win->decorated) return 0;
-  uint32_t title_h = comp_window_title_height();
-  int32_t btn_size = (int32_t)title_h - 6;
-  int32_t btn_x = win->frame.x + (int32_t)win->frame.width
-                   - 2 * btn_size - 8;
-  int32_t btn_y = win->frame.y - (int32_t)title_h + 3;
+  int32_t btn_x = 0, btn_y = 0, btn_size = 0;
+  comp_window_button_rect(win, 1, &btn_x, &btn_y, &btn_size);
   return (x >= btn_x && x < btn_x + btn_size &&
           y >= btn_y && y < btn_y + btn_size);
 }
 
-/* Hit-test do botao Minimize (terceiro a partir da direita). */
 int compositor_hit_minimize_button(struct gui_window *win,
                                     int32_t x, int32_t y) {
   if (!win || !win->decorated) return 0;
-  uint32_t title_h = comp_window_title_height();
-  int32_t btn_size = (int32_t)title_h - 6;
-  int32_t btn_x = win->frame.x + (int32_t)win->frame.width
-                   - 3 * btn_size - 12;
-  int32_t btn_y = win->frame.y - (int32_t)title_h + 3;
+  int32_t btn_x = 0, btn_y = 0, btn_size = 0;
+  comp_window_button_rect(win, 2, &btn_x, &btn_y, &btn_size);
   return (x >= btn_x && x < btn_x + btn_size &&
           y >= btn_y && y < btn_y + btn_size);
 }
@@ -708,18 +820,25 @@ void compositor_toggle_maximize_window(uint32_t window_id,
   struct gui_window *win = comp_find_window(window_id);
   if (!win) return;
   uint32_t title_h = comp_window_title_height();
+  uint32_t top_bar =
+      (comp_width >= 640u && comp2_theme()->shell_mode == CAPY_SHELL_AGUAS)
+          ? 32u
+          : 0u;
   if (!win->maximized) {
-    /* Save + maximize. Garante margem do title bar no topo. */
+    /* Save + maximize. Garante margem do title bar e Menu Bar no topo. */
     win->saved_frame = win->frame;
     win->maximized = 1;
     win->frame.x = 0;
-    win->frame.y = (int32_t)title_h;
-    if (screen_h_avail <= title_h) screen_h_avail = title_h + 100u;
-    compositor_resize_window(window_id, screen_w, screen_h_avail - title_h);
+    win->frame.y = (int32_t)(top_bar + title_h);
+    if (screen_h_avail <= top_bar + title_h) {
+      screen_h_avail = top_bar + title_h + 100u;
+    }
+    compositor_resize_window(window_id, screen_w,
+                             screen_h_avail - top_bar - title_h);
     win = comp_find_window(window_id); /* re-fetch (slot might have moved) */
     if (!win) return;
     win->frame.x = 0;
-    win->frame.y = (int32_t)title_h;
+    win->frame.y = (int32_t)(top_bar + title_h);
   } else {
     win->maximized = 0;
     /* Restore. compositor_resize_window aloca novo surface da
@@ -731,6 +850,7 @@ void compositor_toggle_maximize_window(uint32_t window_id,
     win->frame.x = win->saved_frame.x;
     win->frame.y = win->saved_frame.y;
   }
+  win->content_dirty = 1u;
   comp_request_scene_redraw();
 }
 

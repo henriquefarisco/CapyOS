@@ -13,7 +13,8 @@ enum gpu_driver_type {
   GPU_DRIVER_NONE = 0,
   GPU_DRIVER_UEFI_GOP,
   GPU_DRIVER_NOUVEAU,
-  GPU_DRIVER_GENERIC_VBE
+  GPU_DRIVER_GENERIC_VBE,
+  GPU_DRIVER_VIRTIO_2D
 };
 
 struct gpu_mode {

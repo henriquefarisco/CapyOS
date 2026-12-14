@@ -275,19 +275,30 @@ system_platform_sync_theme(const struct system_settings *settings) {
 
 void system_apply_theme(const struct system_settings *settings) {
   const char *theme = settings ? settings->theme : NULL;
-  if (!theme) {
+  if (!theme || !theme[0]) {
     vga_set_color(7, 0);
-    system_platform_apply_theme("capyos");
+    system_platform_apply_theme("aguas-claro");
     system_platform_sync_theme(settings);
     return;
   }
   if (strings_equal(theme, "ocean")) {
     vga_set_color(11, 1);
-  } else if (strings_equal(theme, "forest")) {
+  } else if (strings_equal(theme, "forest") ||
+             strings_equal(theme, "aguas-claro")) {
     vga_set_color(10, 2);
+  } else if (strings_equal(theme, "aguas-escuro")) {
+    vga_set_color(11, 0);
+  } else if (strings_equal(theme, "aguas-buriti")) {
+    vga_set_color(14, 4);
+  } else if (strings_equal(theme, "love") ||
+             strings_equal(theme, "high-contrast") ||
+             strings_equal(theme, "classic") ||
+             strings_equal(theme, "classic-modern") ||
+             strings_equal(theme, "capyos")) {
+    vga_set_color(7, 0);
   } else {
     vga_set_color(7, 0);
-    theme = "capyos";
+    theme = "aguas-claro";
   }
   system_platform_apply_theme(theme);
   system_platform_sync_theme(settings);
