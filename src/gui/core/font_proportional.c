@@ -52,7 +52,8 @@ static int font_pack_valid(const uint8_t **out_pack, size_t *out_size,
   uint16_t ver = rd_u16(p + 4);
   uint16_t faces = rd_u16(p + 6);
   uint16_t glyphs = rd_u16(p + 8);
-  if (ver != 1u || faces == 0u || glyphs != FONT_GLYPH_TOTAL) return 0;
+  if ((ver != 1u && ver != 2u) || faces == 0u || glyphs != FONT_GLYPH_TOTAL)
+    return 0;
   if (sz < FONT_HEADER_BYTES + (size_t)faces * FONT_FACE_HDR_BYTES) return 0;
   if (out_pack) *out_pack = p;
   if (out_size) *out_size = sz;
@@ -142,7 +143,8 @@ uint32_t comp2_measure_text(uint8_t role, const char *utf8) {
   if ((size_t)metrics_off + FONT_GLYPH_TOTAL * FONT_GLYPH_METRIC_BYTES > sz)
     return measure_fallback(utf8);
 
-  uint32_t width = 0u;
+  int32_t pen_x = 0;
+  int32_t max_right = 0;
   const char *p = utf8;
   while (*p) {
     uint32_t cp = utf8_next(&p);
@@ -150,9 +152,16 @@ uint32_t comp2_measure_text(uint8_t role, const char *utf8) {
     int slot = codepoint_to_slot(cp);
     const uint8_t *gm =
         pack + metrics_off + (size_t)slot * FONT_GLYPH_METRIC_BYTES;
-    width += (uint32_t)gm[4];
+    uint8_t gw = gm[0];
+    int8_t bx = (int8_t)gm[2];
+    if (gw > 0u) {
+      int32_t right = pen_x + (int32_t)bx + (int32_t)gw;
+      if (right > max_right) max_right = right;
+    }
+    pen_x += (int32_t)gm[4];
   }
-  return width;
+  return (max_right > pen_x) ? (uint32_t)max_right
+                             : (pen_x > 0 ? (uint32_t)pen_x : 0u);
 }
 
 static void draw_fallback_text(struct gui_surface *dst,
@@ -212,6 +221,7 @@ void comp2_draw_text(struct gui_surface *dst, const struct gui_rect *clip,
     return;
   }
 
+  uint16_t ver = rd_u16(pack + 4);
   uint32_t pitch_px = dst->pitch / 4u;
   int32_t pen_x = x;
   const char *p = utf8;
@@ -229,13 +239,16 @@ void comp2_draw_text(struct gui_surface *dst, const struct gui_rect *clip,
     uint32_t rel_off = rd_u32(gm + 8);
 
     if (gw > 0u && gh > 0u) {
-      size_t need_bytes = ((size_t)gw * (size_t)gh + 1u) / 2u;
+      size_t need_bytes = (ver >= 2u) ? ((size_t)gw * (size_t)gh)
+                                      : (((size_t)gw * (size_t)gh + 1u) / 2u);
       size_t bmp_abs = (size_t)bitmap_off + (size_t)rel_off;
       if (bmp_abs + need_bytes <= sz) {
         const uint8_t *bmp = pack + bmp_abs;
         struct gui_rect gbox = {pen_x + (int32_t)bx, y + (int32_t)by, gw, gh};
         struct gui_rect area;
         if (comp2_surface_clip(dst, clip, &gbox, &area)) {
+          uint32_t c_rb = color_rgb & 0x00FF00FFu;
+          uint32_t c_g = (color_rgb >> 8) & 0xFFu;
           for (uint32_t row = 0u; row < area.height; ++row) {
             int32_t gy = area.y + (int32_t)row;
             uint32_t sy = (uint32_t)(gy - gbox.y);
@@ -244,11 +257,31 @@ void comp2_draw_text(struct gui_surface *dst, const struct gui_rect *clip,
               int32_t gx = area.x + (int32_t)col;
               uint32_t sx = (uint32_t)(gx - gbox.x);
               uint32_t pidx = sy * gw + sx;
-              uint8_t byte = bmp[pidx / 2u];
-              uint8_t a4 = (pidx & 1u) ? (byte & 0x0Fu) : (uint8_t)(byte >> 4);
-              if (a4 == 0u) continue;
-              line[gx] = comp2_blend_over_cov(line[gx], color_rgb, alpha,
-                                              (uint8_t)(a4 * 17u));
+              uint8_t cov;
+              if (ver >= 2u) {
+                cov = bmp[pidx];
+              } else {
+                uint8_t byte = bmp[pidx / 2u];
+                uint8_t a4 =
+                    (pidx & 1u) ? (byte & 0x0Fu) : (uint8_t)(byte >> 4);
+                cov = (uint8_t)(a4 * 17u);
+              }
+              if (cov == 0u) continue;
+              uint32_t a = (alpha == 255u)
+                               ? cov
+                               : (((uint32_t)alpha * (uint32_t)cov + 127u) / 255u);
+              if (a == 0u) continue;
+              if (a >= 255u) {
+                line[gx] = color_rgb & 0x00FFFFFFu;
+              } else {
+                uint32_t d = line[gx];
+                uint32_t inv = 256u - a;
+                uint32_t rb =
+                    (((d & 0x00FF00FFu) * inv + c_rb * a) >> 8) & 0x00FF00FFu;
+                uint32_t gch =
+                    ((((d >> 8) & 0xFFu) * inv + c_g * a) >> 8) & 0xFFu;
+                line[gx] = rb | (gch << 8);
+              }
             }
           }
         }
@@ -276,19 +309,18 @@ void comp2_draw_text_ellipsized(struct gui_surface *dst,
   char buf[256];
   size_t bi = 0u;
   const char *p = utf8;
-  uint32_t acc = 0u;
-  char tmp[8];
   while (*p && bi + 8u < sizeof(buf)) {
     const char *prev = p;
     (void)utf8_next(&p);
     size_t clen = (size_t)(p - prev);
-    if (clen >= sizeof(tmp)) break;
-    for (size_t k = 0u; k < clen; ++k) tmp[k] = prev[k];
-    tmp[clen] = '\0';
-    uint32_t cw = comp2_measure_text(role, tmp);
-    if (acc + cw + ell_w > max_w) break;
-    acc += cw;
-    for (size_t k = 0u; k < clen; ++k) buf[bi++] = prev[k];
+    if (bi + clen + 4u >= sizeof(buf)) break;
+    for (size_t k = 0u; k < clen; ++k) buf[bi + k] = prev[k];
+    buf[bi + clen] = '.';
+    buf[bi + clen + 1u] = '.';
+    buf[bi + clen + 2u] = '.';
+    buf[bi + clen + 3u] = '\0';
+    if (comp2_measure_text(role, buf) > max_w) break;
+    bi += clen;
   }
   buf[bi++] = '.';
   buf[bi++] = '.';

@@ -11,11 +11,20 @@
 #include <stdint.h>
 
 #include "arch/x86_64/kernel_main_internal.h"
+#include "arch/x86_64/framebuffer_console.h"
 #include "drivers/serial/serial_com1.h"
 #include "gui/font8x8.h"
 #include "kernel/log/klog.h"
 #include "arch/x86_64/kernel_platform_runtime.h"
 #include "memory/kmem.h"
+#if !defined(CAPYOS_PROFILE_CORE_ONLY)
+#include "drivers/gpu/gpu_core.h"
+#include "drivers/gpu/virtio_gpu.h"
+#include "drivers/gpu/vmware_svga.h"
+#include "gui/compositor.h"
+#include "gui/compositor_v2.h"
+#include "gui/login_screen.h"
+#endif
 
 /* ── global state (owned here, extern'd via internal header) ─────────── */
 
@@ -209,6 +218,9 @@ void system_platform_sync_theme(const struct system_settings *settings) {
         settings->reduce_motion, settings->max_performance,
         settings->shell_mode,
         settings->brightness_pct ? settings->brightness_pct : 100u);
+    comp2_set_dark_mode(settings->dark_mode ||
+                        streq(settings->theme, "aguas-escuro"));
+    comp2_set_dock_magnification(settings->dock_magnification);
   }
 #else
   (void)settings;
@@ -379,6 +391,11 @@ static void login_window_layout_text(uint32_t x, uint32_t y, const char *text,
 }
 
 void login_render_window_layout(void) {
+#if !defined(CAPYOS_PROFILE_CORE_ONLY) && !defined(UNIT_TEST)
+  if (gui_login_screen_available(NULL)) {
+    return;
+  }
+#endif
   uint32_t panel_w = g_con.width / 2u;
   uint32_t panel_h = g_con.height / 3u;
   uint32_t panel_x = 0;
@@ -659,3 +676,92 @@ uint32_t *kernel_desktop_get_fb(void) { return g_con.fb; }
 uint32_t kernel_desktop_get_width(void) { return g_con.width; }
 uint32_t kernel_desktop_get_height(void) { return g_con.height; }
 uint32_t kernel_desktop_get_pitch(void) { return g_con.stride * 4u; }
+
+uint32_t kernel_desktop_list_resolutions(struct kernel_display_mode *out,
+                                         uint32_t max_modes) {
+  if (!out || max_modes == 0u) return 0u;
+  uint32_t count = 0u;
+  if (g_con.width >= 640u && g_con.height >= 480u) {
+    out[count].width = g_con.width;
+    out[count].height = g_con.height;
+    count++;
+  }
+#if !defined(CAPYOS_PROFILE_CORE_ONLY)
+  int can_switch = virtio_gpu_is_active() || vmware_svga_is_available() ||
+                   vmware_svga_is_active() || gpu_bochs_vbe_available();
+  if (can_switch) {
+    static const struct kernel_display_mode k_presets[] = {
+        {1024u, 768u},  {1280u, 720u},  {1280u, 800u},  {1366u, 768u},
+        {1440u, 900u},  {1600u, 900u},  {1920u, 1080u},
+    };
+    uint32_t max_w = 1920u;
+    uint32_t max_h = 1080u;
+    if (vmware_svga_is_available() && !virtio_gpu_is_active()) {
+      vmware_svga_get_limits(&max_w, &max_h);
+    }
+    for (size_t i = 0u; i < sizeof(k_presets) / sizeof(k_presets[0]); ++i) {
+      if (count >= max_modes) break;
+      uint32_t pw = k_presets[i].width;
+      uint32_t ph = k_presets[i].height;
+      if (pw > max_w || ph > max_h) continue;
+      int dup = 0;
+      for (uint32_t j = 0u; j < count; ++j) {
+        if (out[j].width == pw && out[j].height == ph) {
+          dup = 1;
+          break;
+        }
+      }
+      if (!dup) {
+        out[count++] = k_presets[i];
+      }
+    }
+  }
+#endif
+  return count;
+}
+
+int kernel_desktop_set_resolution(uint32_t width, uint32_t height) {
+  if (width < 640u || height < 480u) return -1;
+  if (width == g_con.width && height == g_con.height) return 0;
+#if !defined(CAPYOS_PROFILE_CORE_ONLY)
+  uint32_t *new_fb = NULL;
+  uint32_t new_pitch = width * 4u;
+  int switched = -1;
+
+  if (virtio_gpu_is_active()) {
+    if (virtio_gpu_set_mode(width, height) == 0) {
+      new_fb = virtio_gpu_backing_fb();
+      new_pitch = width * 4u;
+      switched = 0;
+    }
+  } else if (vmware_svga_is_available()) {
+    if (vmware_svga_set_mode(width, height) == 0) {
+      new_fb = vmware_svga_fb();
+      new_pitch = vmware_svga_pitch();
+      switched = 0;
+    }
+  } else if (gpu_bochs_vbe_available()) {
+    switched = gpu_bochs_vbe_set_mode(width, height, &new_fb, &new_pitch);
+  }
+
+  if (switched == 0 && new_fb && new_pitch >= width * 4u) {
+    g_con.fb = new_fb;
+    g_con.width = width;
+    g_con.height = height;
+    g_con.stride = new_pitch / 4u;
+    g_con.size_bytes = (uint64_t)new_pitch * (uint64_t)height;
+    g_con.cols = width / CELL_W;
+    g_con.rows = height / CELL_H;
+    return compositor_resize_display(new_fb, width, height, new_pitch);
+  }
+#endif
+  return -1;
+}
+
+const char *kernel_desktop_gpu_backend_name(void) {
+#if !defined(CAPYOS_PROFILE_CORE_ONLY)
+  return gpu_driver_name();
+#else
+  return "uefi-gop";
+#endif
+}

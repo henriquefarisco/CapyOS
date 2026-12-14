@@ -23,11 +23,20 @@ void fbcon_fill_rect_px(uint32_t x0, uint32_t y0, uint32_t w, uint32_t h,
                         uint32_t color);
 void fbcon_set_visual_muted(int muted);
 
-/* Desktop framebuffer queries (set during kernel_main64 init). */
+/* Desktop framebuffer queries & live display modesetting. */
+struct kernel_display_mode {
+  uint32_t width;
+  uint32_t height;
+};
+
 uint32_t *kernel_desktop_get_fb(void);
 uint32_t kernel_desktop_get_width(void);
 uint32_t kernel_desktop_get_height(void);
 uint32_t kernel_desktop_get_pitch(void);
+uint32_t kernel_desktop_list_resolutions(struct kernel_display_mode *out,
+                                         uint32_t max_modes);
+int kernel_desktop_set_resolution(uint32_t width, uint32_t height);
+const char *kernel_desktop_gpu_backend_name(void);
 
 /* Input from serial/keyboard (non-blocking). */
 int kernel_input_trygetc(char *out_char);

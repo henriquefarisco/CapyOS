@@ -3,6 +3,7 @@
 #ifndef UNIT_TEST
 #include "arch/x86_64/timebase.h"
 #include "drivers/gpu/virtio_gpu.h"
+#include "drivers/gpu/vmware_svga.h"
 #endif
 #ifdef CAPYOS_DESKTOP_LOAD_SMOKE
 #include "kernel/scheduler_work.h"
@@ -55,9 +56,30 @@ static uint32_t saved_w;
 static uint32_t saved_h;
 static int cursor_drawn;
 static int cursor_suspended;
+static int cursor_vgpu_flush_suppressed = 0;
 #ifndef UNIT_TEST
 static uint64_t g_last_cursor_us;
 #endif
+
+void comp_cursor_set_vgpu_flush_suppressed(int suppressed) {
+  cursor_vgpu_flush_suppressed = suppressed ? 1 : 0;
+}
+
+static uint32_t *cursor_front_fb(uint32_t *out_stride_px) {
+#ifndef UNIT_TEST
+  if (virtio_gpu_is_active()) {
+    uint32_t *vfb = virtio_gpu_backing_fb();
+    uint32_t vw = 0u, vh = 0u;
+    virtio_gpu_get_mode(&vw, &vh);
+    if (vfb && vw == comp_width && vh == comp_height) {
+      if (out_stride_px) *out_stride_px = vw;
+      return vfb;
+    }
+  }
+#endif
+  if (out_stride_px) *out_stride_px = comp_pitch / 4u;
+  return comp_fb;
+}
 
 void comp_cursor_drawn_bounds(struct gui_rect *out) {
   if (!out) return;
@@ -76,9 +98,17 @@ void comp_cursor_drawn_bounds(struct gui_rect *out) {
 
 static void flush_vgpu_cursor_box(int32_t x, int32_t y, uint32_t w, uint32_t h) {
 #ifndef UNIT_TEST
-  if (!virtio_gpu_is_active() || !comp_fb || w == 0u || h == 0u) return;
+  if (!comp_fb || w == 0u || h == 0u || cursor_vgpu_flush_suppressed) return;
   struct gui_rect r = {x, y, w, h};
-  virtio_gpu_present_rects(comp_fb, comp_pitch / 4u, &r, 1u);
+  if (virtio_gpu_is_active()) {
+    uint32_t stride_px = 0u;
+    uint32_t *front_fb = cursor_front_fb(&stride_px);
+    if (front_fb && stride_px > 0u) {
+      virtio_gpu_present_rects(front_fb, stride_px, &r, 1u);
+    }
+  } else if (vmware_svga_is_active()) {
+    vmware_svga_present_rects(&r, 1u);
+  }
 #else
   (void)x;
   (void)y;
@@ -88,7 +118,9 @@ static void flush_vgpu_cursor_box(int32_t x, int32_t y, uint32_t w, uint32_t h) 
 }
 
 void comp_cursor_erase(void) {
-  if (!cursor_drawn || !comp_fb) return;
+  uint32_t stride_px = 0u;
+  uint32_t *front_fb = cursor_front_fb(&stride_px);
+  if (!cursor_drawn || !front_fb || stride_px == 0u) return;
   int32_t ox = saved_origin_x;
   int32_t oy = saved_origin_y;
   uint32_t cw = saved_w;
@@ -96,7 +128,7 @@ void comp_cursor_erase(void) {
   for (uint32_t row = 0u; row < ch; ++row) {
     int64_t y = (int64_t)oy + (int64_t)row;
     if (y < 0 || y >= (int64_t)comp_height) continue;
-    uint32_t *line = comp_fb + (size_t)y * (comp_pitch / 4u);
+    uint32_t *line = front_fb + (size_t)y * stride_px;
     for (uint32_t col = 0u; col < cw; ++col) {
       int64_t x = (int64_t)ox + (int64_t)col;
       if (x >= 0 && x < (int64_t)comp_width) line[x] = under_cursor[row][col];
@@ -107,15 +139,18 @@ void comp_cursor_erase(void) {
 }
 
 void comp_cursor_draw(void) {
-  if (!comp_cursor_valid || cursor_drawn || !comp_fb) return;
+  uint32_t stride_px = 0u;
+  uint32_t *front_fb = cursor_front_fb(&stride_px);
+  if (!comp_cursor_valid || cursor_drawn || !front_fb || stride_px == 0u) return;
 
   uint32_t cw = 0u, ch = 0u;
   int32_t hx = 0, hy = 0;
   const uint8_t *kpixels = NULL;
+  uint8_t kbpp = 1u;
   enum comp_cursor_kind kind = (enum comp_cursor_kind)comp_cursor_kind_active;
 
   if (comp_width >= 640u &&
-      comp2_cursor_sample(kind, &cw, &ch, &hx, &hy, &kpixels) &&
+      comp2_cursor_sample_ex(kind, &cw, &ch, &hx, &hy, &kpixels, &kbpp) &&
       cw <= KENNEY_CURSOR_DIM && ch <= KENNEY_CURSOR_DIM && kpixels) {
     saved_origin_x = comp_cursor_x - hx;
     saved_origin_y = comp_cursor_y - hy;
@@ -124,18 +159,36 @@ void comp_cursor_draw(void) {
     for (uint32_t row = 0u; row < ch; ++row) {
       int64_t y = (int64_t)saved_origin_y + (int64_t)row;
       if (y < 0 || y >= (int64_t)comp_height) continue;
-      uint32_t *line = comp_fb + (size_t)y * (comp_pitch / 4u);
+      uint32_t *line = front_fb + (size_t)y * stride_px;
       for (uint32_t col = 0u; col < cw; ++col) {
         int64_t x = (int64_t)saved_origin_x + (int64_t)col;
         if (x < 0 || x >= (int64_t)comp_width) continue;
         under_cursor[row][col] = line[x];
-        uint8_t packed = kpixels[row * cw + col];
-        uint8_t a4 = packed & 0x0Fu;
-        if (a4 == 0u) continue;
-        uint8_t l4 = (uint8_t)(packed >> 4);
-        uint32_t l8 = (uint32_t)(l4 * 17u);
-        uint32_t rgb = (l8 << 16) | (l8 << 8) | l8;
-        line[x] = comp2_blend_over_cov(line[x], rgb, 255u, (uint8_t)(a4 * 17u));
+        uint8_t l8 = 0u, a8 = 0u;
+        size_t pidx = (size_t)row * cw + col;
+        if (kbpp >= 2u) {
+          l8 = kpixels[pidx * 2u];
+          a8 = kpixels[pidx * 2u + 1u];
+        } else {
+          uint8_t packed = kpixels[pidx];
+          uint8_t a4 = packed & 0x0Fu;
+          l8 = (uint8_t)((packed >> 4) * 17u);
+          a8 = (uint8_t)(a4 * 17u);
+        }
+        if (a8 == 0u) continue;
+        uint32_t a = a8;
+        if (a >= 254u) {
+          line[x] = ((uint32_t)l8 << 16) | ((uint32_t)l8 << 8) | (uint32_t)l8;
+        } else {
+          uint32_t d = line[x];
+          uint32_t inv = 256u - a;
+          uint32_t src_rb = ((uint32_t)l8 << 16) | (uint32_t)l8;
+          uint32_t rb =
+              (((d & 0x00FF00FFu) * inv + src_rb * a) >> 8) & 0x00FF00FFu;
+          uint32_t g =
+              ((((d >> 8) & 0xFFu) * inv + (uint32_t)l8 * a) >> 8) & 0xFFu;
+          line[x] = rb | (g << 8);
+        }
       }
     }
     comp_cursor_kind_rendered = comp_cursor_kind_active;
@@ -155,7 +208,7 @@ void comp_cursor_draw(void) {
   for (int row = 0; row < COMP_CURSOR_HEIGHT; ++row) {
     int64_t y = (int64_t)comp_cursor_y + row;
     if (y < 0 || y >= (int64_t)comp_height) continue;
-    uint32_t *line = comp_fb + (size_t)y * (comp_pitch / 4u);
+    uint32_t *line = front_fb + (size_t)y * stride_px;
     for (int col = 0; col < COMP_CURSOR_WIDTH; ++col) {
       int64_t x = (int64_t)comp_cursor_x + col;
       if (x < 0 || x >= (int64_t)comp_width) continue;
@@ -204,7 +257,8 @@ int compositor_cursor_needs_render(int32_t x, int32_t y) {
 }
 
 void compositor_render_cursor(int32_t x, int32_t y) {
-  if (!comp_fb || cursor_suspended || !compositor_cursor_needs_render(x, y))
+  uint32_t *front_fb = cursor_front_fb(NULL);
+  if (!front_fb || cursor_suspended || !compositor_cursor_needs_render(x, y))
     return;
   comp_cursor_erase();
   comp_cursor_x = x;

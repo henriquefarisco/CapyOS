@@ -55,6 +55,25 @@ void comp2_stroke_rounded_rect(struct gui_surface *d, const struct gui_rect *c,
                                uint32_t bw, uint32_t col, uint8_t a) {
     (void)d; (void)c; (void)r; (void)rad; (void)bw; (void)col; (void)a;
 }
+void comp2_fill_rounded_rect_vgrad(struct gui_surface *d,
+                                   const struct gui_rect *c,
+                                   const struct gui_rect *r, uint32_t rad,
+                                   uint32_t top, uint32_t bot, uint8_t a) {
+    (void)d; (void)c; (void)r; (void)rad; (void)top; (void)bot; (void)a;
+}
+uint32_t comp2_adjust_brightness(uint32_t rgb, uint32_t pct_100) {
+    (void)pct_100; return rgb;
+}
+void comp2_draw_circle_aa(struct gui_surface *d, const struct gui_rect *c,
+                          int32_t cx, int32_t cy, int32_t rad,
+                          uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)cx; (void)cy; (void)rad; (void)col; (void)a;
+}
+void comp2_draw_shadow(struct gui_surface *d, const struct gui_rect *c,
+                       const struct gui_rect *r, uint32_t rad, int32_t dy,
+                       uint32_t br, uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)r; (void)rad; (void)dy; (void)br; (void)col; (void)a;
+}
 void comp2_draw_icon(struct gui_surface *d, const struct gui_rect *c,
                      int32_t x, int32_t y, uint32_t sz, uint16_t id,
                      uint32_t col, uint8_t a) {

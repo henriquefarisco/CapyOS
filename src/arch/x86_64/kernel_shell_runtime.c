@@ -408,6 +408,21 @@ static void apply_default_settings(struct system_settings *settings) {
    * em src/config/system_settings.c (system_settings_set_defaults). */
   local_copy(settings->browser_homepage, sizeof(settings->browser_homepage),
              "https://wikipedia.org");
+  local_copy(settings->wallpaper, sizeof(settings->wallpaper), "igarape");
+  settings->accent_color = 0x00006B60u;
+  settings->reduce_transparency = 0u;
+  settings->reduce_motion = 0u;
+  settings->max_performance = 0u;
+  settings->shell_mode = 0u;
+  settings->brightness_pct = 100u;
+  settings->volume_pct = 85u;
+  settings->dark_mode = 0u;
+  settings->dock_magnification = 1u;
+  settings->display_width = 0u;
+  settings->display_height = 0u;
+  for (size_t i = 0; i < sizeof(settings->dock_pins); ++i) {
+    settings->dock_pins[i] = (i < 10u) ? (uint8_t)i : 0xFFu;
+  }
 }
 
 int x64_kernel_prepare_shell_runtime(
@@ -453,6 +468,10 @@ int x64_kernel_begin_shell_session(
     return -1;
   }
   session_set_active(state->session_ctx);
+  if (session_user_copy.home[0] == '/' && session_user_copy.home[1] != '\0') {
+    (void)user_home_prepare(session_user_copy.home, session_user_copy.uid,
+                            session_user_copy.gid);
+  }
   shell_context_init(state->shell_ctx, state->session_ctx, state->settings);
   if (session_should_autostart_desktop(user)) {
     state->desktop_autostart_pending = 1;

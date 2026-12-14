@@ -62,6 +62,13 @@ static void system_settings_set_defaults(struct system_settings *settings) {
   settings->shell_mode = 0u;
   settings->brightness_pct = 100u;
   settings->volume_pct = 85u;
+  settings->dark_mode = 0u;
+  settings->dock_magnification = 1u;
+  settings->display_width = 0u;
+  settings->display_height = 0u;
+  for (size_t i = 0; i < sizeof(settings->dock_pins); ++i) {
+    settings->dock_pins[i] = (i < 10u) ? (uint8_t)i : 0xFFu;
+  }
 }
 
 /* ---- config line parser ---- */
@@ -317,7 +324,7 @@ int config_write_settings_file(const struct system_settings *settings) {
   /* Etapa F4 homepage (2026-05-03): bump de 512 -> 1024 para
    * acomodar `browser_homepage=` + URL ate 255 chars sem perder
    * truncation safety dos demais campos. */
-  char config_buffer[1280];
+  char config_buffer[1536];
   config_buffer[0] = '\0';
   system_ipv4_to_string(settings->ipv4_addr, ipv4_text);
   system_ipv4_to_string(settings->ipv4_mask, mask_text);
@@ -423,6 +430,48 @@ int config_write_settings_file(const struct system_settings *settings) {
     pct[pi] = '\0';
     config_buffer_append(config_buffer, sizeof(config_buffer), "\nvolume=");
     config_buffer_append(config_buffer, sizeof(config_buffer), pct);
+  }
+  config_buffer_append(config_buffer, sizeof(config_buffer), "\ndark_mode=");
+  config_buffer_append(config_buffer, sizeof(config_buffer),
+                       settings->dark_mode ? "1" : "0");
+  config_buffer_append(config_buffer, sizeof(config_buffer),
+                       "\ndock_magnification=");
+  config_buffer_append(config_buffer, sizeof(config_buffer),
+                       settings->dock_magnification ? "1" : "0");
+  if (settings->display_width >= 640u && settings->display_height >= 480u) {
+    char dbuf[16];
+    uint32_t vals[2] = {settings->display_width, settings->display_height};
+    const char *keys[2] = {"\ndisplay_width=", "\ndisplay_height="};
+    for (int k = 0; k < 2; ++k) {
+      uint32_t dv = vals[k];
+      size_t di = 0u;
+      char rev[8];
+      size_t ri = 0u;
+      while (dv > 0u && ri < sizeof(rev)) {
+        rev[ri++] = (char)('0' + (dv % 10u));
+        dv /= 10u;
+      }
+      while (ri > 0u) dbuf[di++] = rev[--ri];
+      dbuf[di] = '\0';
+      config_buffer_append(config_buffer, sizeof(config_buffer), keys[k]);
+      config_buffer_append(config_buffer, sizeof(config_buffer), dbuf);
+    }
+  }
+  {
+    char pbuf[48];
+    size_t pi = 0u;
+    for (size_t i = 0u;
+         i < sizeof(settings->dock_pins) && pi + 4u < sizeof(pbuf); ++i) {
+      uint8_t v = settings->dock_pins[i];
+      if (v == 0xFFu || v >= 10u) break;
+      if (pi > 0u) pbuf[pi++] = ',';
+      pbuf[pi++] = (char)('0' + v);
+    }
+    pbuf[pi] = '\0';
+    if (pi > 0u) {
+      config_buffer_append(config_buffer, sizeof(config_buffer), "\ndock_pins=");
+      config_buffer_append(config_buffer, sizeof(config_buffer), pbuf);
+    }
   }
   config_buffer_append(config_buffer, sizeof(config_buffer), "\n");
 
@@ -583,6 +632,43 @@ static void apply_config_line(struct system_settings *settings,
       val = val * 10u + (uint32_t)(value[k] - '0');
     }
     if (val <= 100u) settings->volume_pct = (uint8_t)val;
+  } else if (strings_equal(key, "dark_mode")) {
+    settings->dark_mode = (value[0] == '1') ? 1u : 0u;
+  } else if (strings_equal(key, "dock_magnification")) {
+    settings->dock_magnification = (value[0] == '0') ? 0u : 1u;
+  } else if (strings_equal(key, "display_width")) {
+    uint32_t val = 0u;
+    for (size_t k = 0; value[k] >= '0' && value[k] <= '9'; ++k) {
+      val = val * 10u + (uint32_t)(value[k] - '0');
+    }
+    if (val >= 640u && val <= 4096u) settings->display_width = (uint16_t)val;
+  } else if (strings_equal(key, "display_height")) {
+    uint32_t val = 0u;
+    for (size_t k = 0; value[k] >= '0' && value[k] <= '9'; ++k) {
+      val = val * 10u + (uint32_t)(value[k] - '0');
+    }
+    if (val >= 480u && val <= 4096u) settings->display_height = (uint16_t)val;
+  } else if (strings_equal(key, "dock_pins")) {
+    size_t out_i = 0u;
+    uint32_t cur = 0u;
+    int in_num = 0;
+    for (size_t i = 0; i < sizeof(settings->dock_pins); ++i)
+      settings->dock_pins[i] = 0xFFu;
+    for (size_t k = 0;; ++k) {
+      char c = value[k];
+      if (c >= '0' && c <= '9') {
+        cur = cur * 10u + (uint32_t)(c - '0');
+        in_num = 1;
+      } else {
+        if (in_num && cur < 10u &&
+            out_i < sizeof(settings->dock_pins)) {
+          settings->dock_pins[out_i++] = (uint8_t)cur;
+        }
+        cur = 0u;
+        in_num = 0;
+        if (c == '\0') break;
+      }
+    }
   }
 }
 

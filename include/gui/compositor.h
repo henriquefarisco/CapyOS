@@ -182,6 +182,8 @@ struct compositor_stats {
 
 void compositor_init(uint32_t *framebuffer, uint32_t width, uint32_t height,
                      uint32_t pitch);
+int compositor_resize_display(uint32_t *framebuffer, uint32_t width,
+                              uint32_t height, uint32_t pitch);
 void compositor_shutdown(void);
 struct gui_window *compositor_create_window(const char *title, int32_t x,
                                             int32_t y, uint32_t w, uint32_t h);

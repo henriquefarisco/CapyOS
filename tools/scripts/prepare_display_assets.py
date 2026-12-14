@@ -73,6 +73,66 @@ CAPYBARA_PROFILE_SVG = (
     '<path d="M15.8 10.2h.02"/><path d="M18.6 12.4h.8"/></svg>'
 )
 
+# 14 additional 24x24 CC0-equivalent geometric vector icons appended after the
+# 48 Line-01 icons + capybara so existing enum IDs (0..48) remain unchanged.
+SYNTHETIC_SVGS = [
+    ("home",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><path d="M3 10.5L12 3l9 7.5"/>'
+     '<path d="M5.5 9.5V20h13V9.5"/><path d="M9.5 20v-6h5v6"/></svg>'),
+    ("image",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><rect x="3" y="4" width="18" height="16" rx="2"/>'
+     '<circle cx="8.5" cy="9.5" r="1.5"/>'
+     '<path d="M21 15l-4.5-4.5L6 20"/></svg>'),
+    ("video",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><rect x="2.5" y="5.5" width="13.5" height="13" rx="2"/>'
+     '<path d="M16 10l5.5-3.2v10.4L16 14"/></svg>'),
+    ("user",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><circle cx="12" cy="8" r="4"/>'
+     '<path d="M4.5 20c0-3.5 3.4-6 7.5-6 4.1 0 7.5 2.5 7.5 6"/></svg>'),
+    ("shield",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><path d="M12 3l7.5 3.2v5.6c0 4.6-3.2 8.1-7.5 9.4'
+     '-4.3-1.3-7.5-4.8-7.5-9.4V6.2L12 3Z"/></svg>'),
+    ("chevron-left",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><path d="M15 5l-7 7 7 7"/></svg>'),
+    ("chevron-right",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><path d="M9 5l7 7-7 7"/></svg>'),
+    ("sparkle",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21'
+     'l-2.2-6.8L3 12l6.8-2.2L12 3Z"/><path d="M18.5 5.2h.02"/></svg>'),
+    ("list",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><path d="M4 6h.02M4 12h.02M4 18h.02"/>'
+     '<path d="M8.5 6H20M8.5 12H20M8.5 18H20"/></svg>'),
+    ("brush",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><path d="M18.5 3.5l2 2-9.2 9.2-2-2 9.2-9.2Z"/>'
+     '<path d="M10.3 13.7c-1.8-.4-3.7.4-4.3 2-.4 1.1-.8 2.2-2.2 3'
+     ' 2.2.8 5.4.2 6.8-1.7.7-1 .6-2.3-.3-3.3Z"/></svg>'),
+    ("accessibility",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><circle cx="12" cy="5.2" r="1.8"/>'
+     '<path d="M4.5 9.5h15"/><path d="M12 9.5v4.5l-3.5 6M12 14l3.5 6"/></svg>'),
+    ("clock",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><circle cx="12" cy="12" r="9"/>'
+     '<path d="M12 7v5l3.5 2.2"/></svg>'),
+    ("logout",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5"/>'
+     '<path d="M15 16l4-4-4-4M19 12H9"/></svg>'),
+    ("plus",
+     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+     'stroke-width="1.75"><path d="M12 5v14M5 12h14"/></svg>'),
+]
+
 TOKEN_RE = re.compile(r"[MmLlHhVvCcQqAaZz]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?")
 
 
@@ -303,21 +363,128 @@ def rasterize_svg(svg_text: str, out_size: int) -> bytes:
     return bytes(packed)
 
 
+def extract_svg_primitives(svg_text: str):
+    """Extract normalized 24x24 vector primitives: ('dot', r, x, y) or ('poly', sw, pts)."""
+    root = ET.fromstring(svg_text)
+    default_sw = float(root.attrib.get("stroke-width", "1.75"))
+    prims = []
+
+    def emit_polyline(pts, sw):
+        if not pts:
+            return
+        if len(pts) == 1 or (
+            len(pts) == 2 and math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]) < 0.05
+        ):
+            prims.append(("dot", sw * 0.5, pts[0][0], pts[0][1]))
+            return
+        idx = 0
+        while idx < len(pts):
+            chunk = pts[idx : idx + 250]
+            prims.append(("poly", sw, chunk))
+            if idx + 250 >= len(pts):
+                break
+            idx += 249
+
+    def walk(node):
+        tag = node.tag.split("}")[-1]
+        sw = float(node.attrib.get("stroke-width", default_sw))
+        if tag == "path":
+            for sp in parse_svg_path(node.attrib["d"]):
+                emit_polyline(sp, sw)
+        elif tag == "line":
+            pts = [
+                (float(node.attrib["x1"]), float(node.attrib["y1"])),
+                (float(node.attrib["x2"]), float(node.attrib["y2"])),
+            ]
+            emit_polyline(pts, sw)
+        elif tag in ("polyline", "polygon"):
+            nums = [float(n) for n in re.findall(r"[-+]?(?:\d*\.\d+|\d+)", node.attrib["points"])]
+            pts = [(nums[i], nums[i + 1]) for i in range(0, len(nums), 2)]
+            if tag == "polygon" and pts:
+                pts.append(pts[0])
+            emit_polyline(pts, sw)
+        elif tag == "circle":
+            cx, cy, r = float(node.attrib["cx"]), float(node.attrib["cy"]), float(node.attrib["r"])
+            pts = [
+                (cx + r * math.cos(2.0 * math.pi * k / 28.0), cy + r * math.sin(2.0 * math.pi * k / 28.0))
+                for k in range(29)
+            ]
+            emit_polyline(pts, sw)
+        elif tag == "rect":
+            x, y = float(node.attrib.get("x", 0)), float(node.attrib.get("y", 0))
+            w, h = float(node.attrib["width"]), float(node.attrib["height"])
+            rx = min(float(node.attrib.get("rx", 0)), w * 0.5, h * 0.5)
+            pts = []
+            if rx > 0.05:
+                corners = [
+                    (x + w - rx, y + rx, -math.pi / 2.0, 0.0),
+                    (x + w - rx, y + h - rx, 0.0, math.pi / 2.0),
+                    (x + rx, y + h - rx, math.pi / 2.0, math.pi),
+                    (x + rx, y + rx, math.pi, 3.0 * math.pi / 2.0),
+                ]
+                for acx, acy, a0, a1 in corners:
+                    for k in range(6):
+                        ang = a0 + (a1 - a0) * (k / 5.0)
+                        pts.append((acx + rx * math.cos(ang), acy + rx * math.sin(ang)))
+                pts.append(pts[0])
+            else:
+                pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]
+            emit_polyline(pts, sw)
+        for child in node:
+            walk(child)
+
+    walk(root)
+    return prims
+
+
+def encode_vector_stream(svg_text: str) -> bytes:
+    """Encode an SVG into CPYV v2 fixed-point Q8.8 primitives (24.0 viewBox)."""
+    prims = extract_svg_primitives(svg_text)
+    out = bytearray()
+    for prim in prims:
+        if prim[0] == "dot":
+            _, r, x, y = prim
+            r_q8 = max(16, min(65535, int(round(r * 256.0))))
+            x_q8 = max(-32767, min(32767, int(round(x * 256.0))))
+            y_q8 = max(-32767, min(32767, int(round(y * 256.0))))
+            out.extend(struct.pack("<BBHhh", 2, 0, r_q8, x_q8, y_q8))
+        else:
+            _, sw, pts = prim
+            sw_q8 = max(64, min(65535, int(round(sw * 256.0))))
+            out.extend(struct.pack("<BBH", 1, len(pts), sw_q8))
+            for x, y in pts:
+                x_q8 = max(-32767, min(32767, int(round(x * 256.0))))
+                y_q8 = max(-32767, min(32767, int(round(y * 256.0))))
+                out.extend(struct.pack("<hh", x_q8, y_q8))
+    out.append(0)  # OP_END
+    return bytes(out)
+
+
 def build_icons_pack(svg_dir: Path, out_bin: Path, out_header: Path):
     svgs = sorted(svg_dir.glob("*.svg"))
-    names = [p.stem for p in svgs] + ["capybara"]
-    blobs = []
-    for p in svgs:
-        text = p.read_text(encoding="utf-8")
-        blobs.append((p.stem, rasterize_svg(text, 20), rasterize_svg(text, 24)))
-    blobs.append(("capybara", rasterize_svg(CAPYBARA_PROFILE_SVG, 20), rasterize_svg(CAPYBARA_PROFILE_SVG, 24)))
+    items = [(p.stem, p.read_text(encoding="utf-8")) for p in svgs]
+    items.append(("capybara", CAPYBARA_PROFILE_SVG))
+    items.extend(SYNTHETIC_SVGS)
 
-    # Header: magic(4) version(u16) count(u16) -> 8 bytes, followed by entries (200 + 288 = 488 B each)
+    names = [name for name, _ in items]
+    streams = [encode_vector_stream(svg_text) for _, svg_text in items]
+
+    # CPYV v2: magic(4)="CPYV" version(u16)=2 count(u16) viewBoxQ8(u16)=6144 pad(u16)=0
+    # Followed by count * (offset(u32), len(u32)), then vector streams.
+    hdr_sz = 12
+    dir_sz = len(streams) * 8
+    cur_off = hdr_sz + dir_sz
+    dir_buf = bytearray()
+    payload = bytearray()
+    for st in streams:
+        dir_buf.extend(struct.pack("<II", cur_off, len(st)))
+        payload.extend(st)
+        cur_off += len(st)
+
     with out_bin.open("wb") as f:
-        f.write(struct.pack("<4sHH", b"CPYI", 1, len(blobs)))
-        for _, b20, b24 in blobs:
-            f.write(b20)
-            f.write(b24)
+        f.write(struct.pack("<4sHHHH", b"CPYV", 2, len(streams), 24 * 256, 0))
+        f.write(dir_buf)
+        f.write(payload)
 
     enum_lines = ["#ifndef GUI_COMPOSITOR_ASSETS_IDS_H", "#define GUI_COMPOSITOR_ASSETS_IDS_H", ""]
     enum_lines.append("enum capy_icon_id {")
@@ -361,23 +528,25 @@ def build_icons_pack(svg_dir: Path, out_bin: Path, out_header: Path):
     out_header.write_text("\n".join(enum_lines) + "\n", encoding="utf-8")
 
 
-def build_cursors_pack(cursor_dir: Path, out_bin: Path):
-    # Header: magic(4) version(u16) count(u16) w(u16) h(u16) -> 12 bytes
-    # Per cursor: hx(u8) hy(u8) pad(u16) + 1024 bytes of (luma4 << 4) | alpha4
+def build_cursors_pack(hd_cursor_dir: Path, fallback_dir: Path, out_bin: Path):
+    # Header: magic(4) version(u16)=2 count(u16) w(u16)=32 h(u16)=32 -> 12 bytes
+    # Per cursor: hx(u8) hy(u8) pad(u16) + 2048 bytes of (luma8, alpha8) pairs
     with out_bin.open("wb") as f:
-        f.write(struct.pack("<4sHHHH", b"CPYC", 1, len(CURSOR_SPECS), 32, 32))
+        f.write(struct.pack("<4sHHHH", b"CPYC", 2, len(CURSOR_SPECS), 32, 32))
         for fname, _, hx, hy in CURSOR_SPECS:
-            im = Image.open(cursor_dir / fname).convert("RGBA")
+            src = hd_cursor_dir / fname
+            if not src.exists():
+                src = fallback_dir / fname
+            im = Image.open(src).convert("RGBA")
             if im.size != (32, 32):
                 im = im.resize((32, 32), Image.Resampling.LANCZOS)
             f.write(struct.pack("<BBH", hx, hy, 0))
-            buf = bytearray(32 * 32)
+            buf = bytearray(32 * 32 * 2)
             pxs = list(im.getdata())
             for i, (r, g, b, a) in enumerate(pxs):
-                luma = (r * 3 + g * 6 + b) // 10
-                l4 = min(15, (luma + 8) // 17)
-                a4 = min(15, (a + 8) // 17)
-                buf[i] = (l4 << 4) | a4
+                luma = min(255, (r * 3 + g * 6 + b) // 10)
+                buf[i * 2] = luma
+                buf[i * 2 + 1] = a
             f.write(buf)
 
 
@@ -385,53 +554,74 @@ def build_font_pack(out_bin: Path):
     noto_reg = Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf")
     noto_bold = Path("/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf")
     faces = [
-        (noto_reg, 13),   # CAPY_FONT_CAPTION
+        (noto_reg, 12),   # CAPY_FONT_CAPTION
         (noto_reg, 14),   # CAPY_FONT_BODY
-        (noto_bold, 16),  # CAPY_FONT_HEADING
-        (noto_bold, 22),  # CAPY_FONT_TITLE
+        (noto_bold, 14),  # CAPY_FONT_HEADING
+        (noto_bold, 20),  # CAPY_FONT_TITLE
     ]
     codepoints = list(range(32, 127)) + list(range(160, 256)) + EXTRA_CODEPOINTS
     assert len(codepoints) == GLYPH_COUNT
 
-    # Layout:
-    # Header: magic(4)="CPYF", version(u16)=1, num_faces(u16)=4, glyph_count(u16)=207, pad(u16)=0 -> 12 bytes
-    # FaceHeader[4]: px_size(u8) line_height(u8) ascent(u8) descent(u8) metrics_off(u32) bitmap_off(u32) -> 12 B each
-    # GlyphMetric[207] per face: w(u8) h(u8) bx(i8) by(i8) adv(u8) pad(u8) bmp_rel_off(u16) -> 8 B each (1656 B)
-    # Wait: bitmap payload per face can exceed 64 KiB only if large; at 22px, total bitmap < 24 KiB -> u32 offset is safer!
-    # GlyphMetric: w(u8) h(u8) bx(i8) by(i8) adv(u8) pad(u8) pad2(u16) bmp_rel_off(u32) -> 12 B each (2484 B)
+    # CPYF v2 layout:
+    # Header: magic(4)="CPYF", version(u16)=2, num_faces(u16)=4, glyph_count(u16)=207, pad(u16)=0 -> 12 bytes
+    # FaceHeader[4]: px_size(u8) line_height(u8) baseline(u8) descent(u8) metrics_off(u32) bitmap_off(u32) -> 12 B each
+    # GlyphMetric: w(u8) h(u8) bx(i8) by(i8) adv(u8) pad(u8) pad2(u16) bmp_rel_off(u32) -> 12 B each
+    # Bitmap payload: uncompressed 8-bit alpha coverage (gw * gh bytes) for crisp antialiasing.
     face_records = []
+    anchor_x = 32
+    anchor_y = 80
     for path, px in faces:
         font = ImageFont.truetype(str(path), px)
-        ascent, descent = font.getmetrics()
-        line_h = ascent + max(2, descent)
-        metrics = []
-        bitmaps = bytearray()
+        rendered = []
+        min_rel_y = 0
+        max_rel_y = 0
+        has_ink = False
         for cp in codepoints:
             ch = chr(cp)
-            adv = int(round(font.getlength(ch)))
-            bbox = font.getbbox(ch)
-            if not bbox or bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
-                metrics.append((0, 0, 0, 0, max(1, adv), len(bitmaps)))
-                continue
-            x0, y0, x1, y1 = bbox
-            gw, gh = min(64, x1 - x0), min(64, y1 - y0)
-            canvas = Image.new("L", (gw + 4, gh + 4), 0)
+            adv = max(1, min(255, int(round(font.getlength(ch)))))
+            canvas = Image.new("L", (128, 128), 0)
             d = ImageDraw.Draw(canvas)
-            d.text((-x0 + 2, -y0 + 2), ch, font=font, fill=255)
-            # Crop back tightly
-            crop = canvas.crop((2, 2, 2 + gw, 2 + gh))
-            raw = list(crop.getdata())
-            packed = bytearray((len(raw) + 1) // 2)
-            for i in range(0, len(raw), 2):
-                a0 = (raw[i] + 8) // 17
-                a1 = (raw[i + 1] + 8) // 17 if i + 1 < len(raw) else 0
-                packed[i // 2] = ((a0 & 0xF) << 4) | (a1 & 0xF)
+            d.text((anchor_x, anchor_y), ch, font=font, anchor="ls", fill=255)
+            bbox = canvas.getbbox()
+            if not bbox:
+                rendered.append((None, adv))
+                continue
+            x0 = max(0, bbox[0] - 1)
+            y0 = max(0, bbox[1] - 1)
+            x1 = min(128, bbox[2] + 1)
+            y1 = min(128, bbox[3] + 1)
+            crop = canvas.crop((x0, y0, x1, y1))
+            rel_y0 = y0 - anchor_y
+            rel_y1 = y1 - anchor_y
+            if not has_ink:
+                min_rel_y = rel_y0
+                max_rel_y = rel_y1
+                has_ink = True
+            else:
+                if rel_y0 < min_rel_y:
+                    min_rel_y = rel_y0
+                if rel_y1 > max_rel_y:
+                    max_rel_y = rel_y1
+            rendered.append(((crop, x0 - anchor_x, rel_y0, x1 - x0, y1 - y0), adv))
+
+        baseline = max(0, -min_rel_y)
+        descent = max(0, max_rel_y)
+        line_h = max(px, baseline + descent)
+        metrics = []
+        bitmaps = bytearray()
+        for info, adv in rendered:
+            if info is None:
+                metrics.append((0, 0, 0, 0, adv, len(bitmaps)))
+                continue
+            crop, bx_val, rel_y0, gw, gh = info
+            by_val = rel_y0 + baseline
             off = len(bitmaps)
-            bitmaps.extend(packed)
-            bx = max(-127, min(127, x0))
-            by = max(-127, min(127, y0))
-            metrics.append((gw, gh, bx, by, max(1, min(255, adv)), off))
-        face_records.append((px, min(255, line_h), min(255, ascent), min(255, descent), metrics, bytes(bitmaps)))
+            bitmaps.extend(crop.tobytes())
+            bx = max(-127, min(127, bx_val))
+            by = max(-127, min(127, by_val))
+            metrics.append((min(255, gw), min(255, gh), bx, by, adv, off))
+
+        face_records.append((px, min(255, line_h), min(255, baseline), min(255, descent), metrics, bytes(bitmaps)))
 
     header_sz = 12 + len(faces) * 12
     cur_off = header_sz
@@ -447,7 +637,7 @@ def build_font_pack(out_bin: Path):
         cur_off = header_sz + len(payload)
 
     with out_bin.open("wb") as f:
-        f.write(struct.pack("<4sHHHH", b"CPYF", 1, len(faces), GLYPH_COUNT, 0))
+        f.write(struct.pack("<4sHHHH", b"CPYF", 2, len(faces), GLYPH_COUNT, 0))
         f.write(face_headers)
         f.write(payload)
 
@@ -493,7 +683,11 @@ def main():
         disp / "icons_pack.bin",
         capyos / "include" / "gui" / "compositor_assets_ids.h",
     )
-    build_cursors_pack(design / "03-ativos" / "kenney" / "PNG" / "Outline" / "Default", disp / "cursors_pack.bin")
+    build_cursors_pack(
+        design / "03-ativos" / "kenney" / "PNG" / "Outline" / "Double",
+        design / "03-ativos" / "kenney" / "PNG" / "Outline" / "Default",
+        disp / "cursors_pack.bin",
+    )
     build_font_pack(disp / "font_noto_pack.bin")
 
     sizes = {
@@ -505,11 +699,13 @@ def main():
     if args.preview_dir:
         pdir = Path(args.preview_dir)
         pdir.mkdir(parents=True, exist_ok=True)
-        # Visual sanity sheet for icons + capybara
-        sheet = Image.new("RGB", (560, 260), (246, 250, 248))
-        raw = (disp / "icons_pack.bin").read_bytes()[8:]
-        for idx in range(49):
-            b24 = raw[idx * 488 + 200 : idx * 488 + 488]
+        # Visual sanity sheet for icons + capybara + synthetic vectors
+        svgs = sorted((design / "03-ativos" / "line-01").glob("*.svg"))
+        items = [(p.stem, p.read_text(encoding="utf-8")) for p in svgs] + [("capybara", CAPYBARA_PROFILE_SVG)] + SYNTHETIC_SVGS
+        rows = (len(items) + 13) // 14
+        sheet = Image.new("RGB", (560, rows * 44 + 24), (246, 250, 248))
+        for idx, (_, svg_text) in enumerate(items):
+            b24 = rasterize_svg(svg_text, 24)
             ox = 16 + (idx % 14) * 38
             oy = 16 + (idx // 14) * 44
             for y in range(24):

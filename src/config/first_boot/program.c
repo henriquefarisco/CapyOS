@@ -264,6 +264,13 @@ static int setup_write_settings(const char *setup_language,
   settings.shell_mode = 0u;
   settings.brightness_pct = 100u;
   settings.volume_pct = 85u;
+  settings.dark_mode = strings_equal(theme, "aguas-escuro") ? 1u : 0u;
+  settings.dock_magnification = 1u;
+  settings.display_width = 0u;
+  settings.display_height = 0u;
+  for (size_t i = 0; i < sizeof(settings.dock_pins); ++i) {
+    settings.dock_pins[i] = (i < 10u) ? (uint8_t)i : 0xFFu;
+  }
 
   const char *keyboard_value = keyboard_current_layout();
   if (!keyboard_value || !keyboard_value[0]) {

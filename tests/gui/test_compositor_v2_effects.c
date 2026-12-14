@@ -195,6 +195,163 @@ static void test_adapter_capabilities_and_plugin_ops(void) {
          stats.unsupported_ops);
 }
 
+static uint32_t count_ink_pixels(const uint32_t *px, uint32_t w, uint32_t h,
+                                 uint32_t y0, uint32_t y1) {
+  uint32_t hits = 0u;
+  for (uint32_t y = y0; y < y1 && y < h; ++y) {
+    for (uint32_t x = 0u; x < w; ++x) {
+      if (px[y * w + x] != 0u) hits++;
+    }
+  }
+  return hits;
+}
+
+static void test_vector_icons_and_fonts_v2(void) {
+  uint32_t *buf = (uint32_t *)calloc(96u * 96u, sizeof(uint32_t));
+  assert(buf != NULL);
+  struct gui_surface surf = {buf, 96u, 96u, 96u * 4u};
+
+  static const uint16_t test_icons[] = {
+      CAPY_ICON_CAPYBARA, CAPY_ICON_HOME, CAPY_ICON_VIDEO,
+      CAPY_ICON_SHIELD, CAPY_ICON_PLUS};
+  static const uint32_t test_sizes[] = {12u, 24u, 48u, 72u};
+  for (size_t i = 0u; i < 5u; ++i) {
+    uint32_t prev_hits = 0u;
+    for (size_t s = 0u; s < 4u; ++s) {
+      memset(buf, 0, 96u * 96u * sizeof(uint32_t));
+      comp2_draw_icon(&surf, NULL, 8, 8, test_sizes[s], test_icons[i],
+                      0x00FFFFFFu, 255u);
+      uint32_t hits = count_ink_pixels(buf, 96u, 96u, 0u, 96u);
+      assert(hits > 0u);
+      assert(hits > prev_hits);
+      prev_hits = hits;
+    }
+  }
+
+  /* Verify CPYF v2 accented Portuguese caps sit cleanly within [y, y + lh). */
+  uint32_t *tbuf = (uint32_t *)calloc(320u * 64u, sizeof(uint32_t));
+  assert(tbuf != NULL);
+  struct gui_surface tsurf = {tbuf, 320u, 64u, 320u * 4u};
+  uint32_t lh = comp2_text_line_height(CAPY_FONT_HEADING);
+  uint32_t tw =
+      comp2_measure_text(CAPY_FONT_HEADING, "Águas • Configurações • ÇÕÃ");
+  assert(tw > 100u && lh >= 14u);
+  comp2_draw_text(&tsurf, NULL, 8, 12, CAPY_FONT_HEADING,
+                  "Águas • ÇÕÃ • ÉÍÓÚ", 0x00FFFFFFu, 255u);
+  assert(count_ink_pixels(tbuf, 320u, 64u, 0u, 12u) == 0u);
+  assert(count_ink_pixels(tbuf, 320u, 64u, 12u, 12u + lh) > 50u);
+  assert(count_ink_pixels(tbuf, 320u, 64u, 12u + lh, 64u) == 0u);
+
+  uint32_t cw = 0u, ch = 0u;
+  int32_t hx = 0, hy = 0;
+  const uint8_t *cpix = NULL;
+  uint8_t bpp = 0u;
+  assert(comp2_cursor_sample_ex(COMP_CURSOR_ARROW, &cw, &ch, &hx, &hy, &cpix,
+                                &bpp) == 1);
+  assert(cw == 32u && ch == 32u && bpp == 2u && cpix != NULL);
+
+  free(tbuf);
+  free(buf);
+  printf("  [ok] vector_icons_and_fonts_v2 (tw=%u, lh=%u, bpp=%u)\n", tw, lh,
+         bpp);
+}
+
+static void test_orthogonal_themes_gradients_and_resize(void) {
+  comp2_set_visual_prefs(0x002B6CB0u, CAPY_WALLPAPER_BURITI, 0u, 0u, 0u,
+                         CAPY_SHELL_AGUAS, 100u);
+  comp2_set_dark_mode(1);
+  assert(comp2_theme()->dark_mode == 1u);
+  assert(comp2_theme()->wallpaper_id == CAPY_WALLPAPER_BURITI);
+  assert(comp2_theme()->accent == 0x002B6CB0u);
+
+  comp2_set_dark_mode(0);
+  assert(comp2_theme()->dark_mode == 0u);
+  assert(comp2_theme()->wallpaper_id == CAPY_WALLPAPER_BURITI);
+  assert(comp2_theme()->accent == 0x002B6CB0u);
+
+  uint32_t px[64 * 64];
+  memset(px, 0, sizeof(px));
+  struct gui_surface surf = {px, 64u, 64u, 64u * 4u};
+  struct gui_rect box = {4, 4, 56u, 56u};
+  comp2_fill_rounded_rect_vgrad(&surf, NULL, &box, 10u, 0x00FFFFFFu,
+                                0x00102030u, 255u);
+  assert((px[10 * 64u + 32] & 0xFFu) > (px[52 * 64u + 32] & 0xFFu));
+
+  uint32_t *fb1 = (uint32_t *)calloc(1280u * 720u, sizeof(uint32_t));
+  uint32_t *fb2 = (uint32_t *)calloc(800u * 600u, sizeof(uint32_t));
+  assert(fb1 && fb2);
+  compositor_init(fb1, 1280u, 720u, 1280u * 4u);
+  struct gui_window *w =
+      compositor_create_window("Janela", 1100, 600, 300u, 200u);
+  assert(w != NULL);
+  assert(compositor_resize_display(fb2, 800u, 600u, 800u * 4u) == 0);
+  assert(w->frame.x + (int32_t)w->frame.width <= 800);
+  assert(w->frame.y + (int32_t)w->frame.height <= 600);
+  compositor_shutdown();
+  free(fb2);
+  free(fb1);
+  comp2_set_visual_prefs(0x00006B60u, CAPY_WALLPAPER_IGARAPE, 0u, 0u, 0u,
+                         CAPY_SHELL_AGUAS, 100u);
+  printf("  [ok] orthogonal_themes_gradients_and_resize\n");
+}
+
+static void test_animations_60fps(void) {
+  assert(comp2_anim_ease_out_q10(0u) == 0u);
+  assert(comp2_anim_ease_out_q10(512u) == 896u);
+  assert(comp2_anim_ease_out_q10(1024u) == 1024u);
+
+  uint32_t *fb = (uint32_t *)calloc(800u * 600u, sizeof(uint32_t));
+  assert(fb != NULL);
+  compositor_init(fb, 800u, 600u, 800u * 4u);
+  compositor_apply_theme("aguas-claro", 800u, 600u);
+  comp2_anim_set_enabled_for_test(1);
+
+  struct gui_window *w = compositor_create_window("Anim", 120, 120, 240u, 180u);
+  assert(w != NULL);
+  compositor_show_window(w->id);
+  assert(comp2_anim_has_active() == 1);
+  compositor_render();
+  comp2_anim_advance_test_us(170000ULL);
+  compositor_render();
+  assert(comp2_anim_has_active() == 0);
+
+  compositor_minimize_window(w->id);
+  assert(comp2_anim_has_active() == 1);
+  compositor_render();
+  comp2_anim_advance_test_us(160000ULL);
+  compositor_render();
+  assert(comp2_anim_has_active() == 0);
+
+  compositor_show_window(w->id);
+  comp2_anim_advance_test_us(170000ULL);
+  compositor_render();
+  compositor_destroy_window(w->id);
+  assert(comp2_anim_has_active() == 1);
+  compositor_render();
+  comp2_anim_advance_test_us(160000ULL);
+  compositor_render();
+  assert(comp2_anim_has_active() == 0);
+
+  compositor_set_active_workspace(1u);
+  assert(comp2_anim_has_active() == 1);
+  assert(comp2_anim_workspace_offset_x() > 0);
+  comp2_anim_advance_test_us(230000ULL);
+  assert(comp2_anim_workspace_offset_x() == 0);
+  assert(comp2_anim_has_active() == 0);
+
+  comp2_set_visual_prefs(0u, CAPY_WALLPAPER_IGARAPE, 0u, 1u, 0u,
+                         CAPY_SHELL_AGUAS, 100u);
+  compositor_set_active_workspace(0u);
+  assert(comp2_anim_has_active() == 0);
+
+  comp2_anim_set_enabled_for_test(0);
+  compositor_shutdown();
+  free(fb);
+  comp2_set_visual_prefs(0u, CAPY_WALLPAPER_IGARAPE, 0u, 0u, 0u,
+                         CAPY_SHELL_AGUAS, 100u);
+  printf("  [ok] animations_60fps\n");
+}
+
 int main(void) {
   printf("[test_compositor_v2_effects] starting...\n");
   comp2_apply_theme_tokens("aguas-claro");
@@ -205,6 +362,9 @@ int main(void) {
   test_blur_cache_and_partial_equivalence();
   test_assets_fonts_and_cursors();
   test_adapter_capabilities_and_plugin_ops();
+  test_vector_icons_and_fonts_v2();
+  test_orthogonal_themes_gradients_and_resize();
+  test_animations_60fps();
   printf("[test_compositor_v2_effects] ALL PASSED\n");
   return 0;
 }

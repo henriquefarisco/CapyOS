@@ -98,6 +98,8 @@ int userdb_authenticate(const char *username, const char *password, struct user_
 int userdb_set_password(const char *username, const char *new_password);
 int userdb_next_ids(uint32_t *out_uid, uint32_t *out_gid);
 int userdb_has_any_user(void);
+int userdb_list_users(struct user_record *out, size_t max_users,
+                      size_t *out_count);
 
 /* Result codes for `userdb_authenticate_with_policy`. The function composes
  * `auth_policy_check_allowed` (lockout enforcement) with

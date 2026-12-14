@@ -20,6 +20,7 @@
  */
 
 #include "internal/compositor_internal.h"
+#include "gui/core/internal/compositor_v2_internal.h"
 #include "gui/compositor_v2.h"
 #include "gui/event.h"
 #include "gui/compositor_smoke.h"
@@ -65,13 +66,7 @@ void comp_memset32(uint32_t *dst, uint32_t val, size_t count) {
 }
 
 void comp_copy_pixels(uint32_t *dst, const uint32_t *src, size_t pixels) {
-#if defined(__x86_64__) && !defined(UNIT_TEST)
-  /* All three callers work with pixel-aligned rows. Avoid byte stores to
-   * the guest framebuffer and reduce the size of the present critical path. */
-  __asm__ volatile("rep movsl" : "+D"(dst), "+S"(src), "+c"(pixels) :: "memory");
-#else
-  kmemcpy(dst, src, pixels * sizeof(*dst));
-#endif
+  comp2_copy_pixels_sse2(dst, src, pixels);
 }
 
 int comp_streq(const char *a, const char *b) {
@@ -88,7 +83,7 @@ uint32_t comp_window_title_height(void) {
   if (comp_width < 640u || comp2_theme()->shell_mode == CAPY_SHELL_CLASSIC) {
     return 24u;
   }
-  return (comp_width < 960u) ? 40u : 44u;
+  return 40u;
 }
 
 void comp_window_button_rect(const struct gui_window *win, int index,
@@ -142,7 +137,7 @@ int comp_window_pixel_inside(uint32_t col, uint32_t row,
 }
 
 int compositor_needs_render(void) {
-  return comp_scene_dirty ? 1 : 0;
+  return (comp_scene_dirty || comp2_anim_needs_frame()) ? 1 : 0;
 }
 
 void comp_request_scene_redraw(void) {
@@ -317,8 +312,14 @@ void compositor_init(uint32_t *framebuffer, uint32_t width, uint32_t height,
   comp_cursor_reset();
   comp_cursor_x = 0;
   comp_cursor_y = 0;
+  comp2_anim_reset();
   compositor_damage_smoke_global_reset();
   scheduler_preempt_enable();
+}
+
+int compositor_resize_display(uint32_t *framebuffer, uint32_t width,
+                              uint32_t height, uint32_t pitch) {
+  return comp2_resize_display(framebuffer, width, height, pitch);
 }
 
 void compositor_shutdown(void) {
@@ -359,6 +360,7 @@ void compositor_shutdown(void) {
   comp_cursor_reset();
   comp_cursor_x = 0;
   comp_cursor_y = 0;
+  comp2_anim_reset();
   compositor_damage_smoke_global_reset();
   scheduler_preempt_enable();
 }
@@ -455,6 +457,7 @@ struct gui_window *compositor_create_window(const char *title, int32_t x,
 void compositor_destroy_window(uint32_t window_id) {
   struct gui_window *win = comp_find_window(window_id);
   if (!win) return;
+  comp2_anim_start_close(win);
   gui_event_discard_window(window_id);
   if (win->focused) gui_event_push_window_blur(window_id, 0);
   gui_event_push_window_close(window_id, 0);
@@ -497,6 +500,7 @@ void compositor_show_window(uint32_t window_id) {
   win->visible = 1;
   win->content_dirty = 1u;
   comp_stats.visible_count++;
+  if (win->decorated) comp2_anim_start_open(win->id);
   comp_request_scene_redraw();
 }
 
@@ -733,7 +737,9 @@ uint8_t compositor_active_workspace(void) {
 void compositor_set_active_workspace(uint8_t ws) {
   if (ws > 3u) ws = 3u;
   if (comp_active_workspace == ws) return;
+  uint8_t old_ws = comp_active_workspace;
   comp_active_workspace = ws;
+  comp2_anim_start_workspace_slide(old_ws, ws);
   for (int i = 0; i < COMPOSITOR_MAX_WINDOWS; i++) {
     struct gui_window *w = &comp_windows[i];
     if (!w->id || !w->decorated) continue;
@@ -795,6 +801,7 @@ int compositor_hit_minimize_button(struct gui_window *win,
 void compositor_minimize_window(uint32_t window_id) {
   struct gui_window *win = comp_find_window(window_id);
   if (!win) return;
+  comp2_anim_start_minimize(win);
   win->minimized = 1;
   if (win->visible) {
     win->visible = 0;

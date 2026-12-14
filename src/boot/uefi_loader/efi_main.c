@@ -219,6 +219,41 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab) {
   struct boot_handoff_fb fb = {0};
   if (!EFI_ERROR(get_gop(systab, &gop)) && gop && gop->Mode &&
       gop->Mode->Info) {
+    UINT32 cur_w = gop->Mode->Info->HorizontalResolution;
+    UINT32 cur_h = gop->Mode->Info->VerticalResolution;
+    if ((cur_w < 1280u || cur_h < 720u || cur_w > 1920u || cur_h > 1080u) &&
+        gop->Mode->MaxMode > 1u && gop->QueryMode && gop->SetMode) {
+      UINT32 best_mode = gop->Mode->Mode;
+      UINT32 best_score = 0u;
+      for (UINT32 m = 0u; m < gop->Mode->MaxMode; ++m) {
+        UINTN info_sz = 0;
+        EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *minfo = NULL;
+        EFI_STATUS qst = uefi_call_wrapper(gop->QueryMode, 4, gop, m, &info_sz,
+                                           &minfo);
+        if (EFI_ERROR(qst) || !minfo) continue;
+        if (minfo->PixelFormat != PixelBltOnly) {
+          UINT32 mw = minfo->HorizontalResolution;
+          UINT32 mh = minfo->VerticalResolution;
+          UINT32 score = 0u;
+          if (mw == 1280u && mh == 720u) score = 1000u;
+          else if (mw == 1280u && mh == 800u) score = 950u;
+          else if ((mw == 1366u && mh == 768u) || (mw == 1440u && mh == 900u))
+            score = 900u;
+          else if (mw == 1600u && mh == 900u) score = 850u;
+          else if (mw == 1920u && mh == 1080u) score = 800u;
+          else if (mw >= 1280u && mh >= 720u && mw <= 1920u && mh <= 1080u)
+            score = 700u;
+          if (score > best_score) {
+            best_score = score;
+            best_mode = m;
+          }
+        }
+        uefi_call_wrapper(systab->BootServices->FreePool, 1, minfo);
+      }
+      if (best_score > 0u && best_mode != gop->Mode->Mode) {
+        (void)uefi_call_wrapper(gop->SetMode, 2, gop, best_mode);
+      }
+    }
     fb.base = gop->Mode->FrameBufferBase;
     fb.size = (uint32_t)gop->Mode->FrameBufferSize;
     fb.width = gop->Mode->Info->HorizontalResolution;

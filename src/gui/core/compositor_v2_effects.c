@@ -63,7 +63,16 @@ static void free_blur_pixels(uint32_t *p, size_t cap_pixels) {
 }
 
 void comp2_blur_cache_invalidate_all(void) {
+  uint64_t cur_gen = comp2_scene_generation_get();
+  int sup = comp2_windows_suppressed();
   for (uint32_t i = 0u; i < BLUR_CACHE_SLOTS; ++i) {
+    if (g_blur_cache[i].valid && g_blur_cache[i].scene_gen == cur_gen &&
+        ((sup && g_blur_cache[i].ds_shift == 3u) ||
+         (g_blur_cache[i].y == 0 && g_blur_cache[i].h <= 40u) ||
+         (g_blur_cache[i].y >= (int32_t)comp_height - 96 &&
+          g_blur_cache[i].h <= 80u))) {
+      continue;
+    }
     g_blur_cache[i].valid = 0;
   }
 }
@@ -107,30 +116,10 @@ static uint32_t corner_sdf_dist_sq(int32_t lx, int32_t ly, int32_t w, int32_t h,
   else if (ly >= h - r) cy = ly - (h - r);
   if (cx <= 0 && cy <= 0) return 0u;
   if (cx > 0 && cy > 0) {
-    int32_t dist = (int32_t)0;
-    uint32_t d2 = (uint32_t)(cx * cx + cy * cy);
-    (void)dist;
-    return d2;
+    return (uint32_t)(cx * cx + cy * cy);
   }
   int32_t d = cx > cy ? cx : cy;
   return (uint32_t)(d * d);
-}
-
-static uint32_t isqrt32_approx(uint32_t n) {
-  uint32_t x = n;
-  uint32_t c = 0u;
-  uint32_t d = 1u << 30;
-  while (d > n) d >>= 2;
-  while (d != 0u) {
-    if (x >= c + d) {
-      x -= c + d;
-      c = (c >> 1) + d;
-    } else {
-      c >>= 1;
-    }
-    d >>= 2;
-  }
-  return c;
 }
 
 void comp2_draw_shadow(struct gui_surface *dst, const struct gui_rect *clip,
@@ -165,28 +154,82 @@ void comp2_draw_shadow(struct gui_surface *dst, const struct gui_rect *clip,
   int32_t w_in_y0 = ry0 + cr;
   int32_t w_in_y1 = ry0 + rh - cr;
   int32_t lut_max = br <= 64 ? br : 64;
-  uint8_t alpha_lut[65];
-  for (int32_t d = 0; d < lut_max; ++d) {
-    uint32_t norm = ((uint32_t)(br - d) * 255u + (uint32_t)br - 1u) / (uint32_t)br;
-    if (norm > 255u) norm = 255u;
-    uint32_t falloff = (norm * norm) / 255u;
-    alpha_lut[d] = (uint8_t)(((uint32_t)max_alpha * falloff + 127u) / 255u);
+  static int32_t g_sh_lut_br = -1;
+  static uint8_t g_sh_lut_ma = 0u;
+  static uint8_t g_sh_lut[65];
+  if (g_sh_lut_br != br || g_sh_lut_ma != max_alpha) {
+    for (int32_t d = 0; d < lut_max; ++d) {
+      uint32_t norm = ((uint32_t)(br - d) * 255u + (uint32_t)br - 1u) / (uint32_t)br;
+      if (norm > 255u) norm = 255u;
+      uint32_t falloff = (norm * norm) / 255u;
+      g_sh_lut[d] = (uint8_t)(((uint32_t)max_alpha * falloff + 127u) / 255u);
+    }
+    g_sh_lut_br = br;
+    g_sh_lut_ma = max_alpha;
   }
+  const uint8_t *alpha_lut = g_sh_lut;
   uint32_t s_rb = color_rgb & 0x00FF00FFu;
   uint32_t s_g = (color_rgb >> 8) & 0x00FFu;
   uint32_t pitch_px = dst->pitch / 4u;
   int32_t area_x1 = area.x + (int32_t)area.width;
 
   for (uint32_t row = 0u; row < area.height; ++row) {
+    if ((row & 31u) == 0u) comp_service_pump();
     int32_t gy = area.y + (int32_t)row;
     uint32_t *line = dst->pixels + (size_t)gy * pitch_px;
     int32_t ey = 0;
     if (gy < w_in_y0) ey = w_in_y0 - gy;
     else if (gy >= w_in_y1) ey = gy - (w_in_y1 - 1);
     int outside_y = (gy < rect->y || gy >= rect->y + rh);
+    int straight_rect_y = (gy >= rect->y + cr && gy < rect->y + rh - cr);
 
     for (uint32_t col = 0u; col < area.width; ++col) {
       int32_t gx = area.x + (int32_t)col;
+      if (!outside_y && ey == 0) {
+        if (gx < rect->x) {
+          int32_t d = rect->x - gx;
+          if (d >= br) {
+            int32_t jump = rect->x - br;
+            if (jump > gx) col = (uint32_t)(jump - 1 - area.x);
+            continue;
+          }
+          uint8_t a = (d < lut_max) ? alpha_lut[d] : 0u;
+          if (a > 0u) {
+            uint32_t px_d = line[gx];
+            uint32_t inv = 256u - (uint32_t)a;
+            uint32_t rb =
+                (((px_d & 0x00FF00FFu) * inv + s_rb * (uint32_t)a) >> 8) &
+                0x00FF00FFu;
+            uint32_t g =
+                ((((px_d >> 8) & 0x00FFu) * inv + s_g * (uint32_t)a) >> 8) &
+                0x00FFu;
+            line[gx] = rb | (g << 8);
+          }
+          continue;
+        }
+        if (straight_rect_y && gx < rect->x + rw) {
+          int32_t skip = (rect->x + rw < area_x1 ? rect->x + rw : area_x1) - 1;
+          col = (uint32_t)(skip - area.x);
+          continue;
+        }
+        if (gx >= rect->x + rw) {
+          int32_t d = gx - (rect->x + rw - 1);
+          if (d >= br) break;
+          uint8_t a = (d < lut_max) ? alpha_lut[d] : 0u;
+          if (a > 0u) {
+            uint32_t px_d = line[gx];
+            uint32_t inv = 256u - (uint32_t)a;
+            uint32_t rb =
+                (((px_d & 0x00FF00FFu) * inv + s_rb * (uint32_t)a) >> 8) &
+                0x00FF00FFu;
+            uint32_t g =
+                ((((px_d >> 8) & 0x00FFu) * inv + s_g * (uint32_t)a) >> 8) &
+                0x00FFu;
+            line[gx] = rb | (g << 8);
+          }
+          continue;
+        }
+      }
       if (!outside_y && gx >= rect->x && gx < rect->x + rw) {
         if (gx >= w_in_x0 && gx < w_in_x1) {
           int32_t skip = w_in_x1 - 1;
@@ -224,7 +267,12 @@ void comp2_draw_shadow(struct gui_surface *dst, const struct gui_rect *clip,
 
       int32_t d;
       if (ex > 0 && ey > 0) {
-        uint32_t dist_px = isqrt32_approx((uint32_t)(ex * ex + ey * ey));
+        uint32_t d2 = (uint32_t)(ex * ex + ey * ey);
+        uint32_t max_d = (uint32_t)(cr + br);
+        if (d2 >= max_d * max_d) continue;
+        uint32_t mn = (uint32_t)(ex < ey ? ex : ey);
+        uint32_t mx = (uint32_t)(ex > ey ? ex : ey);
+        uint32_t dist_px = mx + ((mn * 106u) >> 8);
         d = (int32_t)dist_px - cr;
       } else if (ex > 0) {
         d = ex - cr;
@@ -368,6 +416,40 @@ static void downsample_region_box(const struct gui_surface *src,
                                   uint8_t ds_shift) {
   uint32_t pitch_px = src->pitch / 4u;
   uint32_t step = 1u << ds_shift;
+  if (ds_shift == 3u) {
+    for (uint32_t by = 0u; by < bh; ++by) {
+      uint32_t y0 = by * 8u;
+      uint32_t y4 = y0 + 4u;
+      if (y0 >= bounds->height) y0 = bounds->height - 1u;
+      if (y4 >= bounds->height) y4 = bounds->height - 1u;
+      const uint32_t *r0 =
+          src->pixels + (size_t)(bounds->y + (int32_t)y0) * pitch_px +
+          (size_t)bounds->x;
+      const uint32_t *r4 =
+          src->pixels + (size_t)(bounds->y + (int32_t)y4) * pitch_px +
+          (size_t)bounds->x;
+      uint32_t *d = dst_px + (size_t)by * bw;
+      for (uint32_t bx = 0u; bx < bw; ++bx) {
+        uint32_t x0 = bx * 8u;
+        uint32_t x4 = x0 + 4u;
+        if (x0 >= bounds->width) x0 = bounds->width - 1u;
+        if (x4 >= bounds->width) x4 = bounds->width - 1u;
+        uint32_t c0 = r0[x0], c1 = r0[x4], c2 = r4[x0], c3 = r4[x4];
+        uint32_t rb =
+            (((c0 & 0x00FF00FFu) + (c1 & 0x00FF00FFu) +
+              (c2 & 0x00FF00FFu) + (c3 & 0x00FF00FFu)) >>
+             2) &
+            0x00FF00FFu;
+        uint32_t g =
+            ((((c0 >> 8) & 0xFFu) + ((c1 >> 8) & 0xFFu) +
+              ((c2 >> 8) & 0xFFu) + ((c3 >> 8) & 0xFFu)) >>
+             2) &
+            0xFFu;
+        d[bx] = rb | (g << 8);
+      }
+    }
+    return;
+  }
   if (ds_shift == 2u) {
     for (uint32_t by = 0u; by < bh; ++by) {
       uint32_t y0 = by * 4u;
@@ -387,6 +469,36 @@ static void downsample_region_box(const struct gui_surface *src,
         if (x0 >= bounds->width) x0 = bounds->width - 1u;
         if (x2 >= bounds->width) x2 = bounds->width - 1u;
         uint32_t c0 = r0[x0], c1 = r0[x2], c2 = r2[x0], c3 = r2[x2];
+        uint32_t rb =
+            (((c0 & 0x00FF00FFu) + (c1 & 0x00FF00FFu) +
+              (c2 & 0x00FF00FFu) + (c3 & 0x00FF00FFu)) >>
+             2) &
+            0x00FF00FFu;
+        uint32_t g =
+            ((((c0 >> 8) & 0xFFu) + ((c1 >> 8) & 0xFFu) +
+              ((c2 >> 8) & 0xFFu) + ((c3 >> 8) & 0xFFu)) >>
+             2) &
+            0xFFu;
+        d[bx] = rb | (g << 8);
+      }
+    }
+    return;
+  }
+  if (ds_shift == 1u) {
+    for (uint32_t by = 0u; by < bh; ++by) {
+      uint32_t y0 = by * 2u;
+      uint32_t y1 = (y0 + 1u < bounds->height) ? (y0 + 1u) : (bounds->height - 1u);
+      const uint32_t *r0 =
+          src->pixels + (size_t)(bounds->y + (int32_t)y0) * pitch_px +
+          (size_t)bounds->x;
+      const uint32_t *r1 =
+          src->pixels + (size_t)(bounds->y + (int32_t)y1) * pitch_px +
+          (size_t)bounds->x;
+      uint32_t *d = dst_px + (size_t)by * bw;
+      for (uint32_t bx = 0u; bx < bw; ++bx) {
+        uint32_t x0 = bx * 2u;
+        uint32_t x1 = (x0 + 1u < bounds->width) ? (x0 + 1u) : (bounds->width - 1u);
+        uint32_t c0 = r0[x0], c1 = r0[x1], c2 = r1[x0], c3 = r1[x1];
         uint32_t rb =
             (((c0 & 0x00FF00FFu) + (c1 & 0x00FF00FFu) +
               (c2 & 0x00FF00FFu) + (c3 & 0x00FF00FFu)) >>
@@ -480,8 +592,9 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
 
   uint64_t px_area = (uint64_t)bounds.width * (uint64_t)bounds.height;
   uint8_t ds_shift = 0u;
-  if (px_area > 200000u) ds_shift = 2u;
-  else if (px_area > 65536u) ds_shift = 1u;
+  if (px_area >= 240000u && corner_radius == 0u) ds_shift = 3u;
+  else if (px_area >= 16000u) ds_shift = 2u;
+  else if (px_area >= 4000u) ds_shift = 1u;
   uint32_t bw = (bounds.width + (1u << ds_shift) - 1u) >> ds_shift;
   uint32_t bh = (bounds.height + (1u << ds_shift) - 1u) >> ds_shift;
   if (bw == 0u) bw = 1u;
@@ -507,8 +620,10 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
     g_metrics_v2.blur_cache_misses++;
     uint32_t sr = (radius + (1u << ds_shift) - 1u) >> ds_shift;
     if (sr < 1u) sr = 1u;
-    uint32_t r1 = sr > 6u ? (sr / 2u) : (ds_shift > 0u ? (sr + 1u) / 2u : sr);
-    uint32_t r2 = sr > 6u ? (sr - r1) : (ds_shift > 0u && sr > 1u ? (sr - r1) : 0u);
+    if (ds_shift == 3u && sr < 2u) sr = 2u;
+    uint32_t r1 = (ds_shift >= 2u) ? sr : ((sr >= 2u) ? (sr + 1u) / 2u : sr);
+    uint32_t r2 =
+        (ds_shift <= 1u && sr >= 2u) ? ((sr - r1 > 0u) ? (sr - r1) : 1u) : 0u;
     if (ds_shift == 0u) {
       uint32_t pitch_px = dst->pitch / 4u;
       for (uint32_t y = 0u; y < bounds.height; ++y) {
@@ -543,9 +658,40 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
         box_blur_v_col(slot->pixels, bw, bh, x, r2);
       }
     }
-    for (uint32_t y = 0u; y < bh; ++y) {
-      comp2_blend_scanline(slot->pixels + (size_t)y * bw, tint_rgb, tint_alpha,
-                           bw);
+    /* Apply ~1.20x integer vibrancy boost fused with SWAR tint blend in one pass. */
+    uint32_t t_a = tint_alpha;
+    uint32_t t_inv = 256u - t_a;
+    uint32_t t_rb_a = (tint_rgb & 0x00FF00FFu) * t_a;
+    uint32_t t_g_a = ((tint_rgb >> 8) & 0xFFu) * t_a;
+    if (ds_shift == 3u && tint_alpha >= 140u) {
+      for (uint32_t i = 0u; i < bw * bh; ++i) {
+        uint32_t p = slot->pixels[i];
+        uint32_t out_rb = (((p & 0x00FF00FFu) * t_inv + t_rb_a) >> 8) & 0x00FF00FFu;
+        uint32_t out_g = ((((p >> 8) & 0xFFu) * t_inv + t_g_a) >> 8) & 0xFFu;
+        slot->pixels[i] = out_rb | (out_g << 8);
+      }
+    } else {
+      for (uint32_t y = 0u; y < bh; ++y) {
+        if ((y & 31u) == 0u) comp_service_pump();
+        uint32_t *row_px = slot->pixels + (size_t)y * bw;
+        for (uint32_t x = 0u; x < bw; ++x) {
+          uint32_t p = row_px[x];
+          int32_t pr = (int32_t)((p >> 16) & 0xFFu);
+          int32_t pg = (int32_t)((p >> 8) & 0xFFu);
+          int32_t pb = (int32_t)(p & 0xFFu);
+          int32_t luma = (pr * 77 + pg * 150 + pb * 29) >> 8;
+          int32_t nr = luma + (((pr - luma) * 154) >> 7);
+          int32_t ng = luma + (((pg - luma) * 154) >> 7);
+          int32_t nb = luma + (((pb - luma) * 154) >> 7);
+          if (nr < 0) nr = 0; else if (nr > 255) nr = 255;
+          if (ng < 0) ng = 0; else if (ng > 255) ng = 255;
+          if (nb < 0) nb = 0; else if (nb > 255) nb = 255;
+          uint32_t rb = ((uint32_t)nr << 16) | (uint32_t)nb;
+          uint32_t out_rb = ((rb * t_inv + t_rb_a) >> 8) & 0x00FF00FFu;
+          uint32_t out_g = (((uint32_t)ng * t_inv + t_g_a) >> 8) & 0xFFu;
+          row_px[x] = out_rb | (out_g << 8);
+        }
+      }
     }
     slot->x = bounds.x;
     slot->y = bounds.y;
@@ -572,6 +718,7 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
 
   if (slot->ds_shift == 0u) {
     for (uint32_t row = 0u; row < area.height; ++row) {
+      if ((row & 31u) == 0u) comp_service_pump();
       int32_t gy = area.y + (int32_t)row;
       int32_t ly = gy - rect->y;
       uint32_t sy = (uint32_t)(gy - bounds.y);
@@ -595,14 +742,42 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
         if (d2 <= r * r) dline[gx] = sline[sx];
       }
     }
+  } else if (slot->ds_shift == 3u && r == 0u) {
+    (void)comp2_tiles_upsample_blur_ds3(dst->pixels, pitch_px, &area, bounds.x,
+                                        bounds.y, slot->pixels, slot->bw,
+                                        slot->bh);
   } else {
     uint32_t sh_ds = slot->ds_shift;
     uint32_t ds_mask = (1u << sh_ds) - 1u;
     uint32_t frac_shift = 8u - sh_ds;
     uint32_t sbw = slot->bw;
     uint32_t sbh = slot->bh;
+    int ds2_mid_done = 0;
+    int32_t ds2_mid_y0 = 0, ds2_mid_y1 = 0;
+    if (slot->ds_shift == 2u) {
+      int32_t area_y1 = area.y + (int32_t)area.height;
+      ds2_mid_y0 = rect->y + (int32_t)r;
+      if (ds2_mid_y0 < area.y) ds2_mid_y0 = area.y;
+      ds2_mid_y1 = rect->y + (int32_t)(rect->height - r);
+      if (ds2_mid_y1 > area_y1) ds2_mid_y1 = area_y1;
+      if (ds2_mid_y1 > ds2_mid_y0 &&
+          (uint64_t)area.width * (uint64_t)(ds2_mid_y1 - ds2_mid_y0) >= 32768u &&
+          (uint32_t)(ds2_mid_y1 - ds2_mid_y0) >= 64u) {
+        struct gui_rect mid_area = {area.x, ds2_mid_y0, area.width,
+                                    (uint32_t)(ds2_mid_y1 - ds2_mid_y0)};
+        (void)comp2_tiles_upsample_blur_ds2(dst->pixels, pitch_px, &mid_area,
+                                            bounds.x, bounds.y, slot->pixels,
+                                            sbw, sbh);
+        ds2_mid_done = 1;
+      }
+    }
     for (uint32_t row = 0u; row < area.height; ++row) {
       int32_t gy = area.y + (int32_t)row;
+      if (ds2_mid_done && gy >= ds2_mid_y0 && gy < ds2_mid_y1) {
+        row = (uint32_t)(ds2_mid_y1 - area.y) - 1u;
+        continue;
+      }
+      if ((row & 31u) == 0u) comp_service_pump();
       int32_t ly = gy - rect->y;
       uint32_t sy = (uint32_t)(gy - bounds.y);
       uint32_t y0 = sy >> sh_ds;
@@ -618,7 +793,9 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
         int32_t gx = area.x + (int32_t)col;
         int32_t lx = gx - rect->x;
         uint32_t sx = (uint32_t)(gx - bounds.x);
-        if (sh_ds == 2u && row_mid && (sx & 3u) == 0u && col + 4u <= area.width) {
+        if (sh_ds == 2u &&
+            (row_mid || (lx >= (int32_t)r && lx + 4 <= (int32_t)(rect->width - r))) &&
+            (sx & 3u) == 0u && col + 4u <= area.width) {
           uint32_t x0 = sx >> 2;
           if (x0 >= sbw) x0 = sbw - 1u;
           uint32_t x1 = (x0 + 1u < sbw) ? (x0 + 1u) : (sbw - 1u);
@@ -638,7 +815,9 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
           col += 3u;
           continue;
         }
-        if (sh_ds == 1u && row_mid && (sx & 1u) == 0u && col + 2u <= area.width) {
+        if (sh_ds == 1u &&
+            (row_mid || (lx >= (int32_t)r && lx + 2 <= (int32_t)(rect->width - r))) &&
+            (sx & 1u) == 0u && col + 2u <= area.width) {
           uint32_t x0 = sx >> 1;
           if (x0 >= sbw) x0 = sbw - 1u;
           uint32_t x1 = (x0 + 1u < sbw) ? (x0 + 1u) : (sbw - 1u);

@@ -33,6 +33,7 @@
 #define VIRTIO_GPU_CMD_RESOURCE_FLUSH          0x0104u
 #define VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D     0x0105u
 #define VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING 0x0106u
+#define VIRTIO_GPU_CMD_RESOURCE_DETACH_BACKING 0x0107u
 
 #define VIRTIO_GPU_RESP_OK_NODATA              0x1100u
 #define VIRTIO_GPU_RESP_OK_DISPLAY_INFO        0x1101u
@@ -131,6 +132,18 @@ struct vgpu_transfer_to_host_2d {
   uint32_t padding;
 } __attribute__((packed));
 
+struct vgpu_res_detach_backing {
+  struct vgpu_ctrl_hdr hdr;
+  uint32_t resource_id;
+  uint32_t padding;
+} __attribute__((packed));
+
+struct vgpu_res_unref {
+  struct vgpu_ctrl_hdr hdr;
+  uint32_t resource_id;
+  uint32_t padding;
+} __attribute__((packed));
+
 struct vgpu_resource_flush {
   struct vgpu_ctrl_hdr hdr;
   struct vgpu_rect r;
@@ -165,6 +178,7 @@ struct virtio_gpu_state {
   size_t backing_pages;
   uint32_t width;
   uint32_t height;
+  uint32_t resource_id;
 };
 
 static struct virtio_gpu_state g_vgpu;
@@ -246,6 +260,65 @@ static int submit_ctrl_sync(const void *req, uint32_t req_len,
 
   uint64_t t0 = x64_timebase_now_us();
   while (g_vgpu.used->idx == g_vgpu.last_used) {
+    __asm__ volatile("pause" ::: "memory");
+    if (x64_timebase_now_us() - t0 > 50000u) {
+      klog(KLOG_WARN, "[virtio-gpu] controlq timeout; falling back to GOP.");
+      g_vgpu.active = 0;
+      return -1;
+    }
+  }
+  g_vgpu.last_used = g_vgpu.used->idx;
+  return 0;
+}
+
+static int submit_ctrl_pair_sync(const void *req1, uint32_t req1_len,
+                                 uint32_t resp1_len, const void *req2,
+                                 uint32_t req2_len, uint32_t resp2_len) {
+  if (!g_vgpu.desc || !g_vgpu.avail || !g_vgpu.used || !g_vgpu.notify_base)
+    return -1;
+  if (req1_len > 1024u || resp1_len > 1024u || req2_len > 1024u ||
+      resp2_len > 1024u) {
+    return -1;
+  }
+
+  kmemcpy(g_vgpu.cmd_page, req1, req1_len);
+  vgpu_zero(g_vgpu.cmd_page + 1024u, resp1_len);
+  kmemcpy(g_vgpu.cmd_page + 2048u, req2, req2_len);
+  vgpu_zero(g_vgpu.cmd_page + 3072u, resp2_len);
+
+  g_vgpu.desc[0].addr = g_vgpu.cmd_phys;
+  g_vgpu.desc[0].len = req1_len;
+  g_vgpu.desc[0].flags = VRING_DESC_F_NEXT;
+  g_vgpu.desc[0].next = 1u;
+
+  g_vgpu.desc[1].addr = g_vgpu.cmd_phys + 1024u;
+  g_vgpu.desc[1].len = resp1_len;
+  g_vgpu.desc[1].flags = VRING_DESC_F_WRITE;
+  g_vgpu.desc[1].next = 0u;
+
+  g_vgpu.desc[2].addr = g_vgpu.cmd_phys + 2048u;
+  g_vgpu.desc[2].len = req2_len;
+  g_vgpu.desc[2].flags = VRING_DESC_F_NEXT;
+  g_vgpu.desc[2].next = 3u;
+
+  g_vgpu.desc[3].addr = g_vgpu.cmd_phys + 3072u;
+  g_vgpu.desc[3].len = resp2_len;
+  g_vgpu.desc[3].flags = VRING_DESC_F_WRITE;
+  g_vgpu.desc[3].next = 0u;
+
+  uint16_t slot0 = g_vgpu.avail->idx % g_vgpu.queue_sz;
+  uint16_t slot1 = (uint16_t)(g_vgpu.avail->idx + 1u) % g_vgpu.queue_sz;
+  g_vgpu.avail->ring[slot0] = 0u;
+  g_vgpu.avail->ring[slot1] = 2u;
+  __asm__ volatile("mfence" ::: "memory");
+  g_vgpu.avail->idx += 2u;
+  __asm__ volatile("mfence" ::: "memory");
+
+  mmio_w16(g_vgpu.notify_base,
+           (uint32_t)g_vgpu.ctrl_notify_off * g_vgpu.notify_mult, 0u);
+
+  uint64_t t0 = x64_timebase_now_us();
+  while ((uint16_t)(g_vgpu.used->idx - g_vgpu.last_used) < 2u) {
     __asm__ volatile("pause" ::: "memory");
     if (x64_timebase_now_us() - t0 > 50000u) {
       klog(KLOG_WARN, "[virtio-gpu] controlq timeout; falling back to GOP.");
@@ -392,6 +465,7 @@ int virtio_gpu_init(uint32_t target_w, uint32_t target_h) {
 
   g_vgpu.width = target_w;
   g_vgpu.height = target_h;
+  g_vgpu.resource_id = VGPU_RESOURCE_ID;
   size_t fb_bytes = (size_t)target_w * (size_t)target_h * sizeof(uint32_t);
   g_vgpu.backing_pages = (fb_bytes + PMM_PAGE_SIZE - 1u) / PMM_PAGE_SIZE;
   g_vgpu.backing_phys = pmm_alloc_pages(g_vgpu.backing_pages);
@@ -405,7 +479,7 @@ int virtio_gpu_init(uint32_t target_w, uint32_t target_h) {
   struct vgpu_res_create_2d cr;
   vgpu_zero(&cr, sizeof(cr));
   cr.hdr.type = VIRTIO_GPU_CMD_RESOURCE_CREATE_2D;
-  cr.resource_id = VGPU_RESOURCE_ID;
+  cr.resource_id = g_vgpu.resource_id;
   cr.format = VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM;
   cr.width = g_vgpu.width;
   cr.height = g_vgpu.height;
@@ -419,7 +493,7 @@ int virtio_gpu_init(uint32_t target_w, uint32_t target_h) {
   struct vgpu_res_attach_backing ab;
   vgpu_zero(&ab, sizeof(ab));
   ab.hdr.type = VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING;
-  ab.resource_id = VGPU_RESOURCE_ID;
+  ab.resource_id = g_vgpu.resource_id;
   ab.nr_entries = 1u;
   ab.entry.addr = g_vgpu.backing_phys;
   ab.entry.length = (uint32_t)fb_bytes;
@@ -436,7 +510,7 @@ int virtio_gpu_init(uint32_t target_w, uint32_t target_h) {
   ss.r.width = g_vgpu.width;
   ss.r.height = g_vgpu.height;
   ss.scanout_id = 0u;
-  ss.resource_id = VGPU_RESOURCE_ID;
+  ss.resource_id = g_vgpu.resource_id;
   if (submit_ctrl_sync(&ss, sizeof(ss), sizeof(struct vgpu_ctrl_hdr)) != 0 ||
       ((const struct vgpu_ctrl_hdr *)g_vgpu.resp_page)->type !=
           VIRTIO_GPU_RESP_OK_NODATA) {
@@ -451,6 +525,131 @@ int virtio_gpu_init(uint32_t target_w, uint32_t target_h) {
 
 int virtio_gpu_is_active(void) {
   return g_vgpu.active ? 1 : 0;
+}
+
+uint32_t *virtio_gpu_backing_fb(void) {
+  return g_vgpu.active ? g_vgpu.backing : NULL;
+}
+
+void virtio_gpu_get_mode(uint32_t *out_w, uint32_t *out_h) {
+  if (out_w) *out_w = g_vgpu.width;
+  if (out_h) *out_h = g_vgpu.height;
+}
+
+int virtio_gpu_set_mode(uint32_t width, uint32_t height) {
+  if (!g_vgpu.active) return -1;
+  if (width < 640u || width > 3840u || height < 480u || height > 2160u) {
+    return -1;
+  }
+  if (width == g_vgpu.width && height == g_vgpu.height) return 0;
+
+  size_t fb_bytes = (size_t)width * (size_t)height * sizeof(uint32_t);
+  size_t new_pages = (fb_bytes + PMM_PAGE_SIZE - 1u) / PMM_PAGE_SIZE;
+  if (!pmm_tier_has_headroom(PMM_TIER_DESKTOP_INTERACTIVE, new_pages)) {
+    return -1;
+  }
+  uint64_t new_phys = pmm_alloc_pages(new_pages);
+  if (!new_phys) return -1;
+  uint32_t *new_backing = (uint32_t *)(uintptr_t)new_phys;
+  vgpu_zero(new_backing, new_pages * PMM_PAGE_SIZE);
+
+  uint32_t old_res_id = g_vgpu.resource_id;
+  uint32_t new_res_id = (old_res_id == 1u) ? 2u : 1u;
+
+  struct vgpu_res_create_2d cr;
+  vgpu_zero(&cr, sizeof(cr));
+  cr.hdr.type = VIRTIO_GPU_CMD_RESOURCE_CREATE_2D;
+  cr.resource_id = new_res_id;
+  cr.format = VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM;
+  cr.width = width;
+  cr.height = height;
+  if (submit_ctrl_sync(&cr, sizeof(cr), sizeof(struct vgpu_ctrl_hdr)) != 0 ||
+      ((const struct vgpu_ctrl_hdr *)g_vgpu.resp_page)->type !=
+          VIRTIO_GPU_RESP_OK_NODATA) {
+    pmm_free_pages(new_phys, new_pages);
+    return -1;
+  }
+
+  struct vgpu_res_attach_backing ab;
+  vgpu_zero(&ab, sizeof(ab));
+  ab.hdr.type = VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING;
+  ab.resource_id = new_res_id;
+  ab.nr_entries = 1u;
+  ab.entry.addr = new_phys;
+  ab.entry.length = (uint32_t)fb_bytes;
+  if (submit_ctrl_sync(&ab, sizeof(ab), sizeof(struct vgpu_ctrl_hdr)) != 0 ||
+      ((const struct vgpu_ctrl_hdr *)g_vgpu.resp_page)->type !=
+          VIRTIO_GPU_RESP_OK_NODATA) {
+    struct vgpu_res_unref ur;
+    vgpu_zero(&ur, sizeof(ur));
+    ur.hdr.type = VIRTIO_GPU_CMD_RESOURCE_UNREF;
+    ur.resource_id = new_res_id;
+    (void)submit_ctrl_sync(&ur, sizeof(ur), sizeof(struct vgpu_ctrl_hdr));
+    pmm_free_pages(new_phys, new_pages);
+    return -1;
+  }
+
+  struct vgpu_set_scanout ss;
+  vgpu_zero(&ss, sizeof(ss));
+  ss.hdr.type = VIRTIO_GPU_CMD_SET_SCANOUT;
+  ss.r.width = width;
+  ss.r.height = height;
+  ss.scanout_id = 0u;
+  ss.resource_id = new_res_id;
+  if (submit_ctrl_sync(&ss, sizeof(ss), sizeof(struct vgpu_ctrl_hdr)) != 0 ||
+      ((const struct vgpu_ctrl_hdr *)g_vgpu.resp_page)->type !=
+          VIRTIO_GPU_RESP_OK_NODATA) {
+    struct vgpu_res_detach_backing db;
+    vgpu_zero(&db, sizeof(db));
+    db.hdr.type = VIRTIO_GPU_CMD_RESOURCE_DETACH_BACKING;
+    db.resource_id = new_res_id;
+    (void)submit_ctrl_sync(&db, sizeof(db), sizeof(struct vgpu_ctrl_hdr));
+    struct vgpu_res_unref ur;
+    vgpu_zero(&ur, sizeof(ur));
+    ur.hdr.type = VIRTIO_GPU_CMD_RESOURCE_UNREF;
+    ur.resource_id = new_res_id;
+    (void)submit_ctrl_sync(&ur, sizeof(ur), sizeof(struct vgpu_ctrl_hdr));
+    pmm_free_pages(new_phys, new_pages);
+    return -1;
+  }
+
+  struct vgpu_transfer_to_host_2d xfer;
+  vgpu_zero(&xfer, sizeof(xfer));
+  xfer.hdr.type = VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D;
+  xfer.r.width = width;
+  xfer.r.height = height;
+  xfer.resource_id = new_res_id;
+  (void)submit_ctrl_sync(&xfer, sizeof(xfer), sizeof(struct vgpu_ctrl_hdr));
+
+  struct vgpu_resource_flush fl;
+  vgpu_zero(&fl, sizeof(fl));
+  fl.hdr.type = VIRTIO_GPU_CMD_RESOURCE_FLUSH;
+  fl.r = xfer.r;
+  fl.resource_id = new_res_id;
+  (void)submit_ctrl_sync(&fl, sizeof(fl), sizeof(struct vgpu_ctrl_hdr));
+
+  struct vgpu_res_detach_backing old_db;
+  vgpu_zero(&old_db, sizeof(old_db));
+  old_db.hdr.type = VIRTIO_GPU_CMD_RESOURCE_DETACH_BACKING;
+  old_db.resource_id = old_res_id;
+  (void)submit_ctrl_sync(&old_db, sizeof(old_db), sizeof(struct vgpu_ctrl_hdr));
+
+  struct vgpu_res_unref old_ur;
+  vgpu_zero(&old_ur, sizeof(old_ur));
+  old_ur.hdr.type = VIRTIO_GPU_CMD_RESOURCE_UNREF;
+  old_ur.resource_id = old_res_id;
+  (void)submit_ctrl_sync(&old_ur, sizeof(old_ur), sizeof(struct vgpu_ctrl_hdr));
+
+  uint64_t old_phys = g_vgpu.backing_phys;
+  size_t old_pages = g_vgpu.backing_pages;
+  g_vgpu.width = width;
+  g_vgpu.height = height;
+  g_vgpu.resource_id = new_res_id;
+  g_vgpu.backing_phys = new_phys;
+  g_vgpu.backing_pages = new_pages;
+  g_vgpu.backing = new_backing;
+  if (old_phys && old_pages) pmm_free_pages(old_phys, old_pages);
+  return 0;
 }
 
 void virtio_gpu_present_rects(const uint32_t *src, uint32_t src_stride_px,
@@ -468,16 +667,18 @@ void virtio_gpu_present_rects(const uint32_t *src, uint32_t src_stride_px,
 
     uint32_t cw = (uint32_t)(x1 - x0);
     uint32_t ch = (uint32_t)(y1 - y0);
-    if (x0 == 0 && cw == g_vgpu.width && src_stride_px == g_vgpu.width) {
-      kmemcpy(g_vgpu.backing + (size_t)y0 * g_vgpu.width,
-              src + (size_t)y0 * src_stride_px,
-              (size_t)ch * (size_t)cw * sizeof(uint32_t));
-    } else {
-      for (uint32_t r = 0u; r < ch; ++r) {
-        uint32_t gy = (uint32_t)y0 + r;
-        kmemcpy(g_vgpu.backing + (size_t)gy * g_vgpu.width + (size_t)x0,
-                src + (size_t)gy * src_stride_px + (size_t)x0,
-                (size_t)cw * sizeof(uint32_t));
+    if (src != g_vgpu.backing) {
+      if (x0 == 0 && cw == g_vgpu.width && src_stride_px == g_vgpu.width) {
+        kmemcpy(g_vgpu.backing + (size_t)y0 * g_vgpu.width,
+                src + (size_t)y0 * src_stride_px,
+                (size_t)ch * (size_t)cw * sizeof(uint32_t));
+      } else {
+        for (uint32_t r = 0u; r < ch; ++r) {
+          uint32_t gy = (uint32_t)y0 + r;
+          kmemcpy(g_vgpu.backing + (size_t)gy * g_vgpu.width + (size_t)x0,
+                  src + (size_t)gy * src_stride_px + (size_t)x0,
+                  (size_t)cw * sizeof(uint32_t));
+        }
       }
     }
 
@@ -491,16 +692,14 @@ void virtio_gpu_present_rects(const uint32_t *src, uint32_t src_stride_px,
     xfer.offset =
         ((uint64_t)(uint32_t)y0 * g_vgpu.width + (uint64_t)(uint32_t)x0) *
         sizeof(uint32_t);
-    xfer.resource_id = VGPU_RESOURCE_ID;
-    if (submit_ctrl_sync(&xfer, sizeof(xfer), sizeof(struct vgpu_ctrl_hdr)) != 0)
-      return;
-
+    xfer.resource_id = g_vgpu.resource_id;
     struct vgpu_resource_flush fl;
     vgpu_zero(&fl, sizeof(fl));
     fl.hdr.type = VIRTIO_GPU_CMD_RESOURCE_FLUSH;
     fl.r = xfer.r;
-    fl.resource_id = VGPU_RESOURCE_ID;
-    if (submit_ctrl_sync(&fl, sizeof(fl), sizeof(struct vgpu_ctrl_hdr)) != 0)
+    fl.resource_id = g_vgpu.resource_id;
+    if (submit_ctrl_pair_sync(&xfer, sizeof(xfer), sizeof(struct vgpu_ctrl_hdr),
+                              &fl, sizeof(fl), sizeof(struct vgpu_ctrl_hdr)) != 0)
       return;
   }
 }

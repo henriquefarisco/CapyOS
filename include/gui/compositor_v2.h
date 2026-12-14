@@ -31,7 +31,9 @@
 enum capy_gpu_backend_kind {
   CAPY_GPU_BACKEND_NONE = 0,
   CAPY_GPU_BACKEND_GOP_FB = 1,
-  CAPY_GPU_BACKEND_VIRTIO_2D = 2
+  CAPY_GPU_BACKEND_VIRTIO_2D = 2,
+  CAPY_GPU_BACKEND_VMWARE_SVGA = 3,
+  CAPY_GPU_BACKEND_BOCHS_VBE = 4
 };
 
 enum capy_shell_mode {
@@ -55,7 +57,7 @@ struct gui_theme_v2 {
   uint8_t  max_performance;
   uint8_t  wallpaper_id;
   uint8_t  shell_mode;
-  uint8_t  reserved;
+  uint8_t  dock_magnification;
   uint32_t border_subtle;
   uint32_t border_strong;
   uint32_t accent;
@@ -99,11 +101,21 @@ void comp2_set_visual_prefs(uint32_t accent_rgb, uint8_t wallpaper_id,
                             uint8_t reduce_transparency, uint8_t reduce_motion,
                             uint8_t max_performance, uint8_t shell_mode,
                             uint8_t brightness_pct);
+void comp2_set_dark_mode(int dark);
+void comp2_set_dock_magnification(int enabled);
+void comp2_set_suppress_windows(int suppress);
 void comp2_apply_theme_tokens(const char *theme_name);
 void comp2_metrics_get(struct compositor_v2_metrics *out);
 void comp2_metrics_reset(void);
 void comp2_metrics_record_paint(uint64_t paint_us, int dropped);
 void comp2_metrics_record_cursor(uint64_t interval_us);
+void comp2_set_titlebar_press(uint32_t win_id, int btn_idx);
+uint32_t comp2_anim_ease_out_q10(uint32_t t_q10);
+int comp2_anim_has_active(void);
+int comp2_anim_needs_frame(void);
+int32_t comp2_anim_workspace_offset_x(void);
+void comp2_anim_set_enabled_for_test(int enabled);
+void comp2_anim_advance_test_us(uint64_t delta_us);
 
 /* Color & linear-light alpha math. */
 uint32_t comp2_blend_over_argb(uint32_t dst_rgb, uint32_t src_rgb, uint8_t alpha);
@@ -117,6 +129,12 @@ void comp2_fill_rect_alpha(struct gui_surface *dst, const struct gui_rect *clip,
 void comp2_fill_rounded_rect(struct gui_surface *dst, const struct gui_rect *clip,
                              const struct gui_rect *rect, uint32_t radius,
                              uint32_t color_rgb, uint8_t alpha);
+void comp2_fill_rounded_rect_vgrad(struct gui_surface *dst,
+                                   const struct gui_rect *clip,
+                                   const struct gui_rect *rect, uint32_t radius,
+                                   uint32_t top_rgb, uint32_t bottom_rgb,
+                                   uint8_t alpha);
+uint32_t comp2_adjust_brightness(uint32_t rgb, uint32_t pct_100);
 void comp2_stroke_rounded_rect(struct gui_surface *dst,
                                const struct gui_rect *clip,
                                const struct gui_rect *rect, uint32_t radius,
@@ -147,6 +165,8 @@ const struct gui_rect *comp2_render_clip(void);
 /* Triple-buffered output surface + damage + SMP tile dispatch + GPU present. */
 int comp2_buffers_configure(uint32_t width, uint32_t height, uint32_t pitch_bytes,
                             uint32_t *legacy_fb);
+int comp2_resize_display(uint32_t *fb, uint32_t width, uint32_t height,
+                         uint32_t pitch);
 void comp2_buffers_release(void);
 uint32_t *comp2_buffers_write_ptr(void);
 uint32_t comp2_buffers_stride_pixels(void);
@@ -188,6 +208,7 @@ void comp2_draw_text_ellipsized(struct gui_surface *dst,
 
 /* CC0 Line 01 icon atlas, app squircle plaques & Kenney 32x32 cursors. */
 void comp2_assets_init(void);
+void comp2_assets_shutdown(void);
 void comp2_draw_icon(struct gui_surface *dst, const struct gui_rect *clip,
                      int32_t x, int32_t y, uint32_t size_px, uint16_t icon_id,
                      uint32_t color_rgb, uint8_t alpha);
@@ -197,5 +218,8 @@ void comp2_draw_app_plaque(struct gui_surface *dst, const struct gui_rect *clip,
 int comp2_cursor_sample(enum comp_cursor_kind kind, uint32_t *out_w,
                         uint32_t *out_h, int32_t *out_hx, int32_t *out_hy,
                         const uint8_t **out_pixels);
+int comp2_cursor_sample_ex(enum comp_cursor_kind kind, uint32_t *out_w,
+                           uint32_t *out_h, int32_t *out_hx, int32_t *out_hy,
+                           const uint8_t **out_pixels, uint8_t *out_bpp);
 
 #endif /* GUI_COMPOSITOR_V2_H */

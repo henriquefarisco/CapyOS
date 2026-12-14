@@ -841,6 +841,8 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/gui/core/compositor_v2_buffers.o \
 	$(BUILD)/x86_64/gui/core/compositor_v2_tiles.o \
 	$(BUILD)/x86_64/gui/core/compositor_v2_wallpaper.o \
+	$(BUILD)/x86_64/gui/core/compositor_v2_anim.o \
+	$(BUILD)/x86_64/gui/core/login_screen_aguas.o \
 	$(BUILD)/x86_64/gui/core/compositor_assets.o \
 	$(BUILD)/x86_64/gui/core/font_proportional.o \
 	$(BUILD)/x86_64/arch/x86_64/display_assets.o \
@@ -865,6 +867,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/drivers/usb/usb_hid_smoke_io.o \
 	$(BUILD)/x86_64/drivers/gpu/gpu_core.o \
 	$(BUILD)/x86_64/drivers/gpu/virtio_gpu.o \
+	$(BUILD)/x86_64/drivers/gpu/vmware_svga.o \
 	$(BUILD)/x86_64/drivers/rtc/rtc.o \
 	$(BUILD)/x86_64/drivers/serial/serial_com1.o \
 	$(BUILD)/x86_64/security/sha512.o \
@@ -2757,7 +2760,7 @@ TEST_SRCS   := \
                \
                tests/gui/test_gui_event.c tests/gui/test_gui_event_helpers.c src/gui/core/event.c \
                tests/gui/test_compositor_events.c src/gui/core/compositor.c src/gui/core/compositor_damage.c src/gui/core/compositor_theme.c src/gui/core/compositor_render.c src/gui/core/compositor_cursor.c \
-               src/gui/core/compositor_v2_color.c src/gui/core/compositor_v2_effects.c src/gui/core/compositor_v2_buffers.c src/gui/core/compositor_v2_tiles.c src/gui/core/compositor_v2_wallpaper.c src/gui/core/compositor_assets.c src/gui/core/font_proportional.c \
+               src/gui/core/compositor_v2_color.c src/gui/core/compositor_v2_effects.c src/gui/core/compositor_v2_buffers.c src/gui/core/compositor_v2_tiles.c src/gui/core/compositor_v2_wallpaper.c src/gui/core/compositor_v2_anim.c src/gui/core/compositor_assets.c src/gui/core/font_proportional.c \
                tests/gui/test_syscall_gfx_backend.c src/kernel/syscall_gfx_init.c \
                tests/gui/test_compositor_smoke_gate.c src/gui/core/compositor_smoke.c tests/stubs/stub_compositor_smoke_io.c \
                tests/gui/test_widget_damage.c src/gui/widgets/widget.c \
@@ -3068,7 +3071,8 @@ test-compositor-v2-effects: src/arch/x86_64/display_assets.S \
 		tests/stubs/stub_compositor_smoke_io.c \
 		src/gui/core/compositor_v2_color.c src/gui/core/compositor_v2_effects.c \
 		src/gui/core/compositor_v2_buffers.c src/gui/core/compositor_v2_tiles.c \
-		src/gui/core/compositor_v2_wallpaper.c src/gui/core/compositor_assets.c \
+		src/gui/core/compositor_v2_wallpaper.c src/gui/core/compositor_v2_anim.c \
+		src/gui/core/compositor_assets.c \
 		src/gui/core/font_proportional.c src/gui/core/font.c src/gui/core/event.c \
 		src/gui/widgets/capyui_display_adapter.c \
 		$(CAPYUI_WIDGET_DIR)/capy_display_list.c $(CAPYUI_WIDGET_DIR)/capy_widget.c \
@@ -3086,7 +3090,8 @@ test-compositor-v2-effects: src/arch/x86_64/display_assets.S \
 		tests/stubs/stub_compositor_smoke_io.c \
 		src/gui/core/compositor_v2_color.c src/gui/core/compositor_v2_effects.c \
 		src/gui/core/compositor_v2_buffers.c src/gui/core/compositor_v2_tiles.c \
-		src/gui/core/compositor_v2_wallpaper.c src/gui/core/compositor_assets.c \
+		src/gui/core/compositor_v2_wallpaper.c src/gui/core/compositor_v2_anim.c \
+		src/gui/core/compositor_assets.c \
 		src/gui/core/font_proportional.c src/gui/core/font.c src/gui/core/event.c \
 		src/gui/widgets/capyui_display_adapter.c \
 		$(CAPYUI_WIDGET_DIR)/capy_display_list.c $(CAPYUI_WIDGET_DIR)/capy_widget.c \

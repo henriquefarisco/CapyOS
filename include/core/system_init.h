@@ -44,6 +44,11 @@ struct system_settings {
     uint8_t shell_mode;
     uint8_t brightness_pct;
     uint8_t volume_pct;
+    uint8_t dark_mode;
+    uint8_t dock_magnification;
+    uint16_t display_width;
+    uint16_t display_height;
+    uint8_t dock_pins[12];
 };
 
 struct system_runtime_platform {

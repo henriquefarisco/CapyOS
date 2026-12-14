@@ -3,7 +3,10 @@
 #include "arch/x86_64/timebase.h"
 #include "memory/kmem.h"
 #include "memory/pmm.h"
+#include "drivers/gpu/gpu_core.h"
 #include "drivers/gpu/virtio_gpu.h"
+#include "drivers/gpu/vmware_svga.h"
+#include "kernel/scheduler.h"
 #else
 #include <stdlib.h>
 #endif
@@ -29,9 +32,23 @@ static uint32_t g_buf_h = 0u;
 static uint32_t g_buf_stride_px = 0u;
 static uint32_t *g_legacy_fb = NULL;
 static uint64_t g_scene_gen = 1u;
+static int g_suppress_windows = 0;
 #ifndef UNIT_TEST
 static uint64_t g_last_frame_pace_us = 0u;
 #endif
+
+void comp2_set_suppress_windows(int suppress) {
+  int next = suppress ? 1 : 0;
+  if (g_suppress_windows != next) {
+    g_suppress_windows = next;
+    comp2_scene_generation_bump();
+    comp2_blur_cache_invalidate_all();
+  }
+}
+
+int comp2_windows_suppressed(void) {
+  return g_suppress_windows;
+}
 
 /* Per-buffer damage accumulated since that buffer was last presented (buffer-age). */
 static struct buffer_damage_log g_pending_dmg[COMP2_MAX_BUFFERS];
@@ -60,6 +77,7 @@ static void init_default_theme_v2(void) {
   g_theme_v2.max_performance = 0u;
   g_theme_v2.wallpaper_id = CAPY_WALLPAPER_IGARAPE;
   g_theme_v2.shell_mode = CAPY_SHELL_AGUAS;
+  g_theme_v2.dock_magnification = 1u;
   g_theme_v2.border_subtle = 0x00C6DDD7u;
   g_theme_v2.border_strong = 0x008BB8B0u;
   g_theme_v2.accent = 0x00006B60u;
@@ -81,13 +99,9 @@ const struct gui_theme_v2 *comp2_theme(void) {
   return &g_theme_v2;
 }
 
-void comp2_apply_theme_tokens(const char *theme_name) {
-  if (g_theme_v2.panel_bg == 0u && g_theme_v2.card_bg == 0u) {
-    init_default_theme_v2();
-  }
-  if (theme_name && comp_streq(theme_name, "aguas-escuro")) {
+static void apply_light_dark_palette(int dark) {
+  if (dark) {
     g_theme_v2.dark_mode = 1u;
-    g_theme_v2.wallpaper_id = CAPY_WALLPAPER_VAZANTE;
     g_theme_v2.wallpaper_fallback = 0x000B183Bu;
     g_theme_v2.desktop_scrim = 0x00050A1Au;
     g_theme_v2.text_primary = 0x00EFFAF8u;
@@ -96,51 +110,74 @@ void comp2_apply_theme_tokens(const char *theme_name) {
     g_theme_v2.card_bg = 0x001C293Eu;
     g_theme_v2.sidebar_bg = 0x00111A29u;
     g_theme_v2.glass_tint = 0x00151F30u;
-    g_theme_v2.glass_alpha = 224u; /* 88% */
+    g_theme_v2.glass_alpha = 212u;
     g_theme_v2.border_subtle = 0x002B3D54u;
     g_theme_v2.border_strong = 0x0046617Eu;
-    g_theme_v2.accent = 0x0066EDD2u;
     g_theme_v2.selection_bg = 0x00203C42u;
-    g_theme_v2.selection_fg = 0x0066EDD2u;
+    g_theme_v2.selection_fg =
+        (g_theme_v2.accent != 0u && g_theme_v2.accent != 0x00006B60u)
+            ? comp2_adjust_brightness(g_theme_v2.accent, 130u)
+            : 0x0066EDD2u;
     g_theme_v2.warning_bg = 0x00382F27u;
     g_theme_v2.warning_fg = 0x00FFD58Au;
     g_theme_v2.shadow_rgb = 0x00000000u;
-  } else if (theme_name && comp_streq(theme_name, "aguas-buriti")) {
+  } else {
     g_theme_v2.dark_mode = 0u;
-    g_theme_v2.wallpaper_id = CAPY_WALLPAPER_BURITI;
-    g_theme_v2.wallpaper_fallback = 0x00743C52u;
-    g_theme_v2.desktop_scrim = 0x003A1B27u;
+    g_theme_v2.wallpaper_fallback = 0x0007565Bu;
+    g_theme_v2.desktop_scrim = 0x00042228u;
     g_theme_v2.text_primary = 0x00102F31u;
     g_theme_v2.text_secondary = 0x00456461u;
-    g_theme_v2.panel_bg = 0x00FAF6F4u;
+    g_theme_v2.panel_bg = 0x00F6FAF8u;
     g_theme_v2.card_bg = 0x00FFFFFFu;
-    g_theme_v2.sidebar_bg = 0x00F2ECE8u;
-    g_theme_v2.glass_tint = 0x00FAF6F4u;
-    g_theme_v2.glass_alpha = 216u;
-    g_theme_v2.border_subtle = 0x00E0D0C8u;
-    g_theme_v2.border_strong = 0x00B89E94u;
-    g_theme_v2.accent = 0x00006B60u;
+    g_theme_v2.sidebar_bg = 0x00EAF3F0u;
+    g_theme_v2.glass_tint = 0x00F6FAF8u;
+    g_theme_v2.glass_alpha = 204u;
+    g_theme_v2.border_subtle = 0x00C6DDD7u;
+    g_theme_v2.border_strong = 0x008BB8B0u;
     g_theme_v2.selection_bg = 0x00CEF2E2u;
-    g_theme_v2.selection_fg = 0x00006B60u;
+    g_theme_v2.selection_fg =
+        (g_theme_v2.accent != 0u) ? g_theme_v2.accent : 0x00006B60u;
     g_theme_v2.warning_bg = 0x00FFF0CFu;
     g_theme_v2.warning_fg = 0x00813D00u;
     g_theme_v2.shadow_rgb = 0x00081D28u;
-  } else {
-    uint32_t keep_accent = g_theme_v2.accent;
-    uint8_t rt = g_theme_v2.reduce_transparency;
-    uint8_t rm = g_theme_v2.reduce_motion;
-    uint8_t mp = g_theme_v2.max_performance;
-    uint8_t sm = g_theme_v2.shell_mode;
-    uint8_t br = g_theme_v2.brightness_pct;
+  }
+}
+
+void comp2_set_dark_mode(int dark) {
+  if (g_theme_v2.panel_bg == 0u && g_theme_v2.card_bg == 0u) {
     init_default_theme_v2();
-    if (keep_accent != 0u && keep_accent != 0x0066EDD2u) {
-      g_theme_v2.accent = keep_accent;
-    }
-    g_theme_v2.reduce_transparency = rt;
-    g_theme_v2.reduce_motion = rm;
-    g_theme_v2.max_performance = mp;
-    g_theme_v2.shell_mode = sm;
-    g_theme_v2.brightness_pct = br ? br : 100u;
+  }
+  apply_light_dark_palette(dark);
+  comp2_blur_cache_invalidate_all();
+  comp2_scene_generation_bump();
+  comp_mark_all_windows_dirty();
+  comp_request_scene_redraw();
+}
+
+void comp2_set_dock_magnification(int enabled) {
+  g_theme_v2.dock_magnification = enabled ? 1u : 0u;
+  comp_mark_all_windows_dirty();
+  comp_request_scene_redraw();
+}
+
+void comp2_apply_theme_tokens(const char *theme_name) {
+  if (g_theme_v2.panel_bg == 0u && g_theme_v2.card_bg == 0u) {
+    init_default_theme_v2();
+  }
+  if (theme_name && comp_streq(theme_name, "aguas-escuro")) {
+    apply_light_dark_palette(1);
+    if (g_theme_v2.accent == 0u) g_theme_v2.accent = 0x00006B60u;
+  } else if (theme_name && comp_streq(theme_name, "aguas-buriti")) {
+    apply_light_dark_palette(0);
+    g_theme_v2.wallpaper_fallback = 0x00743C52u;
+    g_theme_v2.desktop_scrim = 0x003A1B27u;
+    g_theme_v2.panel_bg = 0x00FAF6F4u;
+    g_theme_v2.sidebar_bg = 0x00F2ECE8u;
+    g_theme_v2.glass_tint = 0x00FAF6F4u;
+    g_theme_v2.border_subtle = 0x00E0D0C8u;
+    g_theme_v2.border_strong = 0x00B89E94u;
+  } else {
+    apply_light_dark_palette(0);
   }
   comp2_wallpaper_set_active(g_theme_v2.wallpaper_id);
   comp2_wallpaper_warm(g_buf_w, g_buf_h);
@@ -152,7 +189,16 @@ void comp2_set_visual_prefs(uint32_t accent_rgb, uint8_t wallpaper_id,
                             uint8_t reduce_transparency, uint8_t reduce_motion,
                             uint8_t max_performance, uint8_t shell_mode,
                             uint8_t brightness_pct) {
-  if (accent_rgb != 0u) g_theme_v2.accent = accent_rgb & 0x00FFFFFFu;
+  if (g_theme_v2.panel_bg == 0u && g_theme_v2.card_bg == 0u) {
+    init_default_theme_v2();
+  }
+  if (accent_rgb != 0u) {
+    g_theme_v2.accent = accent_rgb & 0x00FFFFFFu;
+    g_theme_v2.selection_fg =
+        g_theme_v2.dark_mode
+            ? comp2_adjust_brightness(g_theme_v2.accent, 130u)
+            : g_theme_v2.accent;
+  }
   g_theme_v2.reduce_transparency = reduce_transparency ? 1u : 0u;
   g_theme_v2.reduce_motion = reduce_motion ? 1u : 0u;
   g_theme_v2.max_performance = max_performance ? 1u : 0u;
@@ -322,40 +368,9 @@ void comp2_buffers_present(const struct gui_rect *rects, uint32_t count,
   uint32_t *src_buf = comp2_buffers_write_ptr();
   if (!src_buf) return;
 
-  /* Mirror presented regions into the secondary PMM staging buffer when VirtIO GPU is active. */
-#ifndef UNIT_TEST
-  if (g_buffer_count > 1u) {
-    if (virtio_gpu_is_active()) {
-      uint32_t mirror_idx = 1u + (g_write_idx % (g_buffer_count - 1u));
-      uint32_t *mirror = g_buffers[mirror_idx];
-      if (mirror && mirror != src_buf) {
-        if (full_frame || !rects || count == 0u) {
-          struct gui_rect full = {0, 0, g_buf_w, g_buf_h};
-          comp2_tiles_compose_solid_or_copy(mirror, src_buf, g_buf_stride_px,
-                                            &full, 0u, 1);
-        } else {
-          for (uint32_t i = 0u; i < count; ++i) {
-            struct gui_rect clipped;
-            struct gui_surface surf = {mirror, g_buf_w, g_buf_h,
-                                       g_buf_stride_px * 4u};
-            if (!comp2_surface_clip(&surf, NULL, &rects[i], &clipped)) continue;
-            for (uint32_t r = 0u; r < clipped.height; ++r) {
-              size_t off = (size_t)(clipped.y + (int32_t)r) * g_buf_stride_px +
-                           (size_t)clipped.x;
-              comp_copy_pixels(mirror + off, src_buf + off, clipped.width);
-            }
-          }
-        }
-        src_buf = mirror;
-      }
-    }
-    g_write_idx++;
-  }
-#else
   if (g_buffer_count > 1u) {
     g_write_idx++;
   }
-#endif
 
 #ifndef UNIT_TEST
   uint64_t now_us = x64_timebase_now_us();
@@ -364,12 +379,29 @@ void comp2_buffers_present(const struct gui_rect *rects, uint32_t count,
   }
   g_last_frame_pace_us = now_us;
   if (virtio_gpu_is_active()) {
+    uint32_t *vfb = virtio_gpu_backing_fb();
+    uint32_t vw = 0u, vh = 0u;
+    const uint32_t *present_ptr = src_buf;
+    uint32_t present_stride = g_buf_stride_px;
+    virtio_gpu_get_mode(&vw, &vh);
+    if (vfb && vw == g_buf_w && vh == g_buf_h) {
+      present_ptr = vfb;
+      present_stride = vw;
+    }
     g_metrics_v2.gpu_backend_kind = CAPY_GPU_BACKEND_VIRTIO_2D;
     if (full_frame || !rects || count == 0u) {
       struct gui_rect full = {0, 0, g_buf_w, g_buf_h};
-      virtio_gpu_present_rects(src_buf, g_buf_stride_px, &full, 1u);
+      virtio_gpu_present_rects(present_ptr, present_stride, &full, 1u);
     } else {
-      virtio_gpu_present_rects(src_buf, g_buf_stride_px, rects, count);
+      virtio_gpu_present_rects(present_ptr, present_stride, rects, count);
+    }
+  } else if (vmware_svga_is_active()) {
+    g_metrics_v2.gpu_backend_kind = CAPY_GPU_BACKEND_VMWARE_SVGA;
+    if (full_frame || !rects || count == 0u) {
+      struct gui_rect full = {0, 0, g_buf_w, g_buf_h};
+      vmware_svga_present_rects(&full, 1u);
+    } else {
+      vmware_svga_present_rects(rects, count);
     }
   }
 #endif
@@ -386,6 +418,7 @@ void capy_compositor_v2_init(uint32_t width, uint32_t height, uint32_t pitch) {
   comp2_assets_init();
   comp2_wallpaper_warm(width, height);
   comp2_blur_cache_invalidate_all();
+  g_suppress_windows = 0;
   g_metrics_v2.frames_presented = 0u;
   g_metrics_v2.cursor_updates = 0u;
   g_metrics_v2.vblank_ticks = 0u;
@@ -400,9 +433,17 @@ void capy_compositor_v2_init(uint32_t width, uint32_t height, uint32_t pitch) {
   g_metrics_v2.avx2_enabled = 0u;
 #ifndef UNIT_TEST
   (void)virtio_gpu_init(width, height);
-  g_metrics_v2.gpu_backend_kind = virtio_gpu_is_active()
-                                      ? CAPY_GPU_BACKEND_VIRTIO_2D
-                                      : CAPY_GPU_BACKEND_GOP_FB;
+  if (virtio_gpu_is_active()) {
+    g_metrics_v2.gpu_backend_kind = CAPY_GPU_BACKEND_VIRTIO_2D;
+  } else {
+    (void)gpu_detect();
+    (void)vmware_svga_probe();
+    if (vmware_svga_is_active()) {
+      g_metrics_v2.gpu_backend_kind = CAPY_GPU_BACKEND_VMWARE_SVGA;
+    } else {
+      g_metrics_v2.gpu_backend_kind = CAPY_GPU_BACKEND_GOP_FB;
+    }
+  }
 #else
   (void)width;
   (void)height;
@@ -411,9 +452,73 @@ void capy_compositor_v2_init(uint32_t width, uint32_t height, uint32_t pitch) {
 #endif
 }
 
+int comp2_resize_display(uint32_t *fb, uint32_t width, uint32_t height,
+                         uint32_t pitch) {
+  if (!fb || width < 640u || height < 480u || pitch < width * 4u) return -1;
+#ifndef UNIT_TEST
+  scheduler_preempt_disable();
+#endif
+  comp_fb = fb;
+  comp_width = width;
+  comp_height = height;
+  comp_pitch = pitch;
+  if (comp2_buffers_configure(width, height, pitch, fb)) {
+    comp_backbuffer = comp2_buffers_write_ptr();
+    comp_backbuffer_stride = comp2_buffers_stride_pixels();
+  } else {
+    comp_backbuffer = fb;
+    comp_backbuffer_stride = pitch / 4u;
+  }
+#ifndef UNIT_TEST
+  if (virtio_gpu_is_active()) {
+    g_metrics_v2.gpu_backend_kind = CAPY_GPU_BACKEND_VIRTIO_2D;
+  } else if (vmware_svga_is_active()) {
+    g_metrics_v2.gpu_backend_kind = CAPY_GPU_BACKEND_VMWARE_SVGA;
+  } else if (gpu_bochs_vbe_available()) {
+    g_metrics_v2.gpu_backend_kind = CAPY_GPU_BACKEND_BOCHS_VBE;
+  } else {
+    g_metrics_v2.gpu_backend_kind = CAPY_GPU_BACKEND_GOP_FB;
+  }
+#endif
+
+  for (int i = 0; i < COMPOSITOR_MAX_WINDOWS; ++i) {
+    struct gui_window *w = &comp_windows[i];
+    if (!w->id) continue;
+    uint32_t th = w->decorated ? comp_window_title_height() : 0u;
+    int32_t min_y =
+        (w->decorated && g_theme_v2.shell_mode == CAPY_SHELL_AGUAS)
+            ? (int32_t)(32u + th)
+            : (int32_t)th;
+    if (w->frame.x + (int32_t)w->frame.width > (int32_t)width) {
+      w->frame.x = (int32_t)width - (int32_t)w->frame.width;
+    }
+    if (w->frame.x < 0) w->frame.x = 0;
+    if (w->frame.y + (int32_t)w->frame.height > (int32_t)height) {
+      w->frame.y = (int32_t)height - (int32_t)w->frame.height;
+    }
+    if (w->frame.y < min_y) w->frame.y = min_y;
+    w->content_dirty = 1u;
+  }
+
+  comp2_wallpaper_warm(width, height);
+  comp2_blur_cache_invalidate_all();
+  g_suppress_windows = 0;
+  comp2_scene_generation_bump();
+  comp_cursor_reset();
+  comp_mark_all_windows_dirty();
+  comp_request_scene_redraw();
+#ifndef UNIT_TEST
+  scheduler_preempt_enable();
+#endif
+  return 0;
+}
+
 void capy_compositor_v2_shutdown(void) {
+  g_suppress_windows = 0;
+  comp2_anim_reset();
   comp2_blur_cache_release_all();
   comp2_wallpaper_release_all();
+  comp2_assets_shutdown();
   comp2_buffers_release();
 }
 
