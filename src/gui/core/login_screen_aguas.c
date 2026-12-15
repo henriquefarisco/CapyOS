@@ -2,9 +2,11 @@
 #include "arch/x86_64/framebuffer_console.h"
 #include "arch/x86_64/kernel_main_internal.h"
 #include "arch/x86_64/kernel_runtime_control.h"
+#include "arch/x86_64/timebase.h"
 #include "auth/session.h"
 #include "auth/user.h"
 #include "auth/user_home.h"
+#include "boot/boot_ui.h"
 #include "drivers/acpi/acpi.h"
 #include "drivers/input/keyboard_layout.h"
 #include "drivers/input/mouse.h"
@@ -13,6 +15,8 @@
 #include "gui/compositor_assets_ids.h"
 #include "gui/compositor_v2.h"
 #include "kernel/module_gate.h"
+#include "kernel/scheduler.h"
+#include "kernel/task.h"
 #include "lang/localization.h"
 #include "util/kstring.h"
 
@@ -348,6 +352,17 @@ static int login_try_auth(struct login_ui_state *ui,
     return -1;
   }
   ui->password[ui->pw_len] = '\0';
+  kstrcpy(ui->status_msg, sizeof(ui->status_msg),
+          localization_select(ui->language, "Entrando...", "Signing in...",
+                              "Iniciando sesi\xc3\xb3n..."));
+  ui->status_color = comp2_theme()->accent;
+  compositor_invalidate_all();
+  compositor_render();
+  {
+    struct mouse_state ms;
+    mouse_get_state(&ms);
+    compositor_render_cursor(ms.x, ms.y);
+  }
   int rc = userdb_authenticate_with_policy(
       ui->users[ui->selected_user].username, ui->password, &rec);
   login_zero_secret(ui->password, sizeof(ui->password));
@@ -418,9 +433,14 @@ int gui_login_screen_run(struct session_context *session,
   uint32_t sh = kernel_desktop_get_height();
   uint32_t pitch = kernel_desktop_get_pitch();
 
+  boot_ui_splash_dismiss();
+  fbcon_set_visual_muted(1);
+
   g_login_ui = &ui;
   compositor_init(fb, sw, sh, pitch);
+  mouse_ps2_init();
   mouse_set_bounds((int32_t)sw, (int32_t)sh);
+  mouse_set_position((int32_t)(sw / 2u), (int32_t)(sh / 2u));
   system_platform_apply_theme(
       (settings && settings->theme[0]) ? settings->theme : "aguas-claro");
   system_platform_sync_theme(settings);
@@ -437,14 +457,29 @@ int gui_login_screen_run(struct session_context *session,
   int esc_state = 0;
   uint8_t prev_btn = 0u;
   uint32_t tick_div = 0u;
+  uint64_t last_frame_us = 0u;
 
   while (result == -1) {
+    uint64_t now_us = x64_timebase_now_us();
+    if (last_frame_us != 0u && now_us >= last_frame_us &&
+        now_us - last_frame_us < 1000u) {
+      if (scheduler_running() && task_current()) task_yield();
+      __asm__ volatile("pause");
+      continue;
+    }
+    last_frame_us = now_us;
+
     int need_redraw = 0;
+    int left_clicked = 0;
     struct mouse_state ms;
     struct mouse_event mev;
+    x64_kernel_runtime_poll_background();
     mouse_ps2_poll();
-    while (mouse_poll(&mev)) {
-      /* Drain motion/button stream while mouse_get_state aggregates coords. */
+    while (mouse_poll(&mev) == 0) {
+      if ((mev.changed & MOUSE_BUTTON_LEFT) &&
+          (mev.buttons & MOUSE_BUTTON_LEFT)) {
+        left_clicked = 1;
+      }
     }
     mouse_get_state(&ms);
     int hov = login_hit_test(sw, sh, ms.x, ms.y);
@@ -452,7 +487,8 @@ int gui_login_screen_run(struct session_context *session,
       ui.hover_id = hov;
       need_redraw = 1;
     }
-    if ((ms.buttons & MOUSE_BUTTON_LEFT) && !(prev_btn & MOUSE_BUTTON_LEFT)) {
+    if (left_clicked ||
+        ((ms.buttons & MOUSE_BUTTON_LEFT) && !(prev_btn & MOUSE_BUTTON_LEFT))) {
       if (hov == HOV_THEME) {
         comp2_set_dark_mode(!comp2_theme()->dark_mode);
         need_redraw = 1;
@@ -547,13 +583,14 @@ int gui_login_screen_run(struct session_context *session,
       }
     }
 
-    if (compositor_cursor_needs_render(ms.x, ms.y)) {
-      compositor_render_cursor(ms.x, ms.y);
-    }
     if (need_redraw || compositor_needs_render()) {
       compositor_invalidate_all();
       compositor_render();
     }
+    if (compositor_cursor_needs_render(ms.x, ms.y)) {
+      compositor_render_cursor(ms.x, ms.y);
+    }
+    if (scheduler_running() && task_current()) task_yield();
     __asm__ volatile("pause");
   }
 
@@ -561,6 +598,9 @@ int gui_login_screen_run(struct session_context *session,
   compositor_set_desktop_callback(NULL);
   compositor_shutdown();
   g_login_ui = NULL;
-  fbcon_clear_view();
+  if (result != 0) {
+    fbcon_set_visual_muted(0);
+    fbcon_clear_view();
+  }
   return result;
 }

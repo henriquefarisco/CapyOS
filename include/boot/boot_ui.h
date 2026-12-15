@@ -34,12 +34,14 @@ struct boot_ui_io {
   void (*draw_icon)(uint32_t x, uint32_t y, uint32_t scale, uint32_t color);
 };
 
-/* Lifecycle: call begin, then advance/set_status per stage, then end. */
+/* Lifecycle: call begin, then advance/set_status per stage, then end/dismiss. */
 void boot_ui_init(const struct boot_ui_io *io);
 void boot_ui_splash_begin(void);
 void boot_ui_splash_advance(uint32_t stage, uint32_t total);
 void boot_ui_splash_set_status(const char *text);
 void boot_ui_splash_end(void);
+void boot_ui_splash_dismiss(void);
+int boot_ui_splash_active(void);
 
 /* Show compatibility warnings. Returns 0=continue, 1=halt. */
 int boot_ui_show_warnings(const struct boot_warnings *w,

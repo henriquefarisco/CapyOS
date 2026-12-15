@@ -26,6 +26,7 @@
 #include "auth/user.h"
 #include "audio/builtin_music.h"
 #include "boot/boot_metrics.h"
+#include "boot/boot_ui.h"
 #include "boot/handoff.h"
 #include "core/system_init.h"
 #include "kernel/syscall_native.h"
@@ -142,6 +143,10 @@ int kernel_input_getc(char *out_char) {
 size_t kernel_input_readline(char *buf, size_t maxlen, int mask) {
   if (!buf || maxlen < 2) {
     return 0;
+  }
+  if (fbcon_is_visual_muted() || boot_ui_splash_active()) {
+    boot_ui_splash_end();
+    fbcon_unmute_for_input();
   }
 
   size_t len = 0;
@@ -601,7 +606,7 @@ int login_consume_recovery_login_request(void) {
 }
 
 void login_show_splash(const struct system_settings *settings) {
-  if (!settings || !settings->splash_enabled) {
+  if (!settings || !settings->splash_enabled || fbcon_is_visual_muted()) {
     return;
   }
   ui_boot_splash();

@@ -228,8 +228,10 @@ void system_platform_sync_theme(const struct system_settings *settings) {
   if (!g_con.fb || g_con.width == 0 || g_con.height == 0) {
     return;
   }
-  fbcon_fill_rect_px(0, 0, g_con.width, g_con.height, g_con.bg);
-  ui_draw_bars();
+  if (!g_fbcon_visual_muted) {
+    fbcon_fill_rect_px(0, 0, g_con.width, g_con.height, g_con.bg);
+    ui_draw_bars();
+  }
   g_con.col = 0;
   g_con.row = 0;
 }
@@ -391,6 +393,9 @@ static void login_window_layout_text(uint32_t x, uint32_t y, const char *text,
 }
 
 void login_render_window_layout(void) {
+  if (g_fbcon_visual_muted) {
+    return;
+  }
 #if !defined(CAPYOS_PROFILE_CORE_ONLY) && !defined(UNIT_TEST)
   if (gui_login_screen_available(NULL)) {
     return;
@@ -511,6 +516,31 @@ void fbcon_set_visual_muted(int muted) {
   g_fbcon_visual_muted = muted ? 1 : 0;
 }
 
+int fbcon_is_visual_muted(void) {
+  return g_fbcon_visual_muted ? 1 : 0;
+}
+
+void fbcon_unmute_for_input(void) {
+  char pending[sizeof(g_fbcon_muted_line)];
+  size_t pending_len = 0u;
+  if (g_fbcon_visual_muted && g_fbcon_muted_len > 0u) {
+    pending_len = g_fbcon_muted_len;
+    if (pending_len >= sizeof(pending)) {
+      pending_len = sizeof(pending) - 1u;
+    }
+    for (size_t i = 0u; i < pending_len; ++i) {
+      pending[i] = g_fbcon_muted_line[i];
+    }
+    pending[pending_len] = '\0';
+  }
+  fbcon_set_visual_muted(0);
+  if (pending_len > 0u) {
+    for (size_t i = 0u; i < pending_len; ++i) {
+      fbcon_putc(pending[i]);
+    }
+  }
+}
+
 /* ── main character output ───────────────────────────────────────────── */
 
 static void fbcon_mirror_char(char c) {
@@ -592,8 +622,10 @@ void fbcon_clear_view(void) {
   if (!g_con.fb || g_con.height <= g_con.origin_y) {
     return;
   }
-  fbcon_fill_rect_px(0, g_con.origin_y, g_con.width,
-                     g_con.height - g_con.origin_y, g_con.bg);
+  if (!g_fbcon_visual_muted) {
+    fbcon_fill_rect_px(0, g_con.origin_y, g_con.width,
+                       g_con.height - g_con.origin_y, g_con.bg);
+  }
   g_con.col = 0;
   g_con.row = 0;
 }

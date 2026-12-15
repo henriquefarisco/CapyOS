@@ -342,6 +342,8 @@ EFI_STATUS log_open(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, log_file_t *out);
 void log_write_ascii(log_file_t *lf, const char *s);
 void log_write_u64_hex(log_file_t *lf, UINT64 v);
 void log_write_bytes_hex(log_file_t *lf, const UINT8 *p, UINTN len);
+extern BOOLEAN g_uefi_quiet_boot;
+
 EFI_STATUS get_gop(EFI_SYSTEM_TABLE *st,
                    EFI_GRAPHICS_OUTPUT_PROTOCOL **gop_out);
 

@@ -2,6 +2,10 @@
    login. */
 #include "internal/first_boot_internal.h"
 #include "auth/user_home.h"
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+#include "arch/x86_64/framebuffer_console.h"
+#include "boot/boot_ui.h"
+#endif
 #if !defined(CAPYOS_PROFILE_CORE_ONLY) && !defined(UNIT_TEST)
 #include "gui/login_screen.h"
 #endif
@@ -340,6 +344,16 @@ void system_show_splash(const struct system_settings *settings) {
   vga_clear();
 }
 
+static void setup_reveal_cli_console(void) {
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+  if (boot_ui_splash_active() || fbcon_is_visual_muted()) {
+    boot_ui_splash_end();
+    fbcon_set_visual_muted(0);
+    fbcon_clear_view();
+  }
+#endif
+}
+
 /* ---- login ---- */
 int system_login(struct session_context *session,
                  const struct system_settings *settings) {
@@ -350,6 +364,7 @@ int system_login(struct session_context *session,
   }
   while (system_detect_first_boot() != 0) {
     char retry_setup[8];
+    setup_reveal_cli_console();
     config_print_line(localization_select(
         language,
         "A configuracao inicial precisa ser concluida antes do login.",
@@ -398,6 +413,7 @@ int system_login(struct session_context *session,
     return 0;
   }
 #endif
+  setup_reveal_cli_console();
   vga_newline();
   config_print_line(system_ui_text(language, SYS_UI_LOGIN_TITLE));
   if (settings) {

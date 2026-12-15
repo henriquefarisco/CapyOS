@@ -206,8 +206,10 @@ static EFI_STATUS load_kernel(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
           uefi_call_wrapper(bio->ReadBlocks, 5, bio, bio->Media->MediaId, lba,
                             total_bytes, kernel_buf);
       if (!EFI_ERROR(rb)) {
-        Print(L"[UEFI] Kernel raw lba=%lu bytes=%lu buf=0x%lx\r\n", lba,
-              total_bytes, (UINT64)(UINTN)kernel_buf);
+        if (!g_uefi_quiet_boot) {
+          Print(L"[UEFI] Kernel raw lba=%lu bytes=%lu buf=0x%lx\r\n", lba,
+                total_bytes, (UINT64)(UINTN)kernel_buf);
+        }
         EFI_STATUS lkst = load_kernel_from_buffer(
             st, kernel_buf, (UINTN)total_bytes, entry_out);
         FreePool(kernel_buf);
@@ -365,7 +367,9 @@ EFI_STATUS load_kernel_streaming(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
     if (boot_part_lba != 0) {
       lba += boot_part_lba;
     }
-    Print(L"[UEFI] Kernel raw lba=%lu bytes=%lu\r\n", lba, total_bytes);
+    if (!g_uefi_quiet_boot) {
+      Print(L"[UEFI] Kernel raw lba=%lu bytes=%lu\r\n", lba, total_bytes);
+    }
 
     struct kernel_block_reader block_reader = {
         .bio = bio,

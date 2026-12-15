@@ -41,8 +41,15 @@ int main(void) {
     boot_ui_splash_advance(100, 100);
     assert(calls == before);
     boot_ui_splash_begin();
+    assert(boot_ui_splash_active() == 1);
     before = calls;
     boot_ui_splash_advance(1, 100);
     assert(calls == before + 1 && last_w == 4);
-    puts("[boot-ui] bounded delta writes, regression, restart and inactive passed");
+    before = calls;
+    boot_ui_splash_dismiss();
+    assert(boot_ui_splash_active() == 0);
+    assert(calls == before);
+    boot_ui_splash_advance(50, 100);
+    assert(calls == before);
+    puts("[boot-ui] bounded delta writes, regression, restart, dismiss and inactive passed");
 }

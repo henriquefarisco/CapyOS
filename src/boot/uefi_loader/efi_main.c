@@ -1,5 +1,7 @@
 #include "internal/uefi_loader_internal.h"
 
+BOOLEAN g_uefi_quiet_boot = FALSE;
+
 static VOID cpuid_leaf(UINT32 leaf, UINT32 subleaf, UINT32 *eax, UINT32 *ebx,
                        UINT32 *ecx, UINT32 *edx) {
   UINT32 a = 0, b = 0, c = 0, d = 0;
@@ -44,31 +46,13 @@ static BOOLEAN uefi_loader_running_on_hyperv(void) {
 
 EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab) {
   InitializeLib(image, systab);
-  Print(L"CapyOS UEFI loader: iniciando\r\n");
   disable_uefi_watchdog(systab);
 
-  {
-    EFI_LOADED_IMAGE *self_image = NULL;
-    EFI_STATUS self_st = uefi_call_wrapper(systab->BootServices->HandleProtocol,
-                                           3, image, &LoadedImageProtocol,
-                                           (VOID **)&self_image);
-    if (!EFI_ERROR(self_st) && self_image) {
-      Print(L"[UEFI] Loader image base=0x%lx size=0x%lx\r\n",
-            (UINT64)(UINTN)self_image->ImageBase, (UINT64)self_image->ImageSize);
-    }
-  }
-  {
-    EFI_STATUS reserve_st = kernel_reserve_fixed_window(systab);
-    if (EFI_ERROR(reserve_st)) {
-      Print(L"[UEFI] Aviso: reserva antecipada do kernel@0x%lx (%lu KiB) falhou: %r\r\n",
-            (UINT64)KERNEL_FIXED_RESERVE_BASE,
-            (UINT64)(KERNEL_FIXED_RESERVE_BYTES / 1024ULL), reserve_st);
-    } else {
-      Print(L"[UEFI] Reserva antecipada do kernel: base=0x%lx size=%lu KiB\r\n",
-            (UINT64)g_kernel_reserved_base,
-            (UINT64)((UINT64)g_kernel_reserved_pages << 2));
-    }
-  }
+  EFI_LOADED_IMAGE *self_image = NULL;
+  EFI_STATUS self_st = uefi_call_wrapper(systab->BootServices->HandleProtocol,
+                                         3, image, &LoadedImageProtocol,
+                                         (VOID **)&self_image);
+  EFI_STATUS reserve_st = kernel_reserve_fixed_window(systab);
 
   // Carrega boot config cedo para detectar instalacao anterior.
   {
@@ -86,6 +70,32 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab) {
   BOOLEAN install_marker = boot_volume_has_marker(image, systab);
   BOOLEAN install_ro = boot_volume_is_readonly(image, systab);
   BOOLEAN install_cdrom = boot_device_is_cdrom(image, systab);
+  g_uefi_quiet_boot =
+      !install_marker &&
+      (!g_runtime_boot_cfg_valid ||
+       !(g_runtime_boot_cfg.flags & BOOT_CONFIG_FLAG_HAS_SETUP_DATA) ||
+       g_runtime_boot_cfg.splash_enabled);
+  if (g_uefi_quiet_boot && systab->ConOut && systab->ConOut->EnableCursor) {
+    (void)uefi_call_wrapper(systab->ConOut->EnableCursor, 2, systab->ConOut,
+                            FALSE);
+  }
+  if (!g_uefi_quiet_boot) {
+    Print(L"CapyOS UEFI loader: iniciando\r\n");
+    if (!EFI_ERROR(self_st) && self_image) {
+      Print(L"[UEFI] Loader image base=0x%lx size=0x%lx\r\n",
+            (UINT64)(UINTN)self_image->ImageBase,
+            (UINT64)self_image->ImageSize);
+    }
+  }
+  if (EFI_ERROR(reserve_st)) {
+    Print(L"[UEFI] Aviso: reserva antecipada do kernel@0x%lx (%lu KiB) falhou: %r\r\n",
+          (UINT64)KERNEL_FIXED_RESERVE_BASE,
+          (UINT64)(KERNEL_FIXED_RESERVE_BYTES / 1024ULL), reserve_st);
+  } else if (!g_uefi_quiet_boot) {
+    Print(L"[UEFI] Reserva antecipada do kernel: base=0x%lx size=%lu KiB\r\n",
+          (UINT64)g_kernel_reserved_base,
+          (UINT64)((UINT64)g_kernel_reserved_pages << 2));
+  }
   if (install_marker) {
     kernel_release_fixed_window(systab);
     Print(L"[UEFI] Modo instalador detectado (marker=%d readonly=%d cdrom=%d)\r\n",
@@ -157,8 +167,10 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab) {
       uefi_call_wrapper(systab->BootServices->Stall, 1, 1000 * 1000);
     }
   }
-  Print(L"[UEFI] Kernel A/B slot=%u generation=%lu @ 0x%lx\r\n",
-        boot_attempt.slot, boot_attempt.generation, entry);
+  if (!g_uefi_quiet_boot) {
+    Print(L"[UEFI] Kernel A/B slot=%u generation=%lu @ 0x%lx\r\n",
+          boot_attempt.slot, boot_attempt.generation, entry);
+  }
   dbgcon_putc('L');
 
   // Captura RSDP e framebuffer antes de sair do BootServices
@@ -203,15 +215,17 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab) {
     rsdp_ok = rsdp_is_valid_ptr((const VOID *)(UINTN)rsdp);
   }
 
-  Print(L"[UEFI] RSDP src=%s copied=%d addr=0x%lx valid=%d\r\n", rsdp_src16,
-        rsdp_copied ? 1 : 0, rsdp, rsdp_ok ? 1 : 0);
-  if (rsdp_ok) {
-    const acpi_rsdp_t *r = (const acpi_rsdp_t *)(UINTN)rsdp;
-    Print(L"[UEFI] ACPI rev=%u rsdt=0x%x\r\n", (UINT32)r->revision,
-          (UINT32)r->rsdt);
-    if (r->revision >= 2) {
-      Print(L"[UEFI] ACPI xsdt=0x%lx len=%u\r\n", (UINT64)r->xsdt,
-            (UINT32)r->length);
+  if (!g_uefi_quiet_boot) {
+    Print(L"[UEFI] RSDP src=%s copied=%d addr=0x%lx valid=%d\r\n", rsdp_src16,
+          rsdp_copied ? 1 : 0, rsdp, rsdp_ok ? 1 : 0);
+    if (rsdp_ok) {
+      const acpi_rsdp_t *r = (const acpi_rsdp_t *)(UINTN)rsdp;
+      Print(L"[UEFI] ACPI rev=%u rsdt=0x%x\r\n", (UINT32)r->revision,
+            (UINT32)r->rsdt);
+      if (r->revision >= 2) {
+        Print(L"[UEFI] ACPI xsdt=0x%lx len=%u\r\n", (UINT64)r->xsdt,
+              (UINT32)r->length);
+      }
     }
   }
 
@@ -260,9 +274,16 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab) {
     fb.height = gop->Mode->Info->VerticalResolution;
     fb.pitch = gop->Mode->Info->PixelsPerScanLine * 4;
     fb.bpp = 32; // GOP usually 32 bpp in BGRA
-    Print(L"[UEFI] GOP fb base=0x%lx size=%u %ux%u pitch=%u bpp=%u\r\n",
-          (UINT64)fb.base, (UINT32)fb.size, fb.width, fb.height, fb.pitch,
-          fb.bpp);
+    if (g_uefi_quiet_boot && gop->Blt) {
+      EFI_GRAPHICS_OUTPUT_BLT_PIXEL splash_bg = {0x13u, 0x17u, 0x0Au, 0x00u};
+      (void)uefi_call_wrapper(gop->Blt, 10, gop, &splash_bg, EfiBltVideoFill,
+                              0, 0, 0, 0, (UINTN)fb.width, (UINTN)fb.height, 0);
+    }
+    if (!g_uefi_quiet_boot) {
+      Print(L"[UEFI] GOP fb base=0x%lx size=%u %ux%u pitch=%u bpp=%u\r\n",
+            (UINT64)fb.base, (UINT32)fb.size, fb.width, fb.height, fb.pitch,
+            fb.bpp);
+    }
   } else {
     Print(L"[UEFI] AVISO: GOP indisponivel; kernel sem framebuffer.\r\n");
   }
@@ -274,33 +295,41 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab) {
     runtime_block_size = runtime_disk->Media->BlockSize;
     runtime_media_id = runtime_disk->Media->MediaId;
     runtime_last_lba = (UINT64)runtime_disk->Media->LastBlock;
-    Print(L"[UEFI] Runtime disk detectado: block=%u last_lba=%lu data=%lu+%lu\r\n",
-          runtime_block_size, runtime_last_lba, runtime_data_lba,
-          runtime_data_count);
+    if (!g_uefi_quiet_boot) {
+      Print(L"[UEFI] Runtime disk detectado: block=%u last_lba=%lu data=%lu+%lu\r\n",
+            runtime_block_size, runtime_last_lba, runtime_data_lba,
+            runtime_data_count);
+    }
     if (runtime_disk_raw && runtime_disk_raw->Media) {
       runtime_media_id_raw = runtime_disk_raw->Media->MediaId;
       runtime_last_lba_raw = (UINT64)runtime_disk_raw->Media->LastBlock;
-      Print(L"[UEFI] Runtime raw fallback: block=%u last_lba=%lu data=%lu+%lu\r\n",
-            runtime_disk_raw->Media->BlockSize, runtime_last_lba_raw,
-            runtime_data_lba_raw, runtime_data_count_raw);
+      if (!g_uefi_quiet_boot) {
+        Print(L"[UEFI] Runtime raw fallback: block=%u last_lba=%lu data=%lu+%lu\r\n",
+              runtime_disk_raw->Media->BlockSize, runtime_last_lba_raw,
+              runtime_data_lba_raw, runtime_data_count_raw);
+      }
     }
-  } else {
+  } else if (!g_uefi_quiet_boot) {
     Print(L"[UEFI] Runtime disk nao detectado (fallback RAM).\r\n");
   }
   hyperv_hybrid_requested =
       (uefi_loader_running_on_hyperv() && runtime_disk &&
        runtime_data_count != 0);
-  if (hyperv_hybrid_requested) {
+  if (hyperv_hybrid_requested && !g_uefi_quiet_boot) {
     Print(L"[UEFI] Hyper-V detectado; mantendo BootServices ativo para "
           L"EFI BlockIO/SNP no primeiro boot.\r\n");
   }
-  Print(L"[UEFI] Preparando handoff/runtime...\r\n");
+  if (!g_uefi_quiet_boot) {
+    Print(L"[UEFI] Preparando handoff/runtime...\r\n");
+  }
 
   // Alocar handoff e memory map abaixo de 1GiB (compatÃƒÂ­vel com identity map do
   // kernel atual)
   log_file_t logf = {0};
   EFI_STATUS logst;
-  Print(L"[UEFI] Abrindo log de boot...\r\n");
+  if (!g_uefi_quiet_boot) {
+    Print(L"[UEFI] Abrindo log de boot...\r\n");
+  }
   logst = log_open(image, systab, &logf);
   if (EFI_ERROR(logst)) {
     Print(L"[UEFI] log_open falhou: %r\r\n", logst);
@@ -358,7 +387,9 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab) {
     // EFI_INVALID_PARAMETER.
     log_close(&logf);
   }
-  Print(L"[UEFI] Log de boot finalizado; alocando handoff...\r\n");
+  if (!g_uefi_quiet_boot) {
+    Print(L"[UEFI] Log de boot finalizado; alocando handoff...\r\n");
+  }
 
   EFI_PHYSICAL_ADDRESS max_low = 0x3FFFFFFF;
   struct boot_handoff *handoff = NULL;
@@ -462,7 +493,9 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab) {
 
   UINTN map_sz = 0, map_key = 0, desc_sz = 0;
   UINT32 desc_ver = 0;
-  Print(L"[UEFI] Handoff alocado; capturando memory map...\r\n");
+  if (!g_uefi_quiet_boot) {
+    Print(L"[UEFI] Handoff alocado; capturando memory map...\r\n");
+  }
   dbgcon_putc('s');
   st = uefi_call_wrapper(systab->BootServices->GetMemoryMap, 5, &map_sz, NULL,
                          &map_key, &desc_sz, &desc_ver);
@@ -472,8 +505,10 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab) {
     return st;
   }
   dbgcon_putc('t');
-  Print(L"[UEFI] Memory map sizing OK: size=%lu desc=%lu\r\n",
-        (UINT64)map_sz, (UINT64)desc_sz);
+  if (!g_uefi_quiet_boot) {
+    Print(L"[UEFI] Memory map sizing OK: size=%lu desc=%lu\r\n",
+          (UINT64)map_sz, (UINT64)desc_sz);
+  }
 
   VOID *map = NULL;
   EFI_PHYSICAL_ADDRESS map_addr = 0;
@@ -495,8 +530,10 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab) {
     map = (VOID *)(UINTN)map_addr;
     map_capacity = pages << 12;
     dbgcon_putc('n');
-    Print(L"[UEFI] Memory map buffer reservado addr=0x%lx pages=%lu cap=%lu\r\n",
-          (UINT64)map_addr, (UINT64)pages, (UINT64)map_capacity);
+    if (!g_uefi_quiet_boot) {
+      Print(L"[UEFI] Memory map buffer reservado addr=0x%lx pages=%lu cap=%lu\r\n",
+            (UINT64)map_addr, (UINT64)pages, (UINT64)map_capacity);
+    }
     if (hyperv_hybrid_requested) {
       UINTN got = map_capacity;
       dbgcon_putc('H');
@@ -519,12 +556,16 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab) {
       map_sz = got;
       boot_services_kept_active = TRUE;
       exited_boot_services = TRUE;
-      Print(L"[UEFI] Handoff hibrido Hyper-V pronto; ExitBootServices sera "
-            L"adiado ao kernel.\r\n");
+      if (!g_uefi_quiet_boot) {
+        Print(L"[UEFI] Handoff hibrido Hyper-V pronto; ExitBootServices sera "
+              L"adiado ao kernel.\r\n");
+      }
       break;
     }
     if (attempt == 0) {
-      Print(L"[UEFI] Iniciando ExitBootServices (silencio ate o kernel)...\r\n");
+      if (!g_uefi_quiet_boot) {
+        Print(L"[UEFI] Iniciando ExitBootServices (silencio ate o kernel)...\r\n");
+      }
     }
 
     for (UINTN key_attempt = 0; key_attempt < 8; key_attempt++) {

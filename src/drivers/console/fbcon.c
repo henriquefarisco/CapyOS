@@ -125,6 +125,10 @@ void fbcon_set_visual_muted(int muted) {
   g_visual_muted = muted ? 1 : 0;
 }
 
+int fbcon_is_visual_muted(void) {
+  return g_visual_muted ? 1 : 0;
+}
+
 void fbcon_putc(char c) {
   if (!g_fbcon.fb || g_fbcon.cols == 0 || g_fbcon.rows == 0)
     return;
@@ -175,8 +179,10 @@ void fbcon_print(const char *s) {
 
 void fbcon_clear_view(void) {
   if (!g_fbcon.fb || g_fbcon.height <= g_fbcon.origin_y) return;
-  fbcon_fill_rect_px(0, g_fbcon.origin_y, g_fbcon.width,
-                     g_fbcon.height - g_fbcon.origin_y, g_fbcon.bg);
+  if (!g_visual_muted) {
+    fbcon_fill_rect_px(0, g_fbcon.origin_y, g_fbcon.width,
+                       g_fbcon.height - g_fbcon.origin_y, g_fbcon.bg);
+  }
   g_fbcon.col = 0;
   g_fbcon.row = 0;
 }

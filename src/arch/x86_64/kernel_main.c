@@ -685,9 +685,9 @@ __attribute__((noreturn)) void kernel_main64(const struct boot_handoff *h) {
 
   /* --- End splash -------------------------------------------------------- */
 #ifndef CAPYOS_AUDIO_PLAYBACK_SMOKE
-  /* Restore the logo after storage/setup diagnostics and retain it until EOF.
-   * Dedicated audio fixture smokes exclude the production intro from capture. */
-  if (boot_splash_enabled) boot_ui_splash_begin();
+  /* Keep the splash intact when Stage 8 stayed muted; only redraw if a prompt
+   * revealed the console. Audio fixture smokes omit the production intro. */
+  if (boot_splash_enabled && !boot_ui_splash_active()) boot_ui_splash_begin();
   if (kernel_boot_play_startup_sound() != 0 && boot_splash_enabled) {
     /* A basic Hyper-V console has no playback clock. Give the graphical
      * intro its own bounded timeline before switching to the login screen. */
@@ -697,8 +697,10 @@ __attribute__((noreturn)) void kernel_main64(const struct boot_handoff *h) {
     }
   }
 #endif
-  boot_ui_splash_end();
-  fbcon_set_visual_muted(0);
+  if (!kernel_boot_keep_gui_splash(boot_splash_enabled)) {
+    boot_ui_splash_end();
+    fbcon_set_visual_muted(0);
+  }
   dbgcon_putc('X');
 
   g_con.col = 0;
@@ -713,7 +715,9 @@ __attribute__((noreturn)) void kernel_main64(const struct boot_handoff *h) {
   (void)klog_persist_flush_default();
 
   /* --- Console ready ----------------------------------------------------- */
-  fbcon_fill_rect_px(0, 0, g_con.width, g_con.height, g_con.bg);
+  if (!fbcon_is_visual_muted()) {
+    fbcon_fill_rect_px(0, 0, g_con.width, g_con.height, g_con.bg);
+  }
   g_con.col = 0;
   g_con.row = 0;
 

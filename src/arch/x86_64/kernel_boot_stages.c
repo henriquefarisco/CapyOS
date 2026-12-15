@@ -33,6 +33,9 @@
 #include "boot/boot_ui.h"
 #include "core/system_init.h"
 #include "core/runtime_version.h"
+#if !defined(CAPYOS_PROFILE_CORE_ONLY) && !defined(UNIT_TEST)
+#include "gui/login_screen.h"
+#endif
 #include "core/work_queue.h"
 #include "drivers/hyperv/hyperv.h"
 #include "drivers/acpi/acpi.h"
@@ -254,7 +257,7 @@ void kernel_boot_stage_network_and_policy(struct boot_warnings *warnings) {
   struct system_update_status update_status;
   struct system_service_boot_policy_input boot_policy_input;
 
-  fbcon_set_visual_muted(0);
+  int was_muted = fbcon_is_visual_muted();
   shell_runtime_rc = prepare_shell_runtime();
 
   /* Retry runtime preparation once as autocorrection before we proceed
@@ -281,7 +284,7 @@ void kernel_boot_stage_network_and_policy(struct boot_warnings *warnings) {
         shell_runtime_rc, "filesystem unavailable; ring buffer only");
     (void)work_queue_disable(SYSTEM_WORK_RECOVERY_SNAPSHOT);
   }
-  fbcon_set_visual_muted(1);
+  fbcon_set_visual_muted(was_muted);
 
   if (shell_runtime_rc != 0) {
     klog(KLOG_INFO, "[net] Shell runtime unavailable; using defaults.");
@@ -501,6 +504,17 @@ void kernel_boot_probe_acpi_power(void) {
     klog(KLOG_INFO, "[acpi] power tables unavailable or invalid");
     com1_puts("[acpi] power tables unavailable or invalid\r\n");
   }
+}
+
+int kernel_boot_keep_gui_splash(int boot_splash_enabled) {
+#if !defined(CAPYOS_PROFILE_CORE_ONLY) && !defined(UNIT_TEST) && \
+    !defined(CAPYOS_TLS_HANDSHAKE_SMOKE) && !defined(CAPYOS_BOOT_RUN_HELLO)
+  if (!boot_splash_enabled || kernel_boots_in_maintenance_mode()) return 0;
+  return gui_login_screen_available(&g_shell_settings);
+#else
+  (void)boot_splash_enabled;
+  return 0;
+#endif
 }
 
 /* ── Post-splash: build the login_runtime_ops dispatch table ──────────────

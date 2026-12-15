@@ -22,6 +22,8 @@ void fbcon_putch_at(uint32_t x, uint32_t y, char c, uint32_t fg, uint32_t bg);
 void fbcon_fill_rect_px(uint32_t x0, uint32_t y0, uint32_t w, uint32_t h,
                         uint32_t color);
 void fbcon_set_visual_muted(int muted);
+int fbcon_is_visual_muted(void);
+void fbcon_unmute_for_input(void);
 
 /* Desktop framebuffer queries & live display modesetting. */
 struct kernel_display_mode {
