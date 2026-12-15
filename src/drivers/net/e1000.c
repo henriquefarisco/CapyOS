@@ -280,21 +280,27 @@ int e1000_init(uint64_t bar0, uint8_t mac_out[6]) {
 
 int e1000_ready(void) { return g_e1000.ready ? 1 : 0; }
 
-int e1000_send_frame(const uint8_t *frame, uint16_t len) {
-  if (!g_e1000.ready || !frame || len == 0u || len > E1000_TX_BUF_SIZE) {
-    return -1;
+uint8_t *e1000_tx_acquire(uint16_t len) {
+  if (!g_e1000.ready || len == 0u || len > E1000_TX_BUF_SIZE) {
+    return NULL;
   }
-
   uint16_t idx = g_e1000.tx_tail;
   volatile struct e1000_tx_desc *desc = &g_tx_desc[idx];
   for (uint32_t spin = 0u; (desc->status & E1000_TX_STATUS_DD) == 0u; ++spin) {
     if (spin >= 200000u) {
-      return -1;
+      return NULL;
     }
     __asm__ volatile("pause");
   }
+  return &g_tx_buf[idx][0];
+}
 
-  mem_copy(&g_tx_buf[idx][0], frame, len);
+int e1000_tx_commit(uint16_t len) {
+  if (!g_e1000.ready || len == 0u || len > E1000_TX_BUF_SIZE) {
+    return -1;
+  }
+  uint16_t idx = g_e1000.tx_tail;
+  volatile struct e1000_tx_desc *desc = &g_tx_desc[idx];
   desc->length = len;
   desc->cso = 0;
   desc->cmd = E1000_TX_CMD_EOP | E1000_TX_CMD_IFCS | E1000_TX_CMD_RS;
@@ -302,17 +308,24 @@ int e1000_send_frame(const uint8_t *frame, uint16_t len) {
   desc->css = 0;
   desc->special = 0;
   __asm__ volatile("" ::: "memory");
-
   g_e1000.tx_tail = (uint16_t)((idx + 1u) % E1000_TX_DESC_COUNT);
   mmio_write32(E1000_REG_TDT, g_e1000.tx_tail);
   return 0;
 }
 
-int e1000_poll_frame(uint8_t *out_frame, uint16_t out_cap, uint16_t *out_len) {
+int e1000_send_frame(const uint8_t *frame, uint16_t len) {
+  uint8_t *dst;
+  if (!frame) return -1;
+  dst = e1000_tx_acquire(len);
+  if (!dst) return -1;
+  mem_copy(dst, frame, len);
+  return e1000_tx_commit(len);
+}
+
+int e1000_rx_peek(const uint8_t **out_frame, uint16_t *out_len) {
   if (!g_e1000.ready || !out_frame || !out_len) {
     return -1;
   }
-
   volatile struct e1000_rx_desc *desc = &g_rx_desc[g_e1000.rx_next];
   if ((desc->status & E1000_RX_STATUS_DD) == 0u) {
     if (g_e1000.rx_pending_rdt > 0u) {
@@ -321,14 +334,15 @@ int e1000_poll_frame(uint8_t *out_frame, uint16_t out_cap, uint16_t *out_len) {
     }
     return 0;
   }
-
   uint16_t len = desc->length;
-  if (len > out_cap) {
-    len = out_cap;
-  }
-  mem_copy(out_frame, &g_rx_buf[g_e1000.rx_next][0], len);
+  if (len > E1000_RX_BUF_SIZE) len = E1000_RX_BUF_SIZE;
+  *out_frame = &g_rx_buf[g_e1000.rx_next][0];
   *out_len = len;
+  return 1;
+}
 
+void e1000_rx_release(void) {
+  volatile struct e1000_rx_desc *desc = &g_rx_desc[g_e1000.rx_next];
   desc->status = 0;
   g_e1000.rx_last_rdt = g_e1000.rx_next;
   g_e1000.rx_next = (uint16_t)((g_e1000.rx_next + 1u) % E1000_RX_DESC_COUNT);
@@ -337,5 +351,18 @@ int e1000_poll_frame(uint8_t *out_frame, uint16_t out_cap, uint16_t *out_len) {
     mmio_write32(E1000_REG_RDT, g_e1000.rx_last_rdt);
     g_e1000.rx_pending_rdt = 0u;
   }
+}
+
+int e1000_poll_frame(uint8_t *out_frame, uint16_t out_cap, uint16_t *out_len) {
+  const uint8_t *src = NULL;
+  uint16_t len = 0u;
+  int rc;
+  if (!out_frame || !out_len) return -1;
+  rc = e1000_rx_peek(&src, &len);
+  if (rc <= 0) return rc;
+  if (len > out_cap) len = out_cap;
+  mem_copy(out_frame, src, len);
+  *out_len = len;
+  e1000_rx_release();
   return 1;
 }

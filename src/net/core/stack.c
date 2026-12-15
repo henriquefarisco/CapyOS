@@ -80,6 +80,14 @@ static int arp_send_frame_cb(const uint8_t *frame, uint16_t len) {
   return net_stack_driver_send_frame(&g_net.nic, frame, len);
 }
 
+static uint8_t *ipv4_tx_acquire_cb(uint16_t len) {
+  return net_stack_driver_tx_acquire(&g_net.nic, len);
+}
+
+static int ipv4_tx_commit_cb(uint16_t len) {
+  return net_stack_driver_tx_commit(&g_net.nic, len);
+}
+
 static int arp_poll_cb(void) { return net_stack_poll(); }
 
 static void arp_delay_cb(void) { net_stack_delay_approx_1ms(); }
@@ -337,8 +345,19 @@ int net_stack_poll(void) {
   uint16_t frame_len = 0;
   int processed = 0;
   for (uint32_t i = 0; i < NET_POLL_BUDGET; ++i) {
-    int rc = net_stack_driver_poll_frame(&g_net.nic, frame, sizeof(frame),
-                                         &frame_len);
+    const uint8_t *zc_frame = NULL;
+    int rc = net_stack_driver_rx_peek(&g_net.nic, &zc_frame, &frame_len);
+    if (rc == 1) {
+      (void)net_stack_receive_frame(zc_frame, frame_len);
+      net_stack_driver_rx_release(&g_net.nic);
+      processed++;
+      continue;
+    }
+    if (rc == 0) {
+      break;
+    }
+    rc = net_stack_driver_poll_frame(&g_net.nic, frame, sizeof(frame),
+                                     &frame_len);
     if (rc <= 0) {
       break;
     }
@@ -370,9 +389,10 @@ static int net_stack_send_ipv4_from(uint8_t protocol, uint32_t src_ip,
 
   if (ip_is_broadcast(dst_ip)) {
     struct net_stack_ipv4_runtime runtime = stack_ipv4_runtime();
-    return net_stack_ipv4_send_frame(&runtime, protocol, src_ip, dst_ip,
-                                     net_broadcast_mac, payload,
-                                     payload_len, arp_send_frame_cb);
+    return net_stack_ipv4_send_frame_zc(&runtime, protocol, src_ip, dst_ip,
+                                        net_broadcast_mac, payload,
+                                        payload_len, ipv4_tx_acquire_cb,
+                                        ipv4_tx_commit_cb, arp_send_frame_cb);
   }
 
   uint32_t next_hop =
@@ -392,9 +412,10 @@ static int net_stack_send_ipv4_from(uint8_t protocol, uint32_t src_ip,
   g_net.stats.arp_hits++;
   {
     struct net_stack_ipv4_runtime runtime = stack_ipv4_runtime();
-    return net_stack_ipv4_send_frame(&runtime, protocol, src_ip, dst_ip,
-                                     g_net.arp[arp_idx].mac, payload,
-                                     payload_len, arp_send_frame_cb);
+    return net_stack_ipv4_send_frame_zc(&runtime, protocol, src_ip, dst_ip,
+                                        g_net.arp[arp_idx].mac, payload,
+                                        payload_len, ipv4_tx_acquire_cb,
+                                        ipv4_tx_commit_cb, arp_send_frame_cb);
   }
 }
 

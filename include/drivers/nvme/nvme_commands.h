@@ -23,8 +23,17 @@
 #define NVME_IDENTIFY_CNS_NAMESPACE 0x00u
 #define NVME_IDENTIFY_CNS_CONTROLLER 0x01u
 
+/* Admin Set Features FID 0x07: Number of Queues (NVMe 1.4 §5.21.1.7). */
+#define NVME_ADMIN_SET_FEATURES_OP 0x09u
+#define NVME_FEAT_NUM_QUEUES 0x07u
+
 /* Create I/O Queue command attributes (NVMe 1.4 §5.4, §5.5). */
 #define NVME_CREATE_QUEUE_PC_BIT (1u << 0) /* Physically Contiguous */
+
+int nvme_build_set_features_num_queues_cmd(struct nvme_sqe *cmd, uint16_t nsqa,
+                                           uint16_t ncqa);
+void nvme_parse_num_queues_completion(uint32_t dw0, uint16_t *out_nsq,
+                                      uint16_t *out_ncq);
 
 /* Build an Identify Controller (CNS=0x01) admin command.
  * Writes opcode, nsid=0, prp1=buffer and cdw10=CNS to `cmd`. Other

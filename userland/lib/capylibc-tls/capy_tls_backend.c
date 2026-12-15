@@ -293,9 +293,26 @@ capy_tls_err_t capy_tls_backend_connect(struct capy_tls_context *ctx) {
   br_ssl_engine_set_versions(&ctx->bearssl_client.eng, BR_TLS12, BR_TLS12);
   br_ssl_engine_set_protocol_names(&ctx->bearssl_client.eng,
                                    g_capy_tls_alpn_protocols, 1u);
-  if (!capy_tls_engine_seed(ctx)) return CAPY_TLS_ESTATE;
-  if (!br_ssl_client_reset(&ctx->bearssl_client, ctx->hostname, 0))
+  br_ssl_session_parameters cached_params;
+  br_ssl_session_parameters negotiated_params;
+  uint64_t anchor_hash = capy_tls_fnv1a64(ctx->config.ca_cert,
+                                          ctx->config.ca_cert_len);
+  int have_cached = capy_tls_session_cache_lookup(
+      ctx->hostname, ctx->config.verify_peer, anchor_hash, 0, &cached_params);
+
+  if (!capy_tls_engine_seed(ctx)) {
+    capy_tls_secure_zero(&cached_params, sizeof(cached_params));
     return CAPY_TLS_ESTATE;
+  }
+  if (have_cached) {
+    br_ssl_engine_set_session_parameters(&ctx->bearssl_client.eng,
+                                         &cached_params);
+  }
+  if (!br_ssl_client_reset(&ctx->bearssl_client, ctx->hostname,
+                           have_cached ? 1 : 0)) {
+    capy_tls_secure_zero(&cached_params, sizeof(cached_params));
+    return CAPY_TLS_ESTATE;
+  }
 
   br_sslio_init(&ctx->bearssl_io, &ctx->bearssl_client.eng,
                 capy_tls_engine_socket_read, ctx,
@@ -303,9 +320,51 @@ capy_tls_err_t capy_tls_backend_connect(struct capy_tls_context *ctx) {
   /* Drive the handshake to completion (sends ClientHello, processes the
    * server flight + validates the cert chain). br_sslio_flush returns < 0
    * on any handshake/certificate error. */
-  if (br_sslio_flush(&ctx->bearssl_io) < 0) return CAPY_TLS_ESTATE;
+  if (br_sslio_flush(&ctx->bearssl_io) < 0) {
+    capy_tls_secure_zero(&cached_params, sizeof(cached_params));
+    return CAPY_TLS_ESTATE;
+  }
   state = br_ssl_engine_current_state(&ctx->bearssl_client.eng);
-  if ((state & (BR_SSL_SENDAPP | BR_SSL_RECVAPP)) == 0) return CAPY_TLS_ESTATE;
+  if ((state & (BR_SSL_SENDAPP | BR_SSL_RECVAPP)) == 0) {
+    capy_tls_secure_zero(&cached_params, sizeof(cached_params));
+    return CAPY_TLS_ESTATE;
+  }
+
+  br_ssl_engine_get_session_parameters(&ctx->bearssl_client.eng,
+                                       &negotiated_params);
+  int resumed = 0;
+  if (have_cached &&
+      negotiated_params.session_id_len == cached_params.session_id_len &&
+      negotiated_params.session_id_len > 0u) {
+    resumed = 1;
+    for (size_t i = 0u; i < negotiated_params.session_id_len; ++i) {
+      if (negotiated_params.session_id[i] != cached_params.session_id[i]) {
+        resumed = 0;
+        break;
+      }
+    }
+  }
+  ctx->backend.session_resumed = resumed;
+  ctx->backend.negotiated_version =
+      (uint16_t)br_ssl_engine_get_version(&ctx->bearssl_client.eng);
+  ctx->backend.negotiated_cipher = negotiated_params.cipher_suite;
+  if (negotiated_params.session_id_len > 0u) {
+    struct capy_tls_session_record rec;
+    capy_tls_secure_zero(&rec, sizeof(rec));
+    rec.session_id_len = negotiated_params.session_id_len <= 32u
+                             ? negotiated_params.session_id_len
+                             : 32u;
+    for (size_t i = 0u; i < rec.session_id_len; ++i) {
+      rec.session_id[i] = negotiated_params.session_id[i];
+    }
+    rec.version = ctx->backend.negotiated_version;
+    rec.cipher_suite = negotiated_params.cipher_suite;
+    capy_tls_session_cache_store(ctx->hostname, ctx->config.verify_peer,
+                                 anchor_hash, &rec, &negotiated_params);
+    capy_tls_secure_zero(&rec, sizeof(rec));
+  }
+  capy_tls_secure_zero(&cached_params, sizeof(cached_params));
+  capy_tls_secure_zero(&negotiated_params, sizeof(negotiated_params));
   ctx->bearssl_connected = 1;
   return CAPY_TLS_OK;
 #else

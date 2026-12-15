@@ -10,7 +10,7 @@
 #include "memory/vmm.h"
 #endif
 
-#define RTL_RING_COUNT 16u
+#define RTL_RING_COUNT 64u
 #define RTL_BUF_SIZE 2560u
 #define RTL_RX_DESC_LEN 24u
 #define RTL_TX_DESC_LEN 40u
@@ -301,7 +301,7 @@ static int rtl_hw_tx_80211(const uint8_t *frame, size_t len) {
   struct rtl_tx_desc *d = &g_tx_ring[g_tx_tail];
   if (d->tx_dw0 & 0x80000000u) return -1;
   uint8_t *buf = g_tx_bufs + (size_t)g_tx_tail * RTL_BUF_SIZE;
-  for (size_t i = 0u; i < len; ++i) buf[i] = frame[i];
+  __builtin_memcpy(buf, frame, len);
   rtl_zero(d, sizeof(*d));
   d->dma_addr = g_tx_buf_phys[g_tx_tail];
   d->tx_dw1 = ((uint32_t)RTL_TX_DESC_LEN << 16);
@@ -331,7 +331,7 @@ static int rtl_hw_rx_80211(uint8_t *out, size_t cap, size_t *out_len,
 
   if (pkt_len > 0u && hdr_off + pkt_len <= RTL_BUF_SIZE && pkt_len <= cap) {
     const uint8_t *src = g_rx_bufs + (size_t)g_rx_idx * RTL_BUF_SIZE + hdr_off;
-    for (size_t i = 0u; i < pkt_len; ++i) out[i] = src[i];
+    __builtin_memcpy(out, src, pkt_len);
     *out_len = pkt_len;
     if (out_rssi) *out_rssi = -55;
     rc = 1;

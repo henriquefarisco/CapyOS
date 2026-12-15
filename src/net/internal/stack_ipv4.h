@@ -26,6 +26,8 @@ struct net_stack_ipv4_runtime {
 };
 
 typedef int (*net_stack_ipv4_send_frame_fn)(const uint8_t *frame, uint16_t len);
+typedef uint8_t *(*net_stack_ipv4_tx_acquire_fn)(uint16_t len);
+typedef int (*net_stack_ipv4_tx_commit_fn)(uint16_t len);
 typedef int (*net_stack_ipv4_send_ipv4_fn)(uint8_t protocol, uint32_t dst_ip,
                                            const uint8_t *payload,
                                            size_t payload_len);
@@ -35,6 +37,13 @@ int net_stack_ipv4_send_frame(struct net_stack_ipv4_runtime *runtime,
                               uint32_t dst_ip, const uint8_t dst_mac[6],
                               const uint8_t *payload, size_t payload_len,
                               net_stack_ipv4_send_frame_fn send_frame);
+int net_stack_ipv4_send_frame_zc(struct net_stack_ipv4_runtime *runtime,
+                                 uint8_t protocol, uint32_t src_ip,
+                                 uint32_t dst_ip, const uint8_t dst_mac[6],
+                                 const uint8_t *payload, size_t payload_len,
+                                 net_stack_ipv4_tx_acquire_fn tx_acquire,
+                                 net_stack_ipv4_tx_commit_fn tx_commit,
+                                 net_stack_ipv4_send_frame_fn fallback_send);
 int net_stack_ipv4_handle(struct net_stack_ipv4_runtime *runtime,
                           const uint8_t *payload, size_t len,
                           const uint8_t src_mac[6],

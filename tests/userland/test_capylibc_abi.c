@@ -108,6 +108,10 @@ static void test_syscall_numbers(void) {
         { "SYS_WINDOW_POLL_EVENT == 48", SYS_WINDOW_POLL_EVENT, 48 },
         { "SYS_WINDOW_PRESENT == 49", SYS_WINDOW_PRESENT, 49 },
         { "SYS_WINDOW_DESTROY == 50", SYS_WINDOW_DESTROY, 50 },
+        { "SYS_CLOCK_MONOTONIC_US == 51", SYS_CLOCK_MONOTONIC_US, 51 },
+        { "SYS_AUDIO_TONE == 52", SYS_AUDIO_TONE, 52 },
+        { "SYS_AUDIO_STATUS == 53", SYS_AUDIO_STATUS, 53 },
+        { "SYS_CONTAINER_SELF == 54", SYS_CONTAINER_SELF, 54 },
     };
 
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
@@ -116,8 +120,8 @@ static void test_syscall_numbers(void) {
         else FAIL("syscall number drift");
     }
 
-    TEST("SYSCALL_COUNT == 51");
-    if (SYSCALL_COUNT == 51) PASS();
+    TEST("SYSCALL_COUNT == 55");
+    if (SYSCALL_COUNT == 55) PASS();
     else FAIL("syscall table size drift");
 }
 

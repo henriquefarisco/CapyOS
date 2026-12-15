@@ -36,6 +36,10 @@
 #include "kernel/capyjs_smoke.h"
 #endif
 
+#ifdef CAPYOS_CAPYLANG_SMOKE
+#include "kernel/capylang_smoke.h"
+#endif
+
 /* 2026-05-02: FD type and pipe direction constants now live in
  * include/kernel/process.h (FD_TYPE_*, FD_PIPE_FLAG_*). Removed
  * the local copies that duplicated them. */
@@ -397,6 +401,11 @@ void process_exit(int code) {
 #ifdef CAPYOS_BROWSER_JS_DOM_SMOKE
   if (capyjs_smoke_try_latch_exit_global((int32_t)code)) {
     capyjs_smoke_emit_marker();
+  }
+#endif
+#ifdef CAPYOS_CAPYLANG_SMOKE
+  if (capylang_smoke_try_latch_exit((int32_t)code)) {
+    capylang_smoke_emit_marker();
   }
 #endif
   task_exit(code);

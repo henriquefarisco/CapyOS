@@ -746,6 +746,7 @@ int capyfs_v3_format(struct block_device *dev, uint64_t block_count,
         format_rc = -18;
     }
     buffer_cache_invalidate(dev);
+    v3_extent_cache_invalidate_mount(mnt);
     if (mnt->intent_jrnl.buffer) kfree(mnt->intent_jrnl.buffer);
     if (mnt->ag_macs) kfree(mnt->ag_macs);
     v3_memzero(mnt, sizeof(*mnt));

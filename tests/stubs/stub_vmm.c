@@ -158,3 +158,12 @@ int vmm_unmap_anon_pages(struct vmm_address_space *as, uint64_t start,
     (void)page_count;
     return 0;
 }
+
+int vmm_user_range_accessible(const struct vmm_address_space *as, uint64_t start,
+                              size_t bytes, int writable) {
+    (void)as;
+    (void)start;
+    (void)bytes;
+    (void)writable;
+    return 1;
+}

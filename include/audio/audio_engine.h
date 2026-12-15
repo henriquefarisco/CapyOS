@@ -39,4 +39,5 @@ int audio_engine_get_app_levels(uint32_t app_id, uint16_t *left, uint16_t *right
  * before a successful init. IRQ-safe like the backend's own get_status. */
 struct audio_output_status;
 int audio_engine_get_output_status(struct audio_output_status *status);
+int audio_engine_set_low_latency(int enabled);
 #endif

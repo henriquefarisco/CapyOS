@@ -191,6 +191,22 @@ int capy_kill(unsigned int pid, int signal);
 #define CAPY_PROT_WRITE 0x2u
 #define CAPY_PROT_EXEC  0x4u
 
+/* Etapa 16: native VFS metadata, monotonic us clock, audio, and container ABI. */
+#include "kernel/syscall_native_abi.h"
+
+int capy_open(const char *path, unsigned int flags);
+int capy_mkdir(const char *path);
+int capy_rmdir(const char *path);
+int capy_unlink(const char *path);
+int capy_stat(const char *path, struct capy_stat *out);
+int capy_fstat(int fd, struct capy_stat *out);
+long capy_lseek(int fd, long offset, int whence);
+uint64_t capy_clock_monotonic_us(void);
+int capy_audio_tone(uint32_t freq_hz, uint32_t duration_ms, uint32_t gain_q15,
+                    uint32_t app_id);
+int capy_audio_status(struct capy_audio_status_abi *out);
+int capy_container_self(struct capy_container_info_abi *out);
+
 #ifdef __cplusplus
 }
 #endif

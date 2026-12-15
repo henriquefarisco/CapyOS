@@ -1,0 +1,5 @@
+name=org.capyos.samples.native_hello
+version=1.0.0
+abi=capyos-base-v3
+entry=_start
+permissions=vfs:read,container:self

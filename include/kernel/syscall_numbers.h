@@ -113,7 +113,11 @@
 #define SYS_WINDOW_POLL_EVENT 48
 #define SYS_WINDOW_PRESENT    49
 #define SYS_WINDOW_DESTROY    50
-#define SYSCALL_COUNT   51
+#define SYS_CLOCK_MONOTONIC_US 51
+#define SYS_AUDIO_TONE         52
+#define SYS_AUDIO_STATUS       53
+#define SYS_CONTAINER_SELF     54
+#define SYSCALL_COUNT   55
 
 /* Stable return codes for SYS_GET_SESSION_LANG (additive ABI). PT_BR is the
  * no-session default, matching app_current_language() and the locked

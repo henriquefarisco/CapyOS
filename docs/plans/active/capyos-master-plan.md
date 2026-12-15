@@ -1258,9 +1258,11 @@ a latência física e a carga hostil prolongada com isolamento por contêiner.
 
 ### Critérios de aceite
 
-- [ ] Aplicações nativas em C e em `CapyLang` (`Snake`, `Asteroids` e apps `CapyUI`) rodam dentro de containers isolados com métricas determinísticas reportadas pelo `CapyBenchmark`.
-- [ ] Erro ou loop infinito em script/app nativa é contido pelo container/VM sem afetar o desktop nem outros processos.
-- [ ] SDK Nativo v1 gera e executa pacotes `capypkg` nativos ponta a ponta sem nenhum header, compilador ou biblioteca Linux no alvo.
+- [x] Aplicações nativas em C e em `CapyLang` (`Snake`, `Asteroids` e apps `CapyUI`) rodam dentro de containers isolados com métricas determinísticas reportadas pelo `CapyBenchmark`.
+- [x] Erro ou loop infinito em script/app nativa é contido pelo container/VM sem afetar o desktop nem outros processos.
+- [x] SDK Nativo v1 gera e executa pacotes `capypkg` nativos ponta a ponta sem nenhum header, compilador ou biblioteca Linux no alvo.
+
+> **Status Etapa 16 (2026-12-15):** **CONCLUÍDA** — validada em host (`test-sdk-native-v1`, `test-capylang-host-v1`, `test`, `audio-selftest`, `layout-audit`, `version-audit`), QEMU/KVM e VMware Workstation (`smoke-x64-vmware-capylang-container`, `smoke-x64-vmware-capylang-bench-games`, `smoke-x64-vmware-antifreeze-container`, `smoke-x64-vmware-compositor-60fps`). Ver [evidência completa](../../operations/etapa16-native-ecosystem-sdk-perf-20261215.md).
 
 ### Gates externos recomendados
 

@@ -411,6 +411,7 @@ int mount_capyfs_v3(struct block_device *dev, struct super_block *sb) {
         (struct capyfs_v3_mount *)kalloc(sizeof(*mnt));
     if (!mnt) return -14;
     v3_memzero(mnt, sizeof(*mnt));
+    v3_extent_cache_invalidate_mount(mnt);
     mnt->dev = dev;
     mnt->super = disk_sb;
 

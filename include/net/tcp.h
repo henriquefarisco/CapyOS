@@ -97,6 +97,10 @@ struct tcp_stats {
   uint32_t active_connections;
 };
 
+uint8_t tcp_compute_wscale_for_buf(uint32_t recv_cap);
+size_t tcp_effective_send_chunk(uint32_t snd_wnd, uint32_t inflight,
+                                uint16_t mss, size_t remaining);
+
 void tcp_init(void);
 int tcp_open(uint32_t local_ip, uint16_t local_port,
              uint32_t remote_ip, uint16_t remote_port, int socket_fd);

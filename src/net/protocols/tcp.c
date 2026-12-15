@@ -118,6 +118,35 @@ static uint16_t tcp_advertised_window_raw(const struct tcp_connection *c,
   return free_bytes > 65535u ? 65535u : (uint16_t)free_bytes;
 }
 
+uint8_t tcp_compute_wscale_for_buf(uint32_t recv_cap) {
+  if (recv_cap <= 65535u) {
+    return 0u;
+  }
+  for (uint8_t shift = 1u; shift <= 14u; ++shift) {
+    if ((65535u << shift) >= recv_cap) {
+      return shift;
+    }
+  }
+  return 14u;
+}
+
+size_t tcp_effective_send_chunk(uint32_t snd_wnd, uint32_t inflight,
+                                uint16_t mss, size_t remaining) {
+  size_t eff_mss = mss ? (size_t)mss : (size_t)TCP_MSS_DEFAULT;
+  if (remaining == 0u) {
+    return 0u;
+  }
+  if (snd_wnd == 0u) {
+    return inflight == 0u ? (remaining < eff_mss ? remaining : eff_mss) : 0u;
+  }
+  uint32_t avail = snd_wnd > inflight ? (snd_wnd - inflight) : 0u;
+  if (avail == 0u) {
+    return 0u;
+  }
+  size_t chunk = remaining < eff_mss ? remaining : eff_mss;
+  return chunk < (size_t)avail ? chunk : (size_t)avail;
+}
+
 static void tcp_prepare_tx_locked(struct tcp_connection *c, uint8_t flags,
                                   size_t len, uint32_t seq_override,
                                   int use_seq_override, int bump_snd_nxt,
@@ -136,10 +165,10 @@ static void tcp_prepare_tx_locked(struct tcp_connection *c, uint8_t flags,
   plan->window = tcp_advertised_window_raw(c, is_syn);
   plan->mss = c->mss ? c->mss : TCP_MSS_DEFAULT;
   plan->flags = flags;
-  if (is_syn && c->recv_cap >= 128u * 1024u &&
+  if (is_syn && c->recv_cap > 65535u &&
       (((flags & TCP_FLAG_ACK) == 0u) || c->wscale_enabled)) {
     plan->send_wscale = 1u;
-    plan->wscale_val = TCP_RCV_WSCALE_DEFAULT;
+    plan->wscale_val = tcp_compute_wscale_for_buf(c->recv_cap);
   }
   plan->valid = 1u;
   c->last_ack_wnd = tcp_free_space(c);
@@ -234,9 +263,7 @@ static void tcp_parse_syn_options(struct tcp_connection *c,
     c->snd_wscale = (uint8_t)peer_wscale;
     c->wscale_enabled = 1u;
     c->rcv_wscale =
-        (can_scale_local && c->recv_cap >= 128u * 1024u)
-            ? TCP_RCV_WSCALE_DEFAULT
-            : 0u;
+        can_scale_local ? tcp_compute_wscale_for_buf(c->recv_cap) : 0u;
   } else {
     c->snd_wscale = 0u;
     c->rcv_wscale = 0u;
@@ -414,17 +441,34 @@ int tcp_send(int conn_id, const void *data, size_t len) {
   if (conn_id < 0 || conn_id >= TCP_MAX_CONNECTIONS) return -1;
   struct tcp_connection *c = &tcp_conns[conn_id];
   size_t sent = 0;
+  uint32_t wnd_wait = 0u;
   while (sent < len) {
     struct tcp_tx_plan plan;
     uint64_t lock_flags = 0;
-    size_t chunk = len - sent;
     spin_lock_irqsave(&tcp_lock, &lock_flags);
     if (!c->active || c->state != TCP_STATE_ESTABLISHED || !c->send_buf) {
       spin_unlock_irqrestore(&tcp_lock, lock_flags);
       return sent > 0u ? (int)sent : -1;
     }
     uint16_t mss = c->mss ? c->mss : TCP_MSS_DEFAULT;
-    if (chunk > mss) chunk = mss;
+    uint32_t inflight = c->snd_nxt - c->snd_una;
+    size_t chunk =
+        tcp_effective_send_chunk(c->snd_wnd, inflight, mss, len - sent);
+    if (chunk == 0u) {
+      spin_unlock_irqrestore(&tcp_lock, lock_flags);
+#ifndef UNIT_TEST
+      if (++wnd_wait > 500u) {
+        return sent > 0u ? (int)sent : -1;
+      }
+      (void)net_stack_poll();
+      __asm__ volatile("pause");
+      continue;
+#else
+      (void)wnd_wait;
+      return sent > 0u ? (int)sent : -1;
+#endif
+    }
+    wnd_wait = 0u;
     tcp_prepare_tx_locked(c, TCP_FLAG_ACK | TCP_FLAG_PSH, chunk, 0u, 0, 1, &plan);
     spin_unlock_irqrestore(&tcp_lock, lock_flags);
     if (tcp_send_raw_segment(&plan, (const uint8_t *)data + sent, chunk) != 0) {

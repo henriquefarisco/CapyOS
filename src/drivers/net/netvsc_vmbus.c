@@ -1,4 +1,4 @@
-#include "drivers/net/netvsc_vmbus.h"
+#include "internal/netvsc_vmbus_internal.h"
 
 #include "arch/x86_64/timebase.h"
 #include "drivers/hyperv/hyperv.h"
@@ -10,52 +10,7 @@
 extern void *kmalloc_aligned(uint64_t size, uint64_t alignment);
 #endif
 
-#define NVSC_PKT_DATA_INBAND 0x0006u
-#define NVSC_PKT_DATA_USING_XFER_PAGES 0x0007u
-#define NVSC_PKT_DATA_USING_GPA_DIRECT 0x0009u
-#define NVSC_PKT_COMP 0x000Bu
-#define NVSC_PKT_FLAG_COMPLETION_REQUESTED 0x0001u
-
-#define NVSC_RX_GPADL_BASE 0x000E4000u
-#define NVSC_RX_GPADL_LIMIT 0x000E5000u
-#define NVSC_ETH_MIN_FRAME_LEN 60u
-#define NVSC_RAW_PKT_BUF_SIZE 8192u
-
-struct nvsc_rx_frame {
-  uint16_t len;
-  uint8_t data[NETVSC_VMBUS_MAX_FRAME_SIZE];
-};
-
-struct nvsc_tx_slot {
-  uint8_t in_use;
-  uint64_t trans_id;
-};
-
-struct nvsc_vmbus_engine {
-  struct vmbus_channel_runtime *channel;
-  uint8_t nvsp_ready;
-  uint8_t datapath_active;
-  uint32_t negotiated_nvsp_ver;
-  uint32_t rx_gpadl_handle;
-  uint64_t next_trans_id;
-
-  uint8_t has_nvsp_reply;
-  uint32_t nvsp_reply_len;
-  uint8_t nvsp_reply[64];
-
-  uint8_t has_ctrl_resp;
-  uint32_t ctrl_resp_len;
-  uint8_t ctrl_resp[256];
-
-  uint32_t tx_cursor;
-  struct nvsc_tx_slot tx_slots[NETVSC_VMBUS_TX_SLOT_COUNT];
-
-  uint32_t rx_head;
-  uint32_t rx_tail;
-  uint32_t rx_count;
-};
-
-static struct nvsc_vmbus_engine g_nvsc;
+struct nvsc_vmbus_engine g_nvsc;
 static uint32_t g_next_rx_gpadl = NVSC_RX_GPADL_BASE;
 static struct netvsc_vmbus_transport_ops g_custom_ops;
 static int g_has_custom_ops = 0;
@@ -75,15 +30,12 @@ static uint8_t g_unit_tx_dma[NETVSC_VMBUS_TX_SLOT_COUNT *
 static struct nvsc_rx_frame g_unit_rx_queue[NETVSC_VMBUS_RX_QUEUE_CAP];
 #endif
 
-static void nvsc_zero(void *dst, size_t len) {
-  uint8_t *b = (uint8_t *)dst;
-  if (b) for (size_t i = 0; i < len; ++i) b[i] = 0u;
+void nvsc_zero(void *dst, size_t len) {
+  if (dst && len) __builtin_memset(dst, 0, len);
 }
 
-static void nvsc_copy(void *dst, const void *src, size_t len) {
-  uint8_t *d = (uint8_t *)dst;
-  const uint8_t *s = (const uint8_t *)src;
-  if (d && s) for (size_t i = 0; i < len; ++i) d[i] = s[i];
+void nvsc_copy(void *dst, const void *src, size_t len) {
+  if (dst && src && len) __builtin_memcpy(dst, src, len);
 }
 
 static uint16_t nvsc_get_le16(const uint8_t *p) {
@@ -172,7 +124,7 @@ static uint8_t *nvsc_ensure_rx_dma(void) {
 #endif
 }
 
-static struct nvsc_rx_frame *nvsc_ensure_rx_queue(void) {
+struct nvsc_rx_frame *nvsc_ensure_rx_queue(void) {
 #ifndef UNIT_TEST
   if (!g_rx_queue) {
     uint64_t total =
@@ -186,7 +138,7 @@ static struct nvsc_rx_frame *nvsc_ensure_rx_queue(void) {
 #endif
 }
 
-static uint8_t *nvsc_ensure_tx_pool(void) {
+uint8_t *nvsc_ensure_tx_pool(void) {
 #ifndef UNIT_TEST
   if (!g_tx_dma_pool) {
     uint32_t total = NETVSC_VMBUS_TX_SLOT_COUNT * NETVSC_VMBUS_TX_SLOT_SIZE;
@@ -348,8 +300,8 @@ static void nvsc_demux_rndis_range(struct vmbus_channel_runtime *channel,
   }
 }
 
-static int nvsc_pump_channel(struct vmbus_channel_runtime *channel,
-                             uint32_t budget) {
+int nvsc_pump_channel(struct vmbus_channel_runtime *channel,
+                      uint32_t budget) {
   const struct netvsc_vmbus_transport_ops *ops = nvsc_ops();
   uint8_t *rx_dma = nvsc_ensure_rx_dma();
   int processed = 0;
@@ -498,8 +450,8 @@ static int nvsc_wait_nvsp_reply(struct vmbus_channel_runtime *channel,
   return -1;
 }
 
-static int nvsc_alloc_tx_slot(struct vmbus_channel_runtime *channel,
-                              uint32_t *out_idx) {
+int nvsc_alloc_tx_slot(struct vmbus_channel_runtime *channel,
+                       uint32_t *out_idx) {
   const struct netvsc_vmbus_transport_ops *ops = nvsc_ops();
   if (!out_idx) return -1;
 
@@ -521,25 +473,21 @@ static int nvsc_alloc_tx_slot(struct vmbus_channel_runtime *channel,
   return -1;
 }
 
-static int nvsc_send_rndis_via_gpa(struct vmbus_channel_runtime *channel,
-                                   uint32_t nvsp_channel_type,
-                                   const uint8_t *rndis_msg,
-                                   uint32_t rndis_len) {
+int nvsc_send_gpa_slot(struct vmbus_channel_runtime *channel,
+                       uint32_t nvsp_channel_type, uint32_t slot_idx,
+                       uint32_t rndis_len) {
   const struct netvsc_vmbus_transport_ops *ops = nvsc_ops();
   uint8_t *tx_pool = nvsc_ensure_tx_pool();
   uint8_t nvsp_pkt[NETVSP_WIRE_MSG_SIZE];
   uint8_t vmbus_pkt[96];
-  uint32_t slot_idx = 0u;
   uint8_t *slot_ptr = NULL;
   uint64_t trans_id = 0u;
   size_t pkt_len = 0u;
 
-  if (!channel || !ops || !ops->send_prebuilt || !tx_pool || !rndis_msg ||
+  if (!channel || !ops || !ops->send_prebuilt || !tx_pool ||
+      slot_idx >= NETVSC_VMBUS_TX_SLOT_COUNT ||
       rndis_len == 0u || rndis_len > NETVSC_VMBUS_TX_SLOT_SIZE) {
     return -1;
-  }
-  if (nvsc_alloc_tx_slot(channel, &slot_idx) != 0) {
-    return -2;
   }
   if (netvsp_wire_build_send_rndis_pkt(nvsp_pkt, sizeof(nvsp_pkt),
                                        nvsp_channel_type,
@@ -549,7 +497,6 @@ static int nvsc_send_rndis_via_gpa(struct vmbus_channel_runtime *channel,
   }
 
   slot_ptr = tx_pool + ((size_t)slot_idx * NETVSC_VMBUS_TX_SLOT_SIZE);
-  nvsc_copy(slot_ptr, rndis_msg, rndis_len);
   trans_id = g_nvsc.next_trans_id++;
   if (trans_id == 0u) {
     trans_id = g_nvsc.next_trans_id++;
@@ -570,6 +517,25 @@ static int nvsc_send_rndis_via_gpa(struct vmbus_channel_runtime *channel,
     return -5;
   }
   return 0;
+}
+
+static int nvsc_send_rndis_via_gpa(struct vmbus_channel_runtime *channel,
+                                   uint32_t nvsp_channel_type,
+                                   const uint8_t *rndis_msg,
+                                   uint32_t rndis_len) {
+  uint8_t *tx_pool = nvsc_ensure_tx_pool();
+  uint32_t slot_idx = 0u;
+
+  if (!channel || !tx_pool || !rndis_msg || rndis_len == 0u ||
+      rndis_len > NETVSC_VMBUS_TX_SLOT_SIZE) {
+    return -1;
+  }
+  if (nvsc_alloc_tx_slot(channel, &slot_idx) != 0) {
+    return -2;
+  }
+  nvsc_copy(tx_pool + ((size_t)slot_idx * NETVSC_VMBUS_TX_SLOT_SIZE), rndis_msg,
+            rndis_len);
+  return nvsc_send_gpa_slot(channel, nvsp_channel_type, slot_idx, rndis_len);
 }
 
 static int nvsc_wire_handshake(struct vmbus_channel_runtime *channel) {
@@ -801,65 +767,4 @@ __attribute__((weak))
 #endif
 void netvsc_vmbus_ops_init(struct netvsc_backend_ops *out) {
   netvsc_vmbus_wire_ops_init(out);
-}
-
-void netvsc_vmbus_set_datapath_active(int active) {
-  g_nvsc.datapath_active = active ? 1u : 0u;
-}
-
-int netvsc_vmbus_data_path_ready(void) {
-  return (g_nvsc.channel && g_nvsc.channel->opened && g_nvsc.nvsp_ready &&
-          g_nvsc.datapath_active)
-             ? 1
-             : 0;
-}
-
-int netvsc_vmbus_send_frame(const uint8_t *frame, uint16_t len) {
-  uint8_t padded_eth[NVSC_ETH_MIN_FRAME_LEN];
-  uint8_t rndis_pkt[RNDIS_DATA_PACKET_HEADER_SIZE + NETVSC_VMBUS_MAX_FRAME_SIZE];
-  const uint8_t *eth_src = frame;
-  size_t eth_len = len;
-  size_t rndis_len = 0u;
-
-  if (!frame || len == 0u || len > NETVSC_VMBUS_MAX_FRAME_SIZE) return -1;
-  if (!netvsc_vmbus_data_path_ready()) return -2;
-
-  (void)nvsc_pump_channel(g_nvsc.channel, 4u);
-
-  if (eth_len < NVSC_ETH_MIN_FRAME_LEN) {
-    nvsc_zero(padded_eth, sizeof(padded_eth));
-    nvsc_copy(padded_eth, frame, eth_len);
-    eth_src = padded_eth;
-    eth_len = NVSC_ETH_MIN_FRAME_LEN;
-  }
-
-  rndis_len =
-      rndis_build_data_packet(rndis_pkt, sizeof(rndis_pkt), eth_src, eth_len);
-  if (rndis_len == 0u) return -3;
-  return nvsc_send_rndis_via_gpa(g_nvsc.channel, NETVSP_WIRE_CHAN_DATA,
-                                 rndis_pkt, (uint32_t)rndis_len);
-}
-
-int netvsc_vmbus_poll_frame(uint8_t *out, uint16_t cap, uint16_t *out_len) {
-  struct nvsc_rx_frame *rx_q = nvsc_ensure_rx_queue();
-  struct nvsc_rx_frame *slot = NULL;
-
-  if (!out || !out_len || cap == 0u || !rx_q) return -1;
-  *out_len = 0u;
-  if (!netvsc_vmbus_data_path_ready()) return 0;
-
-  if (g_nvsc.rx_count == 0u) {
-    int rc = nvsc_pump_channel(g_nvsc.channel, 32u);
-    if (rc < 0 && g_nvsc.rx_count == 0u) return rc;
-  }
-  if (g_nvsc.rx_count == 0u) return 0;
-
-  slot = &rx_q[g_nvsc.rx_head];
-  g_nvsc.rx_head = (g_nvsc.rx_head + 1u) % NETVSC_VMBUS_RX_QUEUE_CAP;
-  g_nvsc.rx_count -= 1u;
-
-  if (slot->len > cap) return -2;
-  nvsc_copy(out, slot->data, slot->len);
-  *out_len = slot->len;
-  return 1;
 }

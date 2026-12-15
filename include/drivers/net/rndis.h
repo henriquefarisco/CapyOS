@@ -78,6 +78,8 @@ int rndis_parse_set_complete(const uint8_t *buf, size_t len,
                              uint32_t expected_request_id,
                              struct rndis_set_complete *out);
 
+size_t rndis_build_data_packet_header(uint8_t *out, size_t cap,
+                                      size_t frame_len);
 size_t rndis_build_data_packet(uint8_t *out, size_t cap, const uint8_t *frame,
                                size_t frame_len);
 int rndis_parse_data_packet(const uint8_t *buf, size_t len,

@@ -24,6 +24,38 @@ struct file *vfs_open(const char *path, uint32_t flags) {
     return NULL;
 }
 
+long vfs_read(struct file *file, void *buffer, size_t size) {
+    (void)file;
+    (void)buffer;
+    (void)size;
+    return -1;
+}
+
+long vfs_write(struct file *file, const void *buffer, size_t size) {
+    (void)file;
+    (void)buffer;
+    (void)size;
+    return -1;
+}
+
+int vfs_seek(struct file *file, uint64_t position) {
+    (void)file;
+    (void)position;
+    return -1;
+}
+
+int vfs_stat_path(const char *path, struct vfs_stat *out) {
+    (void)path;
+    (void)out;
+    return -1;
+}
+
+int vfs_truncate(const char *path, uint64_t size) {
+    (void)path;
+    (void)size;
+    return -1;
+}
+
 /* sys_unlink. */
 int vfs_unlink(const char *path) {
     (void)path;

@@ -55,6 +55,7 @@
 #include "drivers/timer/pit.h"
 #include "kernel/log/klog.h"
 #include "kernel/log/klog_persist.h"
+#include "kernel/syscall_native.h"
 #include "auth/login_runtime.h"
 #include "net/network_bootstrap.h"
 #include "net/stack.h"
@@ -431,12 +432,9 @@ __attribute__((noreturn)) void kernel_main64(const struct boot_handoff *h) {
   dbgcon_putc('z');
   dbgcon_putc(kmem_debug_header_ok() ? 'c' : 'C');
   syscall_init();
-  /* F4 seção c (2026-05-08): bridge SYS_SOCKET..SYS_RECV to the
-   * real socket_* family in src/net/services/socket.c, and register
-   * the socket close hook on the process FD lifecycle. Both calls
-   * are idempotent (pointer stores), safe to repeat across the EBS
-   * and post-EBS init paths. */
+  /* F4/Etapa 16: wire net & native syscall ops (idempotent across EBS paths). */
   syscall_net_install_default_ops();
+  syscall_native_install_default_ops();
   dbgcon_putc('q');
   dbgcon_putc(kmem_debug_header_ok() ? 'd' : 'D');
   dbgcon_putc('w');
@@ -544,6 +542,7 @@ __attribute__((noreturn)) void kernel_main64(const struct boot_handoff *h) {
     syscall_init();
     /* F4 seção c: see comment on the early EBS path above. */
     syscall_net_install_default_ops();
+    syscall_native_install_default_ops();
     dbgcon_putc('v');
     klog(KLOG_INFO, "[syscall] Syscall ABI registered.");
 #if defined(CAPYOS_SMOKE_CAPYAI) && defined(CAPYOS_HAVE_CAPYAI)
@@ -771,15 +770,11 @@ __attribute__((noreturn)) void kernel_main64(const struct boot_handoff *h) {
   }
 #endif
 #ifdef CAPYOS_BROWSER_JS_DOM_SMOKE
-  /* Etapa 12: boot directly into ring-3 `/bin/capyjs_smoke` to verify
-   * sandboxed JS + versioned DOM bridge v1 + budget enforcement on live COM1. */
   dbgcon_write("[user_init] CAPYOS_BROWSER_JS_DOM_SMOKE; spawning capyjs_smoke.\n");
-  {
-    int capyjs_rc = kernel_boot_run_capyjs_smoke();
-    (void)capyjs_rc;
-    klog(KLOG_WARN,
-         "[user_init] capyjs_smoke spawn returned without entering Ring 3.");
-  }
+  (void)kernel_boot_run_capyjs_smoke();
+#endif
+#ifdef CAPYOS_CAPYLANG_SMOKE
+  { extern int kernel_boot_run_capylang_smoke(void); (void)kernel_boot_run_capylang_smoke(); }
 #endif
 #ifdef CAPYOS_GFX_SMOKE
   /* Etapa 7 / Slice 7.2.2: boot directly into the ring-3 graphical surface

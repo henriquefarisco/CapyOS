@@ -2,8 +2,11 @@
 #include "kernel/log/klog.h"
 
 #ifndef BUFFER_HASH_SIZE
-#define BUFFER_HASH_SIZE 256
+#define BUFFER_HASH_SIZE 512
 #endif
+
+#define BUFFER_RA_BATCH_MAX 8u
+static uint8_t g_ra_batch_buf[BUFFER_RA_BATCH_MAX * BUFFER_BLOCK_SIZE];
 
 static struct buffer_head buffer_cache[BUFFER_CACHE_MAX];
 static struct buffer_head *hash_table[BUFFER_HASH_SIZE];
@@ -444,19 +447,72 @@ uint32_t buffer_cache_readahead(struct block_device *dev,
         return 0;
     }
     uint32_t loaded = 0;
-    for (uint32_t i = 0; i < count; ++i) {
+    uint32_t i = 0;
+    int can_batch = (dev->ops && dev->ops->read_run_ex != NULL) ? 1 : 0;
+    while (i < count) {
         if (start_block + i < start_block) {
             break; /* overflow guard */
         }
-        if (dev->block_count && (start_block + i) >= dev->block_count) {
+        uint32_t blk = start_block + i;
+        if (dev->block_count && blk >= dev->block_count) {
             break;
         }
-        struct buffer_head *bh = buffer_get(dev, start_block + i);
+        struct buffer_head *cached = hash_lookup(dev, blk);
+        if (cached) {
+            g_buffer_cache_stats.hits++;
+            if (cached->refcount == 0) {
+                lru_remove(cached);
+                lru_insert_front(cached);
+            }
+            loaded++;
+            i++;
+            continue;
+        }
+        if (can_batch) {
+            uint32_t run_len = 1u;
+            while (run_len < BUFFER_RA_BATCH_MAX && (i + run_len) < count) {
+                if (start_block + i + run_len < blk) break;
+                uint32_t nblk = start_block + i + run_len;
+                if (dev->block_count && nblk >= dev->block_count) break;
+                if (hash_lookup(dev, nblk) != NULL) break;
+                run_len++;
+            }
+            if (run_len > 1u &&
+                block_device_read_run(dev, blk, run_len, g_ra_batch_buf) == 0) {
+                uint32_t inserted = 0u;
+                for (uint32_t k = 0u; k < run_len; ++k) {
+                    struct buffer_head *bh = buffer_evict();
+                    if (!bh) break;
+                    bh->dev = dev;
+                    bh->block_no = blk + k;
+                    bh->refcount = 0;
+                    bh->valid = 1;
+                    bh->dirty = 0;
+                    bh->wal_pinned = 0;
+                    const uint64_t *src64 = (const uint64_t *)(const void *)
+                        (g_ra_batch_buf + (size_t)k * BUFFER_BLOCK_SIZE);
+                    uint64_t *dst64 = (uint64_t *)(void *)bh->data;
+                    for (size_t w = 0; w < BUFFER_BLOCK_SIZE / sizeof(uint64_t); ++w) {
+                        dst64[w] = src64[w];
+                    }
+                    hash_insert(bh);
+                    lru_insert_front(bh);
+                    g_buffer_cache_stats.misses++;
+                    inserted++;
+                    loaded++;
+                }
+                if (inserted < run_len) break;
+                i += run_len;
+                continue;
+            }
+        }
+        struct buffer_head *bh = buffer_get(dev, blk);
         if (!bh) {
             break;
         }
         buffer_release(bh);
         loaded++;
+        i++;
     }
     g_buffer_cache_stats.readaheads += loaded;
     return loaded;

@@ -7,6 +7,7 @@
 #include "drivers/timer/pit.h"
 #include "drivers/storage/ahci_commands.h"
 #include "drivers/storage/ahci_dispatch.h"
+#include "drivers/storage/ahci_ncq.h"
 #include "drivers/storage/ahci_slot_allocator.h"
 #include "drivers/storage/ata_status.h"
 #include "drivers/storage/block_error.h"
@@ -46,7 +47,7 @@ extern void kfree_aligned(void *ptr);
  * table per port, so the allocator is configured for one slot.
  * When Slice 3F (or a future async dispatch) provisions N command
  * tables, switch this to the controller-reported CAP.NCS value. */
-#define AHCI_RUNTIME_SLOT_COUNT 1u
+#define AHCI_RUNTIME_SLOT_COUNT AHCI_NCQ_MAX_SLOTS
 
 struct ahci_hba_port {
   uint32_t clb;
@@ -106,6 +107,8 @@ struct ahci_port_ctx {
   int flush_quarantined;
   int recovery_required;
   struct mutex op_lock;
+  uint32_t ncq_depth;
+  int ncq_enabled;
   int initialized;
   /* Etapa 3 — Slice 3E.3: per-port slot allocator. Initialised to
    * AHCI_RUNTIME_SLOT_COUNT until we provision N command tables. */
@@ -219,7 +222,6 @@ static enum block_io_error_class ahci_exec_classified(
     uint16_t sector_count, void *buffer, uint32_t byte_count, int write) {
   struct ahci_hba_port *port = NULL;
   struct ahci_cmd_header *header = NULL;
-  struct ahci_cmd_table *table = NULL;
 
   if (!ctx || !ctx->initialized || !buffer || sector_count == 0 ||
       byte_count == 0) {
@@ -250,39 +252,35 @@ static enum block_io_error_class ahci_exec_classified(
    * that the multi-table dispatch in a future slice is a drop-in
    * change. */
   int slot = ahci_slot_alloc(&ctx->slot_alloc);
+  int is_ncq = ahci_ncq_is_command(command);
   if (slot < 0) {
     return BLOCK_IO_ERR_TRANSIENT;
   }
+  if (!is_ncq && mmio_read32(&port->sact) != 0u) {
+    (void)ahci_slot_release(&ctx->slot_alloc, slot);
+    return BLOCK_IO_ERR_TRANSIENT;
+  }
   header = &ctx->cmd_list[slot];
-  table = ctx->cmd_table;
-
-  /* Etapa 3 — Slice 3E.1: command header, FIS and PRDT are built
-   * via the host-testable helpers in ahci_commands.c. */
-  for (uint32_t i = 0; i < sizeof(*table); ++i) {
-    ((uint8_t *)table)[i] = 0;
+  if (ahci_ncq_prepare_command(header, ctx->cmd_table, (uint32_t)slot, command,
+                               lba, sector_count,
+                               (uint64_t)(uintptr_t)buffer, byte_count,
+                               write) != 0) {
+    (void)ahci_slot_release(&ctx->slot_alloc, slot);
+    return BLOCK_IO_ERR_PERMANENT;
   }
 
-  (void)ahci_build_command_header(header, (uint64_t)(uintptr_t)table,
-                                  AHCI_H2D_FIS_LEN_DW, 1u, write);
-  (void)ahci_build_h2d_fis(table->cfis, command, lba, sector_count);
-  (void)ahci_build_prdt_entry(&table->prdt[0], (uint64_t)(uintptr_t)buffer,
-                              byte_count, /*interrupt_on_complete=*/1);
-
   ahci_mb();
+  if (is_ncq) { mmio_write32(&port->sact, 1u << slot); ahci_mb(); }
   mmio_write32(&port->ci, 1u << slot);
 
   for (uint32_t spin = 0; spin < AHCI_TIMEOUT_SPINS; ++spin) {
+    uint32_t sact = is_ncq ? mmio_read32(&port->sact) : 0u;
     uint32_t ci = mmio_read32(&port->ci);
     uint32_t is = mmio_read32(&port->is);
     uint32_t tfd = mmio_read32(&port->tfd);
-    /* Slice 3F initial extraction: the three-way precedence
-     * (COMPLETED beats ABORTED beats INFLIGHT) lives in the pure
-     * `ahci_dispatch_classify_tick` helper so host tests can lock
-     * the bit semantics without an MMIO emulator. The downstream
-     * `block_io_classify_ahci` still reads the same IS/TFD bits
-     * to assign an error class. */
     enum ahci_dispatch_observation obs =
-        ahci_dispatch_classify_tick(ci, is, tfd, 1u << slot);
+        is_ncq ? ahci_dispatch_classify_ncq_tick(sact, ci, is, tfd, 1u << slot)
+               : ahci_dispatch_classify_tick(ci, is, tfd, 1u << slot);
     if (obs == AHCI_DISPATCH_COMPLETED) {
       ahci_mb();
       /* Etapa 3 — Slice 3E.2: classify the outcome so callers (and
@@ -339,7 +337,6 @@ static enum block_io_error_class ahci_exec_nodata_classified(
     struct ahci_port_ctx *ctx, uint8_t command) {
   struct ahci_hba_port *port;
   struct ahci_cmd_header *header;
-  struct ahci_cmd_table *table;
   int slot;
   if (!ctx || !ctx->initialized || ctx->flush_quarantined)
     return BLOCK_IO_ERR_PERMANENT;
@@ -348,6 +345,8 @@ static enum block_io_error_class ahci_exec_nodata_classified(
     return BLOCK_IO_ERR_PERMANENT;
   if (!ahci_port_present(port))
     return BLOCK_IO_ERR_DEVICE_GONE;
+  if (mmio_read32(&port->sact) != 0u)
+    return BLOCK_IO_ERR_TRANSIENT;
   if (ahci_port_wait_idle(port) != 0) {
     ctx->flush_quarantined = 1;
     return BLOCK_IO_ERR_TIMEOUT;
@@ -358,12 +357,8 @@ static enum block_io_error_class ahci_exec_nodata_classified(
   if (slot < 0)
     return BLOCK_IO_ERR_TRANSIENT;
   header = &ctx->cmd_list[slot];
-  table = ctx->cmd_table;
-  for (uint32_t i = 0u; i < sizeof(*table); ++i)
-    ((uint8_t *)table)[i] = 0u;
-  if (ahci_build_command_header(header, (uint64_t)(uintptr_t)table,
-                                AHCI_H2D_FIS_LEN_DW, 0u, 0) != 0 ||
-      ahci_build_h2d_fis(table->cfis, command, 0u, 0u) != 0) {
+  if (ahci_ncq_prepare_command(header, ctx->cmd_table, (uint32_t)slot,
+                               command, 0u, 0u, 0u, 0u, 0) != 0) {
     (void)ahci_slot_release(&ctx->slot_alloc, slot);
     return BLOCK_IO_ERR_PERMANENT;
   }
@@ -479,7 +474,8 @@ static enum block_io_error_class ahci_read_run_ex(void *opaque,
     return ctx->recovery_required ? BLOCK_IO_ERR_TIMEOUT
                                   : BLOCK_IO_ERR_PERMANENT;
   const uint32_t bytes = blocks * AHCI_SECTOR_BYTES;
-  cls = ahci_exec_classified(ctx, ATA_CMD_READ_DMA_EXT, (uint64_t)block_no,
+  uint8_t cmd = ctx->ncq_enabled ? ATA_CMD_READ_FPDMA_QUEUED : ATA_CMD_READ_DMA_EXT;
+  cls = ahci_exec_classified(ctx, cmd, (uint64_t)block_no,
                              (uint16_t)blocks, ctx->io_bounce, bytes, 0);
   if (cls == BLOCK_IO_OK) {
     ahci_copy_bytes(buffer, ctx->io_bounce, bytes);
@@ -512,7 +508,8 @@ static enum block_io_error_class ahci_write_run_ex(void *opaque,
                                   : BLOCK_IO_ERR_PERMANENT;
   const uint32_t bytes = blocks * AHCI_SECTOR_BYTES;
   ahci_copy_bytes(ctx->io_bounce, buffer, bytes);
-  cls = ahci_exec_classified(ctx, ATA_CMD_WRITE_DMA_EXT, (uint64_t)block_no,
+  uint8_t cmd = ctx->ncq_enabled ? ATA_CMD_WRITE_FPDMA_QUEUED : ATA_CMD_WRITE_DMA_EXT;
+  cls = ahci_exec_classified(ctx, cmd, (uint64_t)block_no,
                              (uint16_t)blocks, ctx->io_bounce, bytes, 1);
   if (cls == BLOCK_IO_OK)
     ahci_smoke_signal_ok();
@@ -682,17 +679,13 @@ static int ahci_setup_port(struct ahci_port_ctx *ctx) {
     return -1;
   }
 
-  /* Etapa 3 — Slice 3E.3: prime the per-port slot allocator. The
-   * controller exposes CAP.NCS slots, but we only allocate one
-   * command table for now, so we cap the allocator at 1. The
-   * remaining slots become live when Slice 3F (or a future async
-   * dispatch) provisions N command tables. */
-  ahci_slot_allocator_init(&ctx->slot_alloc, AHCI_RUNTIME_SLOT_COUNT);
+  /* Provision multi-slot command tables; start at depth 1 until IDENTIFY. */
+  ahci_slot_allocator_init(&ctx->slot_alloc, 1u);
 
   ctx->cmd_list = (struct ahci_cmd_header *)kmalloc_aligned(1024u, 1024u);
   ctx->rfis = (uint8_t *)kmalloc_aligned(256u, 256u);
-  ctx->cmd_table =
-      (struct ahci_cmd_table *)kmalloc_aligned(sizeof(struct ahci_cmd_table), 128u);
+  ctx->cmd_table = (struct ahci_cmd_table *)kmalloc_aligned(
+      ahci_ncq_pool_bytes(AHCI_RUNTIME_SLOT_COUNT), 128u);
   ctx->identify_data = (uint16_t *)kmalloc_aligned(512u, 512u);
   const size_t bounce_bytes = AHCI_READ_RUN_MAX * AHCI_SECTOR_BYTES;
   ctx->io_bounce = (uint8_t *)kmalloc_aligned(bounce_bytes, 4096u);
@@ -727,6 +720,8 @@ static int ahci_setup_port(struct ahci_port_ctx *ctx) {
   ctx->flush_command = ATA_FLUSH_NONE;
   ctx->flush_quarantined = 0;
   ctx->recovery_required = 0;
+  ctx->ncq_depth = 1u;
+  ctx->ncq_enabled = 0;
   mutex_init(&ctx->op_lock);
   ctx->initialized = 1;
   if (ahci_identify(ctx) != 0) {
@@ -743,6 +738,11 @@ static int ahci_setup_port(struct ahci_port_ctx *ctx) {
     ahci_free_port_buffers(ctx);
     return -1;
   }
+  ctx->ncq_depth = ahci_ncq_negotiate_depth(mmio_read32(&g_ahci_hba->cap),
+                                            ctx->identify_data);
+  ctx->ncq_enabled = ahci_ncq_is_enabled(ctx->ncq_depth);
+  ahci_slot_allocator_init(&ctx->slot_alloc, ctx->ncq_depth);
+  klog_hex(KLOG_INFO, "[ahci] ncq depth=", ctx->ncq_depth);
 
   ctx->dev.name = "ahci0";
   ctx->dev.block_size = 512u;

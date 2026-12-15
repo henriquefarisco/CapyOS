@@ -30,8 +30,8 @@ void x64_platform_timer_set_service_hook(void (*hook)(void)) {
 
 static void platform_scheduler_tick(void) {
   void (*hook)(void) = __atomic_load_n(&g_timer_service_hook, __ATOMIC_ACQUIRE);
-  if (scheduler_work_tick()) return;
   if (hook) hook();
+  if (scheduler_work_tick()) return;
   scheduler_tick();
 }
 

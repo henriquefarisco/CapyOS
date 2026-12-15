@@ -40,6 +40,17 @@ struct capy_tls_security_info {
   int hostname_validated;
   int custom_anchor_loaded;
   char alpn[CAPY_TLS_ALPN_MAX_LEN];
+  int session_resumed;
+};
+
+struct capy_tls_session_cache_stats {
+  uint32_t capacity;
+  uint32_t active_entries;
+  uint64_t hits;
+  uint64_t misses;
+  uint64_t stores;
+  uint64_t expirations;
+  uint64_t evictions;
 };
 
 int capy_tls_init(void);
@@ -60,5 +71,8 @@ int capy_tls_get_security_info(
     struct capy_tls_context *ctx,
     struct capy_tls_security_info *info);
 int capy_tls_get_last_security_info(struct capy_tls_security_info *info);
+void capy_tls_session_cache_clear(void);
+void capy_tls_session_cache_stats(struct capy_tls_session_cache_stats *out);
+void capy_tls_session_cache_set_clock_for_test(uint64_t (*clock_fn)(void));
 
 #endif

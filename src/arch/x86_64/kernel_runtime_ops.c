@@ -28,6 +28,7 @@
 #include "boot/boot_metrics.h"
 #include "boot/handoff.h"
 #include "core/system_init.h"
+#include "kernel/syscall_native.h"
 #include "drivers/acpi/acpi.h"
 #include "drivers/hyperv/hyperv.h"
 #include "drivers/net/efi_snp.h"
@@ -260,6 +261,7 @@ static void kernel_complete_post_ebs_runtime(void) {
     tss_init(stack_top);
     syscall_init();
     syscall_net_install_default_ops();
+    syscall_native_install_default_ops();
     capyos_preemptive_install_policy();
     x64_platform_timer_init(1);
     g_post_ebs_native_cpu_ready = 1;

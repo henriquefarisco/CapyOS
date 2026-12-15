@@ -8,6 +8,10 @@ int e1000_init(uint64_t bar0, uint8_t mac_out[6]);
 int e1000_ready(void);
 int e1000_send_frame(const uint8_t *frame, uint16_t len);
 int e1000_poll_frame(uint8_t *out_frame, uint16_t out_cap, uint16_t *out_len);
+uint8_t *e1000_tx_acquire(uint16_t len);
+int e1000_tx_commit(uint16_t len);
+int e1000_rx_peek(const uint8_t **out_frame, uint16_t *out_len);
+void e1000_rx_release(void);
 
 /* Receive-address register helpers are public so the register contract can be
  * covered by host tests without emulating the complete MMIO device. */

@@ -1,4 +1,5 @@
 #include "kernel/syscall.h"
+#include "kernel/syscall_native.h"
 #include "kernel/container.h"
 #ifdef CAPYOS_DESKTOP_LOAD_SMOKE
 #include "kernel/scheduler_work.h"
@@ -19,7 +20,7 @@
 #include "auth/session.h"
 #include "memory/vmm.h"
 #include <stddef.h>
-#if defined(CAPYOS_FP_CONTEXT_SMOKE) && !defined(UNIT_TEST)
+#if (defined(CAPYOS_FP_CONTEXT_SMOKE) || defined(CAPYOS_DESKTOP_LOAD_SMOKE) || defined(CAPYOS_CAPYLANG_SMOKE)) && !defined(UNIT_TEST)
 #include "drivers/serial/serial_com1.h"
 #endif
 
@@ -111,6 +112,15 @@ int64_t sys_read(struct syscall_frame *f) {
       int kernel_fd = (int)(intptr_t)slot->private_data;
       return syscall_net_fd_read(kernel_fd, buf, len);
     }
+    if (slot->type == FD_TYPE_VFS) {
+      struct file *file = (struct file *)slot->private_data;
+      if (!file || len > 0x7FFFFFFFu) return -1;
+      if (len == 0u) return 0;
+      if (!vmm_prepare_user_write(f->rsi, len)) return -1;
+      long rd = vfs_read(file, buf, len);
+      if (rd > 0) slot->offset = file->position;
+      return (int64_t)rd;
+    }
   }
 
   /* Legacy fd 0 stdin_buf shortcut: only fires if the caller did NOT
@@ -192,6 +202,22 @@ int64_t sys_write(struct syscall_frame *f) {
       }
       return (int64_t)written;
     }
+    if (slot->type == FD_TYPE_VFS) {
+      struct file *file = (struct file *)slot->private_data;
+      if (!file || !(slot->flags & VFS_OPEN_WRITE)) return -1;
+      if (proc->container_id != 0u &&
+          !container_check_cap(proc->container_id, CONTAINER_CAP_VFS_WRITE)) {
+        return -1;
+      }
+      if (len > 0x7FFFFFFFu) return -1;
+      if (proc->address_space &&
+          !vmm_user_range_accessible(proc->address_space, f->rsi, len, 0)) {
+        return -1;
+      }
+      long wr = vfs_write(file, buf, len);
+      if (wr > 0) slot->offset = file->position;
+      return (int64_t)wr;
+    }
   }
 
   /* Legacy fd 1/2 debugcon shortcut: only fires if the caller did NOT
@@ -211,7 +237,7 @@ int64_t sys_write(struct syscall_frame *f) {
     for (size_t i = 0; i < len; i++) {
       __asm__ volatile("outb %0, %1"
                        : : "a"((uint8_t)s[i]), "Nd"((uint16_t)0xE9));
-#if defined(CAPYOS_FP_CONTEXT_SMOKE) || defined(CAPYOS_DESKTOP_LOAD_SMOKE)
+#if defined(CAPYOS_FP_CONTEXT_SMOKE) || defined(CAPYOS_DESKTOP_LOAD_SMOKE) || defined(CAPYOS_CAPYLANG_SMOKE)
       /* Diagnostic-only bridge: VMware has COM1 but no QEMU debugcon sink.
        * The normal stdout contract stays unchanged. The smoke boot hook
        * initializes this bounded, polling UART before entering ring 3. */
@@ -251,20 +277,43 @@ int64_t sys_write(struct syscall_frame *f) {
 static int64_t sys_open(struct syscall_frame *f) {
   const char *path = (const char *)f->rdi;
   uint32_t flags = (uint32_t)f->rsi;
+  uint32_t vfs_flags = flags & (VFS_OPEN_READ | VFS_OPEN_WRITE);
   struct process *proc = process_current();
-  if (!proc) return -1;
+  if (!proc || !path) return -1;
+  if (vfs_flags == 0u) vfs_flags = VFS_OPEN_READ;
   if (proc->container_id != 0u &&
       !container_check_cap(proc->container_id, CONTAINER_CAP_VFS_READ)) {
     return -1;
   }
-  struct file *file = vfs_open(path, flags);
+  if ((vfs_flags & VFS_OPEN_WRITE) && proc->container_id != 0u &&
+      !container_check_cap(proc->container_id, CONTAINER_CAP_VFS_WRITE)) {
+    return -1;
+  }
+  struct file *file = vfs_open(path, vfs_flags);
+  if (!file && (flags & CAPY_O_CREAT)) {
+    if (proc->container_id != 0u &&
+        !container_check_cap(proc->container_id, CONTAINER_CAP_VFS_WRITE)) {
+      return -1;
+    }
+    struct vfs_metadata meta = {proc->uid, proc->gid,
+                                VFS_PERM_READ | VFS_PERM_WRITE};
+    if (vfs_create(path, VFS_MODE_FILE, &meta) == 0) {
+      file = vfs_open(path, vfs_flags);
+    }
+  }
   if (!file) return -1;
+  if ((flags & CAPY_O_TRUNC) && (vfs_flags & VFS_OPEN_WRITE)) {
+    (void)vfs_truncate(path, 0u);
+    (void)vfs_seek(file, 0u);
+  } else if ((flags & CAPY_O_APPEND) && file->dentry && file->dentry->inode) {
+    (void)vfs_seek(file, file->dentry->inode->size);
+  }
   int fd = process_fd_alloc(proc);
   if (fd < 0) { vfs_close(file); return -1; }
   proc->fds[fd].private_data = file;
   proc->fds[fd].type = FD_TYPE_VFS;
-  proc->fds[fd].flags = flags;
-  proc->fds[fd].offset = 0;
+  proc->fds[fd].flags = vfs_flags;
+  proc->fds[fd].offset = file->position;
   return fd;
 }
 
@@ -773,6 +822,10 @@ void syscall_init(void) {
    * (syscall_gfx_install_default_ops) so the table entries fail with -1 until
    * that runs; host tests inject a fake backend instead. */
   syscall_gfx_register_handlers();
+
+  /* Etapa 16: wire native VFS stat/fstat/lseek, monotonic clock, audio,
+   * and container self-telemetry syscalls (SYS_CLOCK_MONOTONIC_US..54). */
+  syscall_native_register_handlers();
 
   syscall_init_msr();
 }

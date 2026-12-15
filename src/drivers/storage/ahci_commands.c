@@ -21,6 +21,28 @@ static void ahci_zero(void *dst, uint32_t len) {
   }
 }
 
+int ahci_build_ncq_fis(uint8_t *cfis, uint8_t command, uint64_t lba,
+                       uint16_t sector_count, uint8_t tag) {
+  if (cfis == NULL || tag >= 32u || sector_count == 0u) {
+    return -1;
+  }
+  ahci_zero(cfis, 64u);
+  cfis[0] = AHCI_FIS_TYPE_REG_H2D;
+  cfis[1] = 1u << 7;
+  cfis[2] = command;
+  cfis[3] = (uint8_t)(sector_count & 0xFFu);
+  cfis[4] = (uint8_t)(lba & 0xFFu);
+  cfis[5] = (uint8_t)((lba >> 8) & 0xFFu);
+  cfis[6] = (uint8_t)((lba >> 16) & 0xFFu);
+  cfis[7] = 1u << 6;
+  cfis[8] = (uint8_t)((lba >> 24) & 0xFFu);
+  cfis[9] = (uint8_t)((lba >> 32) & 0xFFu);
+  cfis[10] = (uint8_t)((lba >> 40) & 0xFFu);
+  cfis[11] = (uint8_t)((sector_count >> 8) & 0xFFu);
+  cfis[12] = (uint8_t)((tag & 0x1Fu) << 3);
+  return 0;
+}
+
 int ahci_build_h2d_fis(uint8_t *cfis, uint8_t command, uint64_t lba,
                        uint16_t sector_count) {
   if (cfis == NULL) {

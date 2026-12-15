@@ -247,6 +247,7 @@ int test_syscall_pipe_priority_run(void);
 int test_syscall_net_run(void);
 int test_syscall_gfx_run(void);
 int test_syscall_gfx_backend_run(void);
+int test_syscall_native_run(void);
 int test_capylibc_string_run(void);
 int test_capybrowse_view_run(void);
 int test_browser_render_run(void);
@@ -573,6 +574,7 @@ int main(int argc, char **argv) {
     failures += test_syscall_net_run();
     failures += test_syscall_gfx_run();
     failures += test_syscall_gfx_backend_run();
+    failures += test_syscall_native_run();
     failures += test_capylibc_string_run();
     failures += test_capybrowse_view_run();
     failures += test_browser_render_run();

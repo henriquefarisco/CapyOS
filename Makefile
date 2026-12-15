@@ -37,6 +37,7 @@ ifeq ($(TOOLCHAIN64),elf)
       LD64 := $(CROSS64)-ld
     endif
     OBJCOPY64 := $(CROSS64)-objcopy
+    AR64      := $(CROSS64)-ar
     STACKPROTECT64 := -fstack-protector-strong
     $(info [build] Using $(LD64) for kernel linking; set LD64=$(CROSS64)-ld to force the cross linker)
   endif
@@ -46,6 +47,7 @@ else
     LD64 := x86_64-linux-gnu-ld
   endif
   OBJCOPY64 := x86_64-linux-gnu-objcopy
+  AR64      := x86_64-linux-gnu-ar
   STACKPROTECT64 := -fno-stack-protector
   $(info [build] Using x86_64-linux-gnu host toolchain by default; set TOOLCHAIN64=elf to force x86_64-elf-*)
   $(info [build] Host toolchain disables kernel stack protector; x86_64-linux-gnu emits TLS canary reads via %fs:0x28 in freestanding code)
@@ -463,6 +465,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/auth/user_home.o \
 	$(BUILD)/x86_64/core/work_queue.o \
 	$(BUILD)/x86_64/audio/audio_mixer.o \
+	$(BUILD)/x86_64/audio/audio_ring.o \
 	$(BUILD)/x86_64/audio/audio_service.o \
 	$(BUILD)/x86_64/audio/audio_runtime.o \
 	$(BUILD)/x86_64/audio/audio_output.o \
@@ -498,8 +501,10 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/drivers/net/vmxnet3.o \
 	$(BUILD)/x86_64/drivers/net/rtl8821ce.o \
 	$(BUILD)/x86_64/drivers/net/net_probe.o \
+	$(BUILD)/x86_64/drivers/net/netvsc_vmbus_datapath.o \
 	$(BUILD)/x86_64/drivers/nvme/nvme.o \
 	$(BUILD)/x86_64/drivers/nvme/nvme_commands.o \
+	$(BUILD)/x86_64/drivers/nvme/nvme_queues.o \
 	$(BUILD)/x86_64/drivers/nvme/nvme_reset.o \
 	$(BUILD)/x86_64/drivers/hyperv/hyperv_stage.o \
 	$(BUILD)/x86_64/drivers/usb/xhci.o \
@@ -523,6 +528,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/drivers/storage/ahci.o \
 	$(BUILD)/x86_64/drivers/storage/ahci_commands.o \
 	$(BUILD)/x86_64/drivers/storage/ahci_dispatch.o \
+	$(BUILD)/x86_64/drivers/storage/ahci_ncq.o \
 	$(BUILD)/x86_64/drivers/storage/ahci_slot_allocator.o \
 	$(BUILD)/x86_64/drivers/storage/ata_pio.o \
 	$(BUILD)/x86_64/drivers/storage/ata_status.o \
@@ -575,6 +581,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_ag_alloc.o \
 	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_btree.o \
 	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_extents.o \
+	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_readahead.o \
 	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_dir_htree.o \
 	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_intent_tx.o \
 	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_vfs_ops.o \
@@ -659,6 +666,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/kernel/capymultifetch_smoke_io.o \
 	$(BUILD)/x86_64/kernel/capyjs_smoke.o \
 	$(BUILD)/x86_64/kernel/capyjs_smoke_io.o \
+	$(BUILD)/x86_64/kernel/capylang_smoke.o \
 	$(BUILD)/x86_64/kernel/apps_roundtrip_smoke.o \
 	$(BUILD)/x86_64/kernel/apps_roundtrip_smoke_io.o \
 	$(BUILD)/x86_64/kernel/spinlock.o \
@@ -668,6 +676,8 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/kernel/syscall_net_init.o \
 	$(BUILD)/x86_64/kernel/syscall_gfx.o \
 	$(BUILD)/x86_64/kernel/syscall_gfx_init.o \
+	$(BUILD)/x86_64/kernel/syscall_native.o \
+	$(BUILD)/x86_64/kernel/syscall_native_init.o \
 	$(BUILD)/x86_64/kernel/linux_compat/linux_syscall.o \
 	$(BUILD)/x86_64/kernel/linux_compat/linux_clock.o \
 	$(BUILD)/x86_64/kernel/linux_compat/linux_clock_init.o \
@@ -1465,6 +1475,7 @@ CAPYLIBC_TLS_OBJS = \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls_bearssl_state.o \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls_bearssl_adapter.o \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls_backend.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls_session_cache.o \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls.o
 
 # Etapa 5 / Slices 5.4+5.6: REAL userland TLS handshake. PROMOTED TO DEFAULT in
@@ -1928,6 +1939,21 @@ $(CAPY_STRESS_BLOB_OBJ): $(CAPY_STRESS_ELF)
 
 ifdef CAPYOS_ANTIFREEZE_SMOKE
 CAPYOS64_OBJS += $(CAPY_STRESS_BLOB_OBJ)
+endif
+
+CAPYLANG_ELF := $(CAPYLIBC_BUILD_DIR)/bin/capylang/capylang.elf
+CAPYLANG_BLOB_OBJ = $(CAPYLIBC_BUILD_DIR)/bin/capylang/capylang_elf_blob.o
+$(CAPYLANG_BLOB_OBJ): $(CAPYLANG_ELF)
+	@mkdir -p '$(dir $@)'
+	cd '$(dir $<)' && $(OBJCOPY64) -I binary -O elf64-x86-64 \
+		-B i386:x86-64 \
+		--rename-section .data=.rodata,alloc,load,readonly,data,contents \
+		--add-section .note.GNU-stack=/dev/null \
+		--set-section-flags .note.GNU-stack=noload,readonly \
+		'$(notdir $<)' '$(abspath $@)'
+
+ifdef CAPYOS_CAPYLANG_SMOKE
+CAPYOS64_OBJS += $(CAPYLANG_BLOB_OBJ)
 endif
 
 # ── User binary: capygfx (Etapa 7 / Slice 7.2.2, ring-3 graphical surface smoke) ──
@@ -2752,7 +2778,9 @@ TEST_SRCS   := \
                tests/fs/test_partition.c src/fs/storage/block_device.c src/fs/storage/chunk_wrapper.c src/fs/storage/offset_wrapper.c src/fs/storage/partition.c \
                tests/fs/test_capyfs_check.c src/fs/capyfs/capyfs_check.c \
                src/fs/capyfs/v3/capyfs_v3_super.c src/fs/capyfs/v3/capyfs_v3_ag_alloc.c \
-               src/fs/capyfs/v3/capyfs_v3_intent_tx.c src/fs/fsck/fsck_v3_streaming.c \
+               src/fs/capyfs/v3/capyfs_v3_btree.c src/fs/capyfs/v3/capyfs_v3_intent_tx.c \
+               src/fs/capyfs/v3/capyfs_v3_readahead.c \
+               src/fs/fsck/fsck_v3_streaming.c \
                tests/fs/test_capyfs_journal_cause.c src/fs/capyfs/capyfs_journal_integration.c \
                tests/fs/test_journal.c src/fs/journal/journal.c \
                tests/fs/test_fsck_geometry.c src/fs/fsck/fsck_geometry.c \
@@ -2797,6 +2825,7 @@ TEST_SRCS   := \
                tests/net/test_syscall_net.c src/kernel/syscall_net.c \
                tests/net/test_syscall_net_init.c src/kernel/syscall_net_init.c \
                tests/kernel/test_syscall_gfx.c src/kernel/syscall_gfx.c \
+               tests/kernel/test_syscall_native.c src/kernel/syscall_native.c \
                \
                tests/userland/test_capylibc_abi.c \
                tests/userland/test_capylibc_string.c \
@@ -2828,6 +2857,7 @@ TEST_SRCS   := \
                    userland/lib/capylibc-tls/capy_tls_bearssl_state.c \
                    userland/lib/capylibc-tls/capy_tls_bearssl_adapter.c \
                    userland/lib/capylibc-tls/capy_tls_backend.c \
+                   userland/lib/capylibc-tls/capy_tls_session_cache.c \
                    userland/lib/capylibc-tls/capy_tls.c \
                \
                tests/drivers/test_keyboard_layouts.c src/drivers/input/keyboard/layouts/br_abnt2.c src/drivers/input/keyboard/layouts/us.c \
@@ -2846,7 +2876,7 @@ TEST_SRCS   := \
                tests/drivers/test_netvsc_session.c src/drivers/net/netvsc_session.c \
                tests/drivers/test_netvsp.c src/drivers/net/netvsp.c \
                tests/drivers/test_netvsc_control.c \
-               tests/drivers/test_netvsc_datapath.c src/drivers/net/netvsc_vmbus.c \
+               tests/drivers/test_netvsc_datapath.c src/drivers/net/netvsc_vmbus.c src/drivers/net/netvsc_vmbus_datapath.c \
                tests/drivers/test_rndis.c src/drivers/net/rndis.c \
                tests/drivers/test_storvsp.c src/drivers/storage/storvsp.c \
                tests/drivers/test_storvsc_session.c src/drivers/storage/storvsc_session.c \
@@ -3728,10 +3758,118 @@ verify-modules-index-assets:
 	python3 tools/scripts/verify_modules_index_assets.py \
 	  --index build/capypkg/modules-index.txt
 
-.PHONY: sdk-check
+.PHONY: sdk-check sdk-libcapyos sdk-package test-sdk-native-v1
 sdk-check:
 	$(HOST_CC) -std=c99 -Wall -Wextra -Werror -pedantic \
 	  -Isdk/include -fsyntax-only sdk/samples/hello-package/main.c
+
+SDK_BUILD_DIR := $(BUILD)/sdk
+SDK_LIB_DIR := $(SDK_BUILD_DIR)/lib
+SDK_DIST_DIR := $(SDK_BUILD_DIR)/dist
+SDK_LIBCAPYOS := $(SDK_LIB_DIR)/libcapyos.a
+SDK_CRT0 := $(SDK_LIB_DIR)/crt0.o
+
+SDK_RUNTIME_OBJS := \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc/syscall_stubs.o \
+	$(CAPYLIBC_STRING_OBJS) \
+	$(SDK_BUILD_DIR)/obj/capyos_display_helpers.o \
+	$(SDK_BUILD_DIR)/obj/capyos_bench.o
+
+$(SDK_BUILD_DIR)/obj/%.o: sdk/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Isdk/include $(DEPFLAGS64) -c $< -o $@
+
+$(SDK_CRT0): $(CAPYLIBC_BUILD_DIR)/lib/capylibc/crt0.o
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(SDK_LIBCAPYOS): $(SDK_RUNTIME_OBJS)
+	@mkdir -p $(dir $@)
+	rm -f $@
+	$(AR64) rcs $@ $(SDK_RUNTIME_OBJS)
+
+sdk-libcapyos: $(SDK_CRT0) $(SDK_LIBCAPYOS)
+
+sdk-package: sdk-libcapyos
+	@mkdir -p $(SDK_DIST_DIR)
+	tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner \
+	  -cf $(SDK_DIST_DIR)/org.capyos.sdk.native-1.0.0.bin \
+	  -C "$(CURDIR)/sdk" include bin samples \
+	  -C "$(CURDIR)/$(SDK_BUILD_DIR)" lib
+	@sha=$$(sha256sum $(SDK_DIST_DIR)/org.capyos.sdk.native-1.0.0.bin | awk '{print $$1}'); \
+	sz=$$(stat -c%s $(SDK_DIST_DIR)/org.capyos.sdk.native-1.0.0.bin); \
+	printf 'id=org.capyos.sdk.native\nversion=1.0.0\nabi=capyos-base-v3\npayload=org.capyos.sdk.native-1.0.0.bin\nsize=%s\nsha256=%s\n' "$$sz" "$$sha" \
+	  > $(SDK_DIST_DIR)/org.capyos.sdk.native-1.0.0.manifest
+	@echo "[ok] sdk-package -> $(SDK_DIST_DIR)/org.capyos.sdk.native-1.0.0.manifest"
+
+test-sdk-native-v1: sdk-libcapyos sdk-package
+	@mkdir -p $(SDK_BUILD_DIR)/tests $(SDK_BUILD_DIR)/samples $(SDK_BUILD_DIR)/pkg
+	sdk/bin/capyos-sdk build sdk/samples/native-hello-app \
+	  --cc $(CC64) --ld $(LD64) \
+	  -o $(SDK_BUILD_DIR)/samples/native-hello-app.elf
+	sdk/bin/capyos-sdk inspect $(SDK_BUILD_DIR)/samples/native-hello-app.elf >/dev/null
+	sdk/bin/capyos-sdk package $(SDK_BUILD_DIR)/samples/native-hello-app.elf \
+	  --manifest sdk/samples/native-hello-app/app.manifest \
+	  -o $(SDK_BUILD_DIR)/pkg
+	sdk/bin/capyos-sdk inspect $(SDK_BUILD_DIR)/pkg/org.capyos.samples.native_hello-1.0.0.manifest >/dev/null
+	@printf '#include <unistd.h>\nint main(void){return 0;}\n' > $(SDK_BUILD_DIR)/tests/bad_linux.c
+	@if sdk/bin/capyos-sdk build $(SDK_BUILD_DIR)/tests/bad_linux.c --cc $(CC64) --ld $(LD64) -o $(SDK_BUILD_DIR)/tests/bad_linux.elf 2>/dev/null; then \
+	  echo "[FAIL] capyos-sdk accepted forbidden <unistd.h>"; exit 1; fi
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DUNIT_TEST -Iinclude \
+	  -ffunction-sections -fdata-sections -Wl,--gc-sections \
+	  tests/userland/test_sdk_elf_validate.c src/kernel/elf_loader.c \
+	  -o $(SDK_BUILD_DIR)/tests/sdk_elf_validate
+	$(SDK_BUILD_DIR)/tests/sdk_elf_validate $(SDK_BUILD_DIR)/samples/native-hello-app.elf
+	@echo "[ok] test-sdk-native-v1 passed"
+
+.PHONY: capylang-bench-blobs capylang-elf test-capylang-host-v1
+CAPYLANG_BENCH_BLOBS_H := $(BUILD_GEN)/capylang_bench_blobs.h
+CAPYLANG_VM_SRCS := \
+	userland/lib/capylang-vm/capylang_blake3.c \
+	userland/lib/capylang-vm/capylang_bytecode.c \
+	userland/lib/capylang-vm/capylang_vm_ops.c \
+	userland/lib/capylang-vm/capylang_vm.c \
+	userland/lib/capylang-vm/capylang_host_v1.c
+CAPYLANG_VM_OBJS := \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylang-vm/capylang_blake3.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylang-vm/capylang_bytecode.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylang-vm/capylang_vm_ops.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylang-vm/capylang_vm.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylang-vm/capylang_host_v1.o
+CAPYLANG_ELF := $(CAPYLIBC_BUILD_DIR)/bin/capylang/capylang.elf
+
+$(CAPYLANG_BENCH_BLOBS_H): tools/scripts/gen_capylang_bench_blobs.py
+	python3 tools/scripts/gen_capylang_bench_blobs.py \
+	  --out-dir $(BUILD)/capylang \
+	  --out-header $@
+
+capylang-bench-blobs: $(CAPYLANG_BENCH_BLOBS_H)
+
+$(CAPYLIBC_BUILD_DIR)/lib/capylang-vm/%.o: $(USERLAND_DIR)/lib/capylang-vm/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -DCAPYANG_DUMMY_UNUSED -DCAPYLANG_HOST_RING3_LIVE \
+	  -Iuserland/lib/capylang-vm -Isdk/include $(DEPFLAGS64) -c $< -o $@
+
+$(CAPYLIBC_BUILD_DIR)/bin/capylang/main.o: $(USERLAND_DIR)/bin/capylang/main.c $(CAPYLANG_BENCH_BLOBS_H)
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -DCAPYLANG_HOST_RING3_LIVE \
+	  -Iuserland/lib/capylang-vm -Isdk/include -I$(BUILD_GEN) $(DEPFLAGS64) -c $< -o $@
+
+$(CAPYLANG_ELF): $(CAPYLANG_BENCH_BLOBS_H) sdk-libcapyos $(CAPYLANG_VM_OBJS) $(CAPYLIBC_BUILD_DIR)/bin/capylang/main.o
+	@mkdir -p $(dir $@)
+	$(LD64) -nostdlib -static -z noexecstack -e _start -o $@ \
+	  $(SDK_CRT0) $(CAPYLIBC_BUILD_DIR)/bin/capylang/main.o $(CAPYLANG_VM_OBJS) $(SDK_LIBCAPYOS)
+	sdk/bin/capyos-sdk inspect $@ >/dev/null
+
+capylang-elf: $(CAPYLANG_ELF)
+
+test-capylang-host-v1: $(CAPYLANG_BENCH_BLOBS_H)
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DUNIT_TEST \
+	  -Iuserland/include -Iuserland/lib/capylang-vm -Isdk/include -Iinclude -I$(BUILD_GEN) \
+	  tests/userland/test_capylang_host_v1.c $(CAPYLANG_VM_SRCS) \
+	  -o $(BUILD)/tests/capylang_host_v1
+	$(BUILD)/tests/capylang_host_v1
 
 .PHONY: local-modules-index
 local-modules-index:
@@ -4512,7 +4650,7 @@ audio-selftest: $(BUILD_GEN)/audio_ogg_fixture.h
 	$(BUILD)/tests/ac97_core_tests
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iinclude -I$(CAPYCODECS_DIR)/src/audio \
 		-DUNIT_TEST -DCAPYOS_HAVE_CAPYCODECS_AUDIO tests/audio/test_audio_service.c \
-		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c \
+		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c src/audio/audio_ring.c \
 		src/audio/audio_output.c tests/audio/stub_audio_runtime.c \
 		src/drivers/audio/hda_core.c src/drivers/audio/ac97_core.c \
 		$(CAPYCODECS_AUDIO_SRCS) \
@@ -4520,7 +4658,7 @@ audio-selftest: $(BUILD_GEN)/audio_ogg_fixture.h
 	$(BUILD)/tests/audio_service_tests
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iinclude -I$(CAPYCODECS_DIR)/src/audio \
 		-DUNIT_TEST -DCAPYOS_HAVE_CAPYCODECS_AUDIO tests/audio/test_audio_service_backend_probe.c \
-		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c \
+		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c src/audio/audio_ring.c \
 		src/audio/audio_output.c tests/audio/stub_audio_runtime.c \
 		src/drivers/audio/hda_core.c src/drivers/audio/ac97_core.c \
 		$(CAPYCODECS_AUDIO_SRCS) \
@@ -4529,7 +4667,7 @@ audio-selftest: $(BUILD_GEN)/audio_ogg_fixture.h
 	$(BUILD)/tests/audio_backend_probe_tests none
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iinclude -I$(CAPYCODECS_DIR)/src/audio \
 		-I$(BUILD_GEN) -DUNIT_TEST -DCAPYOS_HAVE_CAPYCODECS_AUDIO tests/audio/test_audio_service_multi.c \
-		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c \
+		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c src/audio/audio_ring.c \
 		src/audio/audio_output.c tests/audio/stub_audio_runtime.c \
 		src/drivers/audio/hda_core.c src/drivers/audio/ac97_core.c \
 		$(CAPYCODECS_AUDIO_SRCS) \
@@ -4544,6 +4682,7 @@ audio-selftest: $(BUILD_GEN)/audio_ogg_fixture.h
 .PHONY: smoke-x64-qemu-audio-playback-roundtrip
 .PHONY: audio-multi-artifact smoke-x64-qemu-audio-multi
 .PHONY: audio-ogg-artifact smoke-x64-qemu-audio-ogg
+
 .PHONY: test-usb-audio
 test: test-usb-audio
 test-usb-audio:
@@ -4576,6 +4715,48 @@ test-usb-audio:
 		-o $(BUILD)/tests/xhci_dma_lifetime
 	$(BUILD)/tests/xhci_dma_lifetime
 	python3 tools/scripts/test_usb_hid_smoke_contract.py
+
+.PHONY: test-wave16b-perf
+test: test-wave16b-perf
+test-wave16b-perf:
+	@mkdir -p $(BUILD)/tests
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -DUNIT_TEST \
+		tests/drivers/test_nvme_multiqueue.c \
+		src/drivers/nvme/nvme_commands.c src/drivers/nvme/nvme_queues.c \
+		-o $(BUILD)/tests/nvme_multiqueue_tests
+	$(BUILD)/tests/nvme_multiqueue_tests
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -DUNIT_TEST \
+		tests/drivers/test_ahci_ncq.c \
+		src/drivers/storage/ahci_commands.c src/drivers/storage/ahci_dispatch.c \
+		src/drivers/storage/ahci_ncq.c \
+		-o $(BUILD)/tests/ahci_ncq_tests
+	$(BUILD)/tests/ahci_ncq_tests
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+		-o $(BUILD)/tests/capyfs_v3_readahead_tests \
+		tests/fs/test_capyfs_v3_readahead.c src/fs/vfs/vfs.c \
+		$(wildcard src/fs/capyfs/runtime/*.c) $(CAPYFS_V3_HOST_SRCS) \
+		src/fs/capyfs/capyfs_check.c src/fs/capyfs/capyfs_journal_integration.c \
+		src/fs/journal/journal.c src/fs/cache/buffer_cache.c \
+		src/fs/storage/block_device.c src/fs/fsck/fsck.c \
+		src/fs/fsck/fsck_geometry.c src/drivers/storage/block_error.c \
+		src/security/sha256.c src/security/crypt.c
+	$(BUILD)/tests/capyfs_v3_readahead_tests
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -Iuserland/include \
+		-Iuserland/lib/capylibc-tls -DUNIT_TEST \
+		tests/net/test_net_tls_perf.c src/net/protocols/tcp.c \
+		userland/lib/capylibc-tls/capy_tls_session_cache.c \
+		-o $(BUILD)/tests/net_tls_perf_tests
+	$(BUILD)/tests/net_tls_perf_tests
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -I$(CAPYCODECS_DIR)/src/audio \
+		-DUNIT_TEST -DCAPYOS_HAVE_CAPYCODECS_AUDIO \
+		tests/audio/test_audio_low_latency.c \
+		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c \
+		src/audio/audio_ring.c src/audio/audio_output.c \
+		tests/audio/stub_audio_runtime.c \
+		src/drivers/audio/hda_core.c src/drivers/audio/ac97_core.c \
+		$(CAPYCODECS_AUDIO_SRCS) \
+		-o $(BUILD)/tests/audio_low_latency_tests
+	$(BUILD)/tests/audio_low_latency_tests
 
 .PHONY: test-usb-audio-cross-objects
 test-usb-audio-cross-objects: $(BUILD)/x86_64/drivers/usb/xhci_iso_core.o $(BUILD)/x86_64/drivers/usb/xhci_event.o $(BUILD)/x86_64/drivers/usb/xhci_context.o
@@ -5448,6 +5629,30 @@ smoke-x64-qemu-antifreeze-container: antifreeze-smoke-artifact
 
 smoke-x64-vmware-antifreeze-container: antifreeze-smoke-artifact
 	python3 tools/scripts/smoke_x64_antifreeze.py --provider vmware --iso "$(ANTIFREEZE_ISO)"
+
+CAPYLANG_SMOKE_BUILD ?= build/ci/capylang-smoke
+CAPYLANG_SMOKE_ISO := $(CAPYLANG_SMOKE_BUILD)/ci/CapyOS-Smoke-CapyLang-UEFI.iso
+.PHONY: capylang-smoke-artifact smoke-x64-qemu-capylang smoke-x64-vmware-capylang-container smoke-x64-vmware-capylang-bench-games
+capylang-smoke-artifact:
+	$(MAKE) capylang-elf BUILD="$(CAPYLANG_SMOKE_BUILD)" TOOLCHAIN64=host
+	$(MAKE) all64 BUILD="$(CAPYLANG_SMOKE_BUILD)" TOOLCHAIN64=host PROFILE=full \
+		CAPYOS_CAPYLANG_SMOKE=1 EXTRA_CFLAGS64='-DCAPYOS_CAPYLANG_SMOKE'
+	@mkdir -p "$(CAPYLANG_SMOKE_BUILD)/ci"
+	$(MAKE) iso-uefi BUILD="$(CAPYLANG_SMOKE_BUILD)" TOOLCHAIN64=host PROFILE=full \
+		ISO_REUSE_X64_VARIANT=1 CAPYOS_CAPYLANG_SMOKE=1 EXTRA_CFLAGS64='-DCAPYOS_CAPYLANG_SMOKE' \
+		ISO_IMG_EFI="$(CAPYLANG_SMOKE_ISO)" \
+		ISO_LAST_BUILT_FILE="$(CAPYLANG_SMOKE_BUILD)/ci/CapyOS-Smoke-CapyLang-UEFI.last-built.txt"
+	$(MAKE) manifest64 BUILD="$(CAPYLANG_SMOKE_BUILD)" TOOLCHAIN64=host PROFILE=full \
+		CAPYOS_CAPYLANG_SMOKE=1 EXTRA_CFLAGS64='-DCAPYOS_CAPYLANG_SMOKE'
+
+smoke-x64-qemu-capylang: capylang-smoke-artifact
+	python3 tools/scripts/smoke_x64_capylang.py --provider qemu --mode all --iso "$(CAPYLANG_SMOKE_ISO)"
+
+smoke-x64-vmware-capylang-container: capylang-smoke-artifact
+	python3 tools/scripts/smoke_x64_capylang.py --provider vmware --mode container --iso "$(CAPYLANG_SMOKE_ISO)"
+
+smoke-x64-vmware-capylang-bench-games: capylang-smoke-artifact
+	python3 tools/scripts/smoke_x64_capylang.py --provider vmware --mode bench-games --iso "$(CAPYLANG_SMOKE_ISO)"
 
 smoke-x64-vmware-smp-stress:
 	$(MAKE) iso-uefi
