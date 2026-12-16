@@ -7,10 +7,10 @@
 #include "capy_image.h"
 #include "capy_video.h"
 
-#define CAPYOS_VIDEO_ARENA (4u * 1024u * 1024u)
-#define CAPYOS_VIDEO_MAX_W 720u
-#define CAPYOS_VIDEO_MAX_H 576u
-#define CAPYOS_VIDEO_MAX_FRAMES 600u
+#define CAPYOS_VIDEO_ARENA (8u * 1024u * 1024u)
+#define CAPYOS_VIDEO_MAX_W 1280u
+#define CAPYOS_VIDEO_MAX_H 720u
+#define CAPYOS_VIDEO_MAX_FRAMES 3600u
 
 static uint8_t g_vid_arena[CAPYOS_VIDEO_ARENA];
 static size_t g_vid_used;
@@ -36,9 +36,13 @@ static void vid_fill_limits(struct capy_video_limits *lim) {
   capy_video_default_limits(lim);
   lim->max_width = CAPYOS_VIDEO_MAX_W;
   lim->max_height = CAPYOS_VIDEO_MAX_H;
-  lim->max_frames = CAPY_VIDEO_MAX_FRAMES;
+  lim->max_frames = CAPYOS_VIDEO_MAX_FRAMES;
   lim->max_output_bytes = CAPYOS_VIDEO_ARENA;
   lim->max_temporary_bytes = CAPYOS_VIDEO_ARENA;
+}
+
+const char *capyos_video_format_name(uint32_t format) {
+  return capy_video_format_name((enum capy_video_format)format);
 }
 
 int capyos_video_probe(const uint8_t *bytes, size_t len,

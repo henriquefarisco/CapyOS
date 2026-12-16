@@ -50,6 +50,7 @@ static struct anim_open_entry g_open_anims[ANIM_OPEN_SLOTS];
 static struct anim_ghost_entry g_ghosts[ANIM_GHOST_SLOTS];
 static struct anim_ws_entry g_ws_anim;
 static uint64_t g_last_step_us = 0u;
+static uint8_t g_anim_settle_pending = 0u;
 static uint32_t g_press_win_id = 0u;
 static int g_press_btn = -1;
 #ifdef UNIT_TEST
@@ -118,11 +119,13 @@ void comp2_anim_reset(void) {
   g_ws_anim.dir = 0;
   g_ws_anim.start_us = 0u;
   g_last_step_us = 0u;
+  g_anim_settle_pending = 0u;
   g_press_win_id = 0u;
   g_press_btn = -1;
 }
 
 void comp2_anim_step(uint64_t now_us) {
+  g_anim_settle_pending = 0u;
   if (now_us == 0u) now_us = anim_clock_us();
   if (!anim_is_enabled()) {
     for (uint32_t i = 0u; i < ANIM_OPEN_SLOTS; ++i) g_open_anims[i].active = 0u;
@@ -132,11 +135,13 @@ void comp2_anim_step(uint64_t now_us) {
     return;
   }
   int any = 0;
+  int expired = 0;
   for (uint32_t i = 0u; i < ANIM_OPEN_SLOTS; ++i) {
     if (!g_open_anims[i].active) continue;
     if (now_us >= g_open_anims[i].start_us + ANIM_OPEN_US ||
         !comp_find_window(g_open_anims[i].win_id)) {
       g_open_anims[i].active = 0u;
+      expired = 1;
     } else {
       any = 1;
     }
@@ -145,6 +150,7 @@ void comp2_anim_step(uint64_t now_us) {
     if (!g_ghosts[i].active) continue;
     if (now_us >= g_ghosts[i].start_us + ANIM_GHOST_US) {
       g_ghosts[i].active = 0u;
+      expired = 1;
     } else {
       any = 1;
     }
@@ -152,10 +158,12 @@ void comp2_anim_step(uint64_t now_us) {
   if (g_ws_anim.active) {
     if (now_us >= g_ws_anim.start_us + ANIM_WS_SLIDE_US) {
       g_ws_anim.active = 0u;
+      expired = 1;
     } else {
       any = 1;
     }
   }
+  if (expired) comp_request_scene_redraw();
   g_last_step_us = any ? now_us : 0u;
 }
 
@@ -163,11 +171,13 @@ int comp2_anim_has_active(void) {
   if (!anim_is_enabled()) return 0;
   uint64_t now = anim_clock_us();
   int any = 0;
+  int expired = 0;
   for (uint32_t i = 0u; i < ANIM_OPEN_SLOTS; ++i) {
     if (!g_open_anims[i].active) continue;
     if (now >= g_open_anims[i].start_us + ANIM_OPEN_US ||
         !comp_find_window(g_open_anims[i].win_id)) {
       g_open_anims[i].active = 0u;
+      expired = 1;
     } else {
       any = 1;
     }
@@ -176,6 +186,7 @@ int comp2_anim_has_active(void) {
     if (!g_ghosts[i].active) continue;
     if (now >= g_ghosts[i].start_us + ANIM_GHOST_US) {
       g_ghosts[i].active = 0u;
+      expired = 1;
     } else {
       any = 1;
     }
@@ -183,15 +194,20 @@ int comp2_anim_has_active(void) {
   if (g_ws_anim.active) {
     if (now >= g_ws_anim.start_us + ANIM_WS_SLIDE_US) {
       g_ws_anim.active = 0u;
+      expired = 1;
     } else {
       any = 1;
     }
+  }
+  if (expired) {
+    g_anim_settle_pending = 1u;
+    comp_request_scene_redraw();
   }
   return any;
 }
 
 int comp2_anim_needs_frame(void) {
-  if (!comp2_anim_has_active()) return 0;
+  if (!comp2_anim_has_active()) return g_anim_settle_pending ? 1 : 0;
 #ifndef UNIT_TEST
   uint64_t now = anim_clock_us();
   if (g_last_step_us != 0u && now - g_last_step_us < ANIM_FRAME_PACE_US) {
@@ -296,6 +312,72 @@ int32_t comp2_anim_workspace_offset_x(void) {
                    10);
 }
 
+static const char *chrome_resolve_window_visual(const struct gui_window *win,
+                                                uint16_t *out_icon,
+                                                uint8_t *out_plaque,
+                                                int *out_use_plaque,
+                                                uint32_t *out_badge_rgb) {
+  *out_icon = CAPY_ICON_APP_WINDOW;
+  *out_plaque = CAPY_PLAQUE_FILES;
+  *out_use_plaque = 0;
+  *out_badge_rgb = 0u;
+  if (!win) return "";
+  if (win->gfx_owner_pid != 0u || comp_streq(win->title, "CapyBrowser") ||
+      comp_streq(win->title, "Navegador Capy")) {
+    *out_icon = CAPY_ICON_GLOBE;
+    *out_plaque = CAPY_PLAQUE_BROWSER;
+    return "Navegador Capy";
+  }
+  if (comp_streq(win->title, "Terminal")) {
+    *out_plaque = CAPY_PLAQUE_TERMINAL;
+    *out_use_plaque = 1;
+    return "Terminal";
+  }
+  if (comp_streq(win->title, "File Manager")) {
+    *out_plaque = CAPY_PLAQUE_FILES;
+    *out_use_plaque = 1;
+    return "Gerenciador de Arquivos";
+  }
+  if (comp_streq(win->title, "Text Editor")) {
+    *out_icon = CAPY_ICON_FILE_TEXT;
+    *out_plaque = CAPY_PLAQUE_EDITOR;
+    *out_badge_rgb = 0x0024466Bu;
+    return "Editor de Texto";
+  }
+  if (comp_streq(win->title, "Media Player")) {
+    *out_icon = CAPY_ICON_MUSIC;
+    *out_plaque = CAPY_PLAQUE_MEDIA;
+    *out_badge_rgb = 0x00137C6Eu;
+    return "Reprodutor de M\xc3\xad" "dia";
+  }
+  if (comp_streq(win->title, "Task Manager")) {
+    *out_plaque = CAPY_PLAQUE_TASKS;
+    *out_use_plaque = 1;
+    return "Gerenciador de Tarefas";
+  }
+  if (comp_streq(win->title, "Settings")) {
+    *out_icon = CAPY_ICON_SETTINGS;
+    *out_plaque = CAPY_PLAQUE_SETTINGS;
+    return "Configura\xc3\xa7\xc3\xb5" "es";
+  }
+  if (comp_streq(win->title, "Calculator")) {
+    *out_icon = CAPY_ICON_CALCULATOR;
+    *out_plaque = CAPY_PLAQUE_CALCULATOR;
+    return "Calculadora";
+  }
+  if (comp_streq(win->title, "CapyAI")) {
+    *out_icon = CAPY_ICON_CAPYBARA;
+    *out_plaque = CAPY_PLAQUE_CAPYAI;
+    return "CapyAI";
+  }
+  if (comp_streq(win->title, "Software Center")) {
+    *out_plaque = CAPY_PLAQUE_SOFTWARE;
+    *out_use_plaque = 1;
+    return "Central de Programas";
+  }
+  return win->title;
+}
+
 void comp2_render_window_chrome(struct gui_window *win, struct gui_surface *dst,
                                 const struct gui_rect *clip, uint32_t title_h) {
   uint32_t w = win->frame.width;
@@ -305,12 +387,29 @@ void comp2_render_window_chrome(struct gui_window *win, struct gui_surface *dst,
     corner_r = 0u;
   }
   const struct gui_theme_v2 *t2 = comp2_theme();
-  uint32_t hdr_bg = win->focused ? t2->panel_bg : t2->sidebar_bg;
   int32_t origin_y = win->frame.y - (int32_t)title_h;
+  uint16_t icon_id = CAPY_ICON_APP_WINDOW;
+  uint8_t plaque_id = CAPY_PLAQUE_FILES;
+  int use_plaque = 0;
+  uint32_t badge_rgb = 0u;
+  const char *display_title = chrome_resolve_window_visual(
+      win, &icon_id, &plaque_id, &use_plaque, &badge_rgb);
 
+  int is_terminal = comp_streq(win->title, "Terminal");
+  int is_emerald_dark = comp_streq(win->title, "Calculator") ||
+                        comp_streq(win->title, "CapyAI");
+  int is_editor = comp_streq(win->title, "Text Editor");
+  int is_capyai = comp_streq(win->title, "CapyAI");
+  int is_dark_chrome =
+      t2->dark_mode || is_editor || is_emerald_dark ||
+      (win->glass_style == CAPY_GLASS_DARK && !is_terminal);
+
+  struct gui_rect full_box = {win->frame.x, origin_y, w,
+                              title_h + win->frame.height};
   struct gui_rect hdr_rect = {win->frame.x, origin_y, w, title_h + corner_r};
   struct gui_rect hdr_clip = {win->frame.x, origin_y, w, title_h};
-  struct gui_rect eff_clip;
+  struct gui_rect eff_clip = hdr_clip;
+  int have_clip = 1;
   if (clip) {
     int32_t x0 = hdr_clip.x > clip->x ? hdr_clip.x : clip->x;
     int32_t y0 = hdr_clip.y > clip->y ? hdr_clip.y : clip->y;
@@ -327,34 +426,112 @@ void comp2_render_window_chrome(struct gui_window *win, struct gui_surface *dst,
       eff_clip.y = y0;
       eff_clip.width = (uint32_t)(x1 - x0);
       eff_clip.height = (uint32_t)(y1 - y0);
-      comp2_fill_rounded_rect(dst, &eff_clip, &hdr_rect, corner_r, hdr_bg, 255u);
+    } else {
+      have_clip = 0;
     }
-  } else {
-    comp2_fill_rounded_rect(dst, &hdr_clip, &hdr_rect, corner_r, hdr_bg, 255u);
+  }
+
+  if (have_clip) {
+    uint32_t glaze_rgb;
+    uint8_t glaze_a;
+    if (is_emerald_dark) {
+      glaze_rgb = win->focused ? 0x00174B47u : 0x00113638u;
+      glaze_a = 190u;
+    } else if (is_editor) {
+      glaze_rgb = win->focused ? 0x000D1720u : 0x000A131Bu;
+      glaze_a = 200u;
+    } else if (is_dark_chrome) {
+      glaze_rgb = win->focused ? 0x00162334u : 0x00101A28u;
+      glaze_a = 174u;
+    } else if (is_terminal) {
+      glaze_rgb = win->focused ? 0x00E4F1ECu : 0x00D8E8E3u;
+      glaze_a = 160u;
+    } else {
+      glaze_rgb = win->focused ? 0x00F2FAF8u : 0x00E6F0EEu;
+      glaze_a = 148u;
+    }
+
+    if (win->focused && !t2->reduce_transparency && !t2->max_performance &&
+        g_metrics_v2.degradation_level < 2u) {
+      uint32_t b_tint = 0u;
+      uint8_t b_alpha = 198u;
+      comp2_window_glass_backdrop_params(win, &b_tint, &b_alpha);
+      comp2_backdrop_blur_region(dst, &eff_clip, &full_box, 12u, b_tint, b_alpha,
+                                 0u, 0u, corner_r);
+      comp2_fill_rounded_rect(dst, &eff_clip, &hdr_rect, corner_r, glaze_rgb,
+                              glaze_a);
+    } else if (!t2->reduce_transparency && !t2->max_performance &&
+               g_metrics_v2.degradation_level < 2u) {
+      comp2_fill_rounded_rect(dst, &eff_clip, &hdr_rect, corner_r, glaze_rgb,
+                              232u);
+    } else {
+      comp2_fill_rounded_rect(dst, &eff_clip, &hdr_rect, corner_r, glaze_rgb,
+                              255u);
+    }
   }
 
   struct gui_rect sheen = {win->frame.x + (int32_t)corner_r, origin_y + 1,
                            w > corner_r * 2u ? (w - corner_r * 2u) : w, 1u};
   comp2_fill_rect_alpha(dst, clip, &sheen, 0x00FFFFFFu,
-                        t2->dark_mode ? 22u : 90u);
-  struct gui_rect sep = {win->frame.x + 1, win->frame.y - 1,
-                         w > 2u ? w - 2u : 0u, 1u};
-  comp2_fill_rect_alpha(dst, clip, &sep, t2->border_subtle, 220u);
+                        is_dark_chrome ? 48u : 135u);
+  if (!is_capyai) {
+    struct gui_rect sep = {win->frame.x + 1, win->frame.y - 1,
+                           w > 2u ? w - 2u : 0u, 1u};
+    comp2_fill_rect_alpha(dst, clip, &sep,
+                          is_dark_chrome ? 0x00335264u : t2->border_subtle,
+                          is_dark_chrome ? 150u : 180u);
+  }
 
-  int32_t tx = win->frame.x + 16;
-  uint32_t max_tw = w > 128u ? (w - 128u) : 0u;
+  uint32_t title_fg = is_dark_chrome
+                          ? (win->focused ? 0x00EFFAF8u : 0x00A6C0CCu)
+                          : (win->focused ? t2->text_primary : t2->text_secondary);
+  int32_t tx = win->frame.x + 14;
+  if (!is_capyai && w > 170u) {
+    int32_t iy = origin_y + ((int32_t)title_h - 22) / 2;
+    if (use_plaque) {
+      comp2_draw_app_plaque(dst, clip, win->frame.x + 12, iy, 22u, plaque_id,
+                            255u);
+    } else if (badge_rgb != 0u) {
+      struct gui_rect bdg = {win->frame.x + 12, iy, 22u, 22u};
+      comp2_fill_rounded_rect(dst, clip, &bdg, 6u, badge_rgb, 255u);
+      comp2_draw_icon(dst, clip, win->frame.x + 16, iy + 4, 14u, icon_id,
+                      0x00FFFFFFu, 255u);
+    } else {
+      comp2_draw_icon(dst, clip, win->frame.x + 13, origin_y + ((int32_t)title_h - 18) / 2,
+                      18u, icon_id, title_fg, 255u);
+    }
+    tx = win->frame.x + 42;
+  }
+
+  uint32_t max_tw = w > 164u ? (w - 164u) : 0u;
   uint32_t lh = comp2_text_line_height(CAPY_FONT_HEADING);
   int32_t ty = origin_y + ((int32_t)title_h - (int32_t)lh) / 2;
-  if (max_tw > 16u) {
-    comp2_draw_text_ellipsized(
-        dst, clip, tx, ty, max_tw, CAPY_FONT_HEADING, win->title,
-        win->focused ? t2->text_primary : t2->text_secondary, 255u);
+  if (!is_capyai && max_tw > 16u) {
+    comp2_draw_text_ellipsized(dst, clip, tx, ty, max_tw, CAPY_FONT_HEADING,
+                               display_title, title_fg, 255u);
+  }
+
+  /* Frosted control capsule for Terminal (image1) & Editor (image4). */
+  if (is_terminal || is_editor) {
+    int32_t bx0 = 0, by0 = 0, bs0 = 0, bx2 = 0, by2 = 0, bs2 = 0;
+    comp_window_button_rect(win, 0, &bx0, &by0, &bs0);
+    comp_window_button_rect(win, 2, &bx2, &by2, &bs2);
+    if (bx0 > bx2 && bs0 > 0) {
+      struct gui_rect cap = {bx2 - 6, by2 - 2,
+                             (uint32_t)(bx0 + bs0 - bx2 + 12),
+                             (uint32_t)(bs0 + 4)};
+      comp2_fill_rounded_rect(dst, clip, &cap, cap.height / 2u,
+                              is_dark_chrome ? 0x001D2E3Du : 0x00102A28u,
+                              is_dark_chrome ? 150u : 28u);
+      comp2_stroke_rounded_rect(dst, clip, &cap, cap.height / 2u, 1u,
+                                is_dark_chrome ? 0x00648A9Cu : 0x00FFFFFFu,
+                                is_dark_chrome ? 120u : 110u);
+    }
   }
 
   struct gui_window *under =
       comp_cursor_valid ? compositor_window_at(comp_cursor_x, comp_cursor_y)
                         : NULL;
-  uint32_t fg = win->focused ? t2->text_primary : t2->text_secondary;
   for (int b = 0; b < 3; ++b) {
     int32_t bx = 0, by = 0, bs = 0;
     comp_window_button_rect(win, b, &bx, &by, &bs);
@@ -362,11 +539,11 @@ void comp2_render_window_chrome(struct gui_window *win, struct gui_surface *dst,
                    comp_cursor_x < bx + bs && comp_cursor_y >= by &&
                    comp_cursor_y < by + bs);
     int pressed = (g_press_win_id == win->id && g_press_btn == b);
-    uint32_t icon_fg = fg;
+    uint32_t icon_fg = title_fg;
     if (hovered || pressed) {
       struct gui_rect br = {bx, by, (uint32_t)bs, (uint32_t)bs};
       uint32_t pill =
-          (b == 0) ? 0x00D9424Bu : (t2->dark_mode ? 0x002B3D54u : 0x00DCEBE7u);
+          (b == 0) ? 0x00D9424Bu : (is_dark_chrome ? 0x002B4358u : 0x00D2E6E2u);
       if (pressed) pill = comp2_adjust_brightness(pill, 84u);
       comp2_fill_rounded_rect(dst, clip, &br, (uint32_t)bs / 2u, pill, 235u);
       if (b == 0) icon_fg = 0x00FFFFFFu;
@@ -379,10 +556,17 @@ void comp2_render_window_chrome(struct gui_window *win, struct gui_surface *dst,
       comp2_draw_line_aa(dst, clip, cx - 4, cy + 4, cx + 4, cy - 4, icon_fg,
                          255u);
     } else if (b == 1) {
-      struct gui_rect mx = {cx - 5, cy - 5, 10u, 10u};
-      comp2_stroke_rounded_rect(dst, clip, &mx, 2u, 1u, icon_fg, 255u);
+      if (win->maximized) {
+        struct gui_rect r1 = {cx - 3, cy - 5, 8u, 8u};
+        struct gui_rect r2 = {cx - 5, cy - 3, 8u, 8u};
+        comp2_stroke_rounded_rect(dst, clip, &r1, 2u, 1u, icon_fg, 255u);
+        comp2_stroke_rounded_rect(dst, clip, &r2, 2u, 1u, icon_fg, 255u);
+      } else {
+        struct gui_rect mx = {cx - 5, cy - 5, 10u, 10u};
+        comp2_stroke_rounded_rect(dst, clip, &mx, 2u, 1u, icon_fg, 255u);
+      }
     } else {
-      struct gui_rect mn = {cx - 5, cy + 1, 10u, 2u};
+      struct gui_rect mn = {cx - 5, cy, 10u, 2u};
       comp2_fill_rect_alpha(dst, clip, &mn, icon_fg, 255u);
     }
   }
@@ -446,7 +630,9 @@ static void blit_scaled_window(const struct gui_window *win, uint32_t *buf,
   uint32_t total_w = win->frame.width;
   uint32_t total_h = win->frame.height + th;
   uint32_t hdr_col =
-      win->focused ? comp2_theme()->panel_bg : comp2_theme()->sidebar_bg;
+      (win->glass_style == CAPY_GLASS_DARK && !comp_streq(win->title, "Terminal"))
+          ? (win->bg_color ? (win->bg_color & 0x00FFFFFFu) : 0x000D1720u)
+          : (win->focused ? comp2_theme()->panel_bg : comp2_theme()->sidebar_bg);
   uint32_t sw = win->surface.width;
   uint32_t sh = win->surface.height;
   uint32_t r = win->corner_radius;

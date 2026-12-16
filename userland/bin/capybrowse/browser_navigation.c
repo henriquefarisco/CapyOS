@@ -276,6 +276,103 @@ int browser_navigation_normalize_input(const char *input, char *out,
   return bn_absolute(raw, pos, out, out_cap);
 }
 
+static int bn_is_url_unreserved(unsigned char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+         (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~';
+}
+
+static int bn_hex_digit(unsigned int v) {
+  return (v < 10u) ? (char)('0' + v) : (char)('A' + (v - 10u));
+}
+
+int browser_navigation_omnibox_resolve(const char *input, char *out,
+                                       size_t out_cap) {
+  size_t start = 0u, end, len, i;
+  int has_space = 0, has_dot = 0, has_scheme = 0;
+
+  if (!out || out_cap == 0u) return -1;
+  out[0] = '\0';
+  if (!input) return -1;
+  end = bn_len(input);
+  while (start < end && bn_is_space(input[start])) start++;
+  while (end > start && bn_is_space(input[end - 1u])) end--;
+  len = end - start;
+  if (len == 0u) return -1;
+
+  if (bn_prefix_ci(input + start, len, "capy://")) {
+    size_t pos = 0u;
+    if (!bn_append_range(out, out_cap, &pos, "capy://", 7u)) return -1;
+    for (i = 7u; i < len; ++i) {
+      unsigned char c = (unsigned char)input[start + i];
+      if (c <= 0x20u || c == 0x7fu) return -1;
+      if (!bn_append_char(out, out_cap, &pos, bn_lower((char)c))) return -1;
+    }
+    out[pos] = '\0';
+    return (int)pos;
+  }
+
+  if (bn_prefix_ci(input + start, len, "http://") ||
+      bn_prefix_ci(input + start, len, "https://") ||
+      (len >= 2u && input[start] == '/' && input[start + 1u] == '/'))
+    has_scheme = 1;
+
+  /* Explicit non-http(s) schemes (javascript:, file:, ftp:, data:) must STILL
+   * fail closed rather than turning into a search query! */
+  if (!has_scheme) {
+    for (i = 0u; i < len; ++i) {
+      char c = input[start + i];
+      if (c == ' ' || c == '\t') { has_space = 1; break; }
+      if (c == ':' && i > 0u) {
+        size_t p = i + 1u;
+        int all_digits = (p < len);
+        while (p < len && input[start + p] != '/' && input[start + p] != '?') {
+          if (input[start + p] < '0' || input[start + p] > '9') {
+            all_digits = 0;
+            break;
+          }
+          p++;
+        }
+        if (!all_digits) return -1; /* reject dangerous/unknown scheme */
+        break;
+      }
+      if (c == '.') has_dot = 1;
+      if (c == '/' || c == '?') break;
+    }
+  }
+
+  if (has_scheme ||
+      (!has_space && (has_dot ||
+                      bn_prefix_ci(input + start, len, "localhost")))) {
+    int rc = browser_navigation_normalize_input(input, out, out_cap);
+    if (rc > 0) return rc;
+    if (has_scheme) return -1;
+  }
+
+  /* Bare search query -> route safely to Google Search (classic HTML gbv=1). */
+  {
+    static const char pfx[] = "https://www.google.com/search?gbv=1&q=";
+    size_t pos = 0u;
+    if (!bn_append_range(out, out_cap, &pos, pfx, sizeof(pfx) - 1u)) return -1;
+    for (i = 0u; i < len; ++i) {
+      unsigned char c = (unsigned char)input[start + i];
+      if (c == ' ') {
+        if (!bn_append_char(out, out_cap, &pos, '+')) return -1;
+      } else if (bn_is_url_unreserved(c)) {
+        if (!bn_append_char(out, out_cap, &pos, (char)c)) return -1;
+      } else {
+        if (!bn_append_char(out, out_cap, &pos, '%') ||
+            !bn_append_char(out, out_cap, &pos,
+                            (char)bn_hex_digit((c >> 4u) & 0x0Fu)) ||
+            !bn_append_char(out, out_cap, &pos,
+                            (char)bn_hex_digit(c & 0x0Fu)))
+          return -1;
+      }
+    }
+    out[pos] = '\0';
+    return (int)pos;
+  }
+}
+
 static int bn_url_secure(const char *url) {
   size_t len = bn_len(url);
   return bn_prefix_ci(url, len, "https://");

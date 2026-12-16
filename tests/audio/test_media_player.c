@@ -84,6 +84,27 @@ void comp2_draw_app_plaque(struct gui_surface *d, const struct gui_rect *c,
                            uint8_t a) {
     (void)d; (void)c; (void)x; (void)y; (void)sz; (void)id; (void)a;
 }
+void comp2_draw_line_aa(struct gui_surface *d, const struct gui_rect *c,
+                        int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                        uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)x0; (void)y0; (void)x1; (void)y1;
+    (void)col; (void)a;
+}
+uint32_t comp2_measure_text(uint8_t role, const char *utf8) {
+    (void)role; return utf8 ? (uint32_t)strlen(utf8) * 8u : 0u;
+}
+void kbuf_append(char *dst, size_t dst_size, const char *src) {
+    if (!dst || !src || dst_size == 0) return;
+    size_t len = strlen(dst);
+    if (len + 1u >= dst_size) return;
+    snprintf(dst + len, dst_size - len, "%s", src);
+}
+void kbuf_append_u32(char *dst, size_t dst_size, uint32_t value) {
+    if (!dst || dst_size == 0) return;
+    size_t len = strlen(dst);
+    if (len + 1u >= dst_size) return;
+    snprintf(dst + len, dst_size - len, "%u", (unsigned)value);
+}
 void comp2_draw_text(struct gui_surface *d, const struct gui_rect *c,
                      int32_t x, int32_t y, uint8_t role, const char *s,
                      uint32_t col, uint8_t a) {

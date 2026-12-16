@@ -58,16 +58,16 @@ struct app_plaque_spec {
 };
 
 static const struct app_plaque_spec k_app_plaques[CAPY_PLAQUE_COUNT] = {
-    [CAPY_PLAQUE_FILES]      = {0x000A7EC7u, 0x00FFFFFFu, CAPY_ICON_FOLDER},
-    [CAPY_PLAQUE_BROWSER]    = {0x00006E82u, 0x00FFFFFFu, CAPY_ICON_GLOBE},
-    [CAPY_PLAQUE_EDITOR]     = {0x00F4C056u, 0x00102F31u, CAPY_ICON_FILE_TEXT},
-    [CAPY_PLAQUE_CAPYAI]     = {0x00724AC8u, 0x00FFFFFFu, CAPY_ICON_AI_CHAT},
-    [CAPY_PLAQUE_MEDIA]      = {0x00CE2E54u, 0x00FFFFFFu, CAPY_ICON_MUSIC},
-    [CAPY_PLAQUE_TERMINAL]   = {0x0024333Du, 0x00FFFFFFu, CAPY_ICON_TERMINAL},
-    [CAPY_PLAQUE_SOFTWARE]   = {0x007A45C2u, 0x00FFFFFFu, CAPY_ICON_PACKAGE},
-    [CAPY_PLAQUE_TASKS]      = {0x00077B55u, 0x00FFFFFFu, CAPY_ICON_CHART_LINE},
-    [CAPY_PLAQUE_SETTINGS]   = {0x00546675u, 0x00FFFFFFu, CAPY_ICON_SETTINGS},
-    [CAPY_PLAQUE_CALCULATOR] = {0x003B465Bu, 0x00FFFFFFu, CAPY_ICON_CALCULATOR},
+    [CAPY_PLAQUE_FILES]      = {0x001084D6u, 0x00FFFFFFu, CAPY_ICON_FOLDER},
+    [CAPY_PLAQUE_BROWSER]    = {0x0009778Cu, 0x00FFFFFFu, CAPY_ICON_GLOBE},
+    [CAPY_PLAQUE_EDITOR]     = {0x00F2BF50u, 0x00102F31u, CAPY_ICON_FILE_TEXT},
+    [CAPY_PLAQUE_CAPYAI]     = {0x007D4FD4u, 0x00FFFFFFu, CAPY_ICON_AI_CHAT},
+    [CAPY_PLAQUE_MEDIA]      = {0x00DA2F5Cu, 0x00FFFFFFu, CAPY_ICON_MUSIC},
+    [CAPY_PLAQUE_TERMINAL]   = {0x001B2D38u, 0x00E8FFFAu, CAPY_ICON_TERMINAL},
+    [CAPY_PLAQUE_SOFTWARE]   = {0x007E46CEu, 0x00FFFFFFu, CAPY_ICON_PACKAGE},
+    [CAPY_PLAQUE_TASKS]      = {0x000B885Eu, 0x00FFFFFFu, CAPY_ICON_CHART_LINE},
+    [CAPY_PLAQUE_SETTINGS]   = {0x00546778u, 0x00FFFFFFu, CAPY_ICON_SETTINGS},
+    [CAPY_PLAQUE_CALCULATOR] = {0x003B485Eu, 0x00FFFFFFu, CAPY_ICON_CALCULATOR},
 };
 
 static uint16_t rd_le16(const uint8_t *p) {
@@ -458,8 +458,8 @@ static const uint32_t *get_cached_plaque(uint8_t plaque_id, uint32_t size_px) {
       (plaque_id < CAPY_PLAQUE_COUNT) ? &k_app_plaques[plaque_id]
                                       : &k_app_plaques[CAPY_PLAQUE_FILES];
   uint32_t *buf = g_plaque_pool[victim];
-  uint32_t top_rgb = comp2_adjust_brightness(spec->bg_rgb, 114u);
-  uint32_t bot_rgb = comp2_adjust_brightness(spec->bg_rgb, 84u);
+  uint32_t top_rgb = comp2_adjust_brightness(spec->bg_rgb, 118u);
+  uint32_t bot_rgb = comp2_adjust_brightness(spec->bg_rgb, 80u);
   uint32_t top_r = (top_rgb >> 16) & 0xFFu, top_g = (top_rgb >> 8) & 0xFFu, top_b = top_rgb & 0xFFu;
   uint32_t bot_r = (bot_rgb >> 16) & 0xFFu, bot_g = (bot_rgb >> 8) & 0xFFu, bot_b = bot_rgb & 0xFFu;
   int32_t r = (int32_t)((size_px * 25u + 50u) / 100u);
@@ -471,8 +471,8 @@ static const uint32_t *get_cached_plaque(uint8_t plaque_id, uint32_t size_px) {
     uint32_t br = (top_r * inv_t + bot_r * t + 127u) / 255u;
     uint32_t bg = (top_g * inv_t + bot_g * t + 127u) / 255u;
     uint32_t bb = (top_b * inv_t + bot_b * t + 127u) / 255u;
-    if (size_px >= 24u && y >= 1u && y <= size_px / 3u) {
-      uint32_t sh = (uint32_t)(28u - ((y - 1u) * 20u) / (size_px / 3u + 1u));
+    if (size_px >= 22u && y >= 1u && y <= size_px / 3u) {
+      uint32_t sh = (uint32_t)(38u - ((y - 1u) * 28u) / (size_px / 3u + 1u));
       br = (br * (256u - sh) + 255u * sh) >> 8;
       bg = (bg * (256u - sh) + 255u * sh) >> 8;
       bb = (bb * (256u - sh) + 255u * sh) >> 8;
@@ -481,12 +481,14 @@ static const uint32_t *get_cached_plaque(uint8_t plaque_id, uint32_t size_px) {
     for (uint32_t x = 0u; x < size_px; ++x) {
       uint8_t cov = plaque_corner_cov((int32_t)x, (int32_t)y, (int32_t)size_px, r);
       uint32_t px_rgb = row_rgb;
-      if (cov > 0u && size_px >= 24u &&
+      if (cov > 0u && size_px >= 22u &&
           (x == 0u || x == size_px - 1u || y == 0u || y == size_px - 1u ||
            cov < 240u)) {
-        uint32_t rr = (((px_rgb >> 16) & 0xFFu) * 200u + 255u * 56u) >> 8;
-        uint32_t rg = (((px_rgb >> 8) & 0xFFu) * 200u + 255u * 56u) >> 8;
-        uint32_t rb = ((px_rgb & 0xFFu) * 200u + 255u * 56u) >> 8;
+        uint32_t rim_w = (y <= size_px / 2u) ? 74u : 36u;
+        uint32_t rim_inv = 256u - rim_w;
+        uint32_t rr = (((px_rgb >> 16) & 0xFFu) * rim_inv + 255u * rim_w) >> 8;
+        uint32_t rg = (((px_rgb >> 8) & 0xFFu) * rim_inv + 255u * rim_w) >> 8;
+        uint32_t rb = ((px_rgb & 0xFFu) * rim_inv + 255u * rim_w) >> 8;
         px_rgb = (rr << 16) | (rg << 8) | rb;
       }
       buf[(size_t)y * size_px + x] = ((uint32_t)cov << 24) | px_rgb;

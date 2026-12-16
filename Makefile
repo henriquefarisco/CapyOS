@@ -1265,6 +1265,10 @@ CAPYBROWSER_PIPELINE_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_bridge.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_vm.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_eval.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_builtins.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_canvas.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_expr.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_runtime.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/page_render.o
 
 # One rule per sibling source dir feeding the shared output dir; Make selects the
@@ -1308,6 +1312,12 @@ $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_resources.o: $(USERLAND_DIR)/bin/c
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_navigation.o: $(USERLAND_DIR)/bin/capybrowse/browser_navigation.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYBROWSER_PIPELINE_CFLAGS) -Iuserland/bin/capybrowse $(DEPFLAGS64) -c $< -o $@
+$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_downloads.o: $(USERLAND_DIR)/bin/capybrowse/browser_downloads.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse $(DEPFLAGS64) -c $< -o $@
+$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_history.o: $(USERLAND_DIR)/bin/capybrowse/browser_history.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse $(DEPFLAGS64) -c $< -o $@
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/font8x8_data.o: src/gui/core/font8x8_data.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(DEPFLAGS64) -c $< -o $@
@@ -1348,10 +1358,11 @@ ifneq ($(strip $(CAPYCODECS_DIR)),)
     CAPYCODECS_VIDEO_AVAILABLE := 1
     CAPYCODECS_VIDEO_CFLAGS := -DCAPYOS_HAVE_CAPYCODECS_VIDEO \
                                -I$(CAPYCODECS_DIR)/src/video
+    include $(CAPYCODECS_DIR)/src/video/sources.mk
+    CAPYCODECS_VIDEO_SRCS := $(addprefix $(CAPYCODECS_DIR)/src/video/,$(CAPY_VIDEO_SOURCE_NAMES))
     $(info [build] CapyCodecs video core (capy-codec-video v1) detected; video decode enabled)
   endif
 endif
-CAPYCODECS_VIDEO_SRCS := $(CAPYCODECS_DIR)/src/video/video_decode.c
 
 # Etapa 10: pure bounded WAV codec consumed by the CapyOS audio service. The
 # codec owns no file/device I/O; CapyOS supplies the allocator, policy and HDA
@@ -1388,6 +1399,22 @@ TINF_IMAGE_SRCS := \
 	third_party/tinf/tinflate.c \
 	third_party/tinf/tinfzlib.c \
 	third_party/tinf/adler32.c
+TINF_ALL_SRCS := \
+	third_party/tinf/tinflate.c \
+	third_party/tinf/tinfzlib.c \
+	third_party/tinf/tinfgzip.c \
+	third_party/tinf/adler32.c \
+	third_party/tinf/crc32.c
+CAPYLIBC_TINF_OBJS := \
+	$(CAPYLIBC_BUILD_DIR)/third_party/tinf/tinflate.o \
+	$(CAPYLIBC_BUILD_DIR)/third_party/tinf/tinfzlib.o \
+	$(CAPYLIBC_BUILD_DIR)/third_party/tinf/tinfgzip.o \
+	$(CAPYLIBC_BUILD_DIR)/third_party/tinf/adler32.o \
+	$(CAPYLIBC_BUILD_DIR)/third_party/tinf/crc32.o
+
+$(CAPYLIBC_BUILD_DIR)/third_party/tinf/%.o: third_party/tinf/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Ithird_party/tinf $(DEPFLAGS64) -c $< -o $@
 
 # Slice 7.4b (ring-3): the same decode adapter + CapyCodecs decoders + tinf,
 # compiled as ring-3 userland objects (CC64, freestanding) into the shared
@@ -1406,10 +1433,7 @@ CAPYCODECS_IMAGE_GFX_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/jpeg_decode.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/qoi_decode.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/ico_decode.o \
-	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/gif_decode.o \
-	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/tinflate.o \
-	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/tinfzlib.o \
-	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/adler32.o
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/gif_decode.o
 
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_image.o: $(USERLAND_DIR)/bin/capybrowse/browser_image.c
 	@mkdir -p $(dir $@)
@@ -1417,20 +1441,17 @@ $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_image.o: $(USERLAND_DIR)/bin/capyb
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: $(CAPYCODECS_DIR)/src/image/%.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYCODECS_IMAGE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
-$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: third_party/tinf/%.c
-	@mkdir -p $(dir $@)
-	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYCODECS_IMAGE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 endif
 
 ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
 CAPYCODECS_VIDEO_GFX_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_video.o \
-	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/video_decode.o
+	$(addprefix $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/,$(CAPY_VIDEO_SOURCE_NAMES:.c=.o))
 
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_video.o: $(USERLAND_DIR)/bin/capybrowse/browser_video.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(DEPFLAGS64) -c $< -o $@
-$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/video_decode.o: $(CAPYCODECS_DIR)/src/video/video_decode.c
+$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: $(CAPYCODECS_DIR)/src/video/%.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 endif
@@ -1464,7 +1485,13 @@ CAPYLIBC_NET_OBJS = \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http.o \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_chunked.o \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_request.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_client.o \
+	$(CAPYLIBC_TINF_OBJS) \
 	$(CAPYLIBC_TLS_OBJS)
+
+$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_client.o: $(USERLAND_DIR)/lib/capylibc-net/capy_net_http_client.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Ithird_party/tinf $(DEPFLAGS64) -c $< -o $@
 
 CAPYLIBC_TLS_OBJS = \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls_config.o \
@@ -1532,7 +1559,9 @@ TEST_CAPYLIBC_NET_SRCS := \
 	userland/lib/capylibc-net/capy_net_tls.c \
 	userland/lib/capylibc-net/capy_net_http.c \
 	userland/lib/capylibc-net/capy_net_http_chunked.c \
-	userland/lib/capylibc-net/capy_net_http_request.c
+	userland/lib/capylibc-net/capy_net_http_request.c \
+	userland/lib/capylibc-net/capy_net_http_client.c \
+	$(TINF_ALL_SRCS)
 
 $(TEST_CAPYLIBC_NET_BIN): $(TEST_CAPYLIBC_NET_SRCS) | $(BUILD)
 	@mkdir -p $(dir $@)
@@ -1554,6 +1583,8 @@ TEST_BROWSER_FETCH_SRCS := \
 	src/net/services/http/http_session.c \
 	src/net/services/http/http_fetch_policy.c \
 	src/net/services/http/http_hsts.c \
+	src/net/services/http/http_privacy.c \
+	src/net/services/http/http_csp.c \
 	userland/lib/capylibc-net/capy_net_url.c \
 	userland/lib/capylibc-net/capy_net_error.c
 
@@ -1838,6 +1869,8 @@ CAPYMULTIFETCH_OBJS = \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_session.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_fetch_policy.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_hsts.o \
+	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_privacy.o \
+	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_csp.o \
 	$(CAPYLIBC_OBJS) \
 	$(CAPYLIBC_NET_OBJS) \
 	$(CAPYLIBC_STRING_OBJS)
@@ -1887,7 +1920,7 @@ CAPYJS_SMOKE_OBJS = \
 	$(CAPYLIBC_STRING_OBJS)
 ifneq ($(strip $(CAPYCODECS_IMAGE_AVAILABLE)),)
 CAPYJS_SMOKE_CFLAGS += $(CAPYCODECS_IMAGE_CFLAGS)
-CAPYJS_SMOKE_OBJS += $(CAPYCODECS_IMAGE_GFX_OBJS)
+CAPYJS_SMOKE_OBJS += $(CAPYCODECS_IMAGE_GFX_OBJS) $(CAPYLIBC_TINF_OBJS)
 endif
 ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
 CAPYJS_SMOKE_CFLAGS += $(CAPYCODECS_VIDEO_CFLAGS)
@@ -1981,9 +2014,17 @@ ifneq ($(strip $(CAPYBROWSER_CORE_AVAILABLE)),)
 CAPYGFX_EXTRA_CFLAGS := $(CAPYBROWSER_PIPELINE_CFLAGS) -Iuserland/bin/capybrowse
 CAPYGFX_OBJS += \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_input.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_runtime.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_smoke.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_media.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_pages.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_ui_forms.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_youtube.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_pipeline.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_navigation.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_downloads.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_history.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_render_pixel.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_resources.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/font8x8_data.o \
@@ -2008,15 +2049,21 @@ endif
 # Reuses the exact objects built for capymultifetch (same no-rename compile
 # rules: $(CAPYLIBC_BUILD_DIR)/capymultifetch/%.o), so nothing here needs a
 # dedicated object dir -- Make just links the same .o into both binaries.
+$(CAPYLIBC_BUILD_DIR)/capygfx-net/browser_fetch.o: $(USERLAND_DIR)/bin/capybrowse/browser_fetch.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse -DCAPYOS_HTTP_CLIENT_EX $(DEPFLAGS64) -c $< -o $@
+
 CAPYGFX_EXTRA_CFLAGS += -DCAPYOS_HAVE_CAPYGFX_NET
 CAPYGFX_OBJS += \
-	$(CAPYLIBC_BUILD_DIR)/capymultifetch/browser_fetch.o \
+	$(CAPYLIBC_BUILD_DIR)/capygfx-net/browser_fetch.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/page_budget.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_cache.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_cookies.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_session.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_fetch_policy.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_hsts.o \
+	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_privacy.o \
+	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_csp.o \
 	$(CAPYLIBC_NET_OBJS)
 endif
 
@@ -2811,6 +2858,7 @@ TEST_SRCS   := \
                tests/net/test_http_session.c src/net/services/http/http_session.c \
                tests/net/test_http_fetch_policy.c src/net/services/http/http_fetch_policy.c \
                tests/net/test_http_hsts.c src/net/services/http/http_hsts.c \
+               src/net/services/http/http_privacy.c src/net/services/http/http_csp.c \
                tests/net/test_browser_fetch.c userland/bin/capybrowse/browser_fetch.c \
                    userland/bin/capybrowse/page_budget.c \
                tests/net/test_net_dns.c src/net/services/dns.c \
@@ -2846,6 +2894,7 @@ TEST_SRCS   := \
                     userland/lib/capylibc-net/capy_net_http.c \
                     userland/lib/capylibc-net/capy_net_http_chunked.c \
                     userland/lib/capylibc-net/capy_net_http_request.c \
+                    userland/lib/capylibc-net/capy_net_http_client.c \
                tests/userland/test_capylibc_tls.c \
                tests/userland/test_capylibc_tls_trust.c \
                tests/userland/test_capylibc_tls_backend.c \
@@ -3591,6 +3640,10 @@ TEST_PIPELINE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_vm.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_builtins.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_expr.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_runtime.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 TEST_PIPELINE_MAIN := $(BUILD)/tests/browser_pipeline_main.c
 TEST_PIPELINE_INCLUDES := \
@@ -3639,6 +3692,10 @@ TEST_BROWSER_JS_DOM_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_vm.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_builtins.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_expr.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_runtime.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 
 .PHONY: test-browser-js-dom
@@ -3678,6 +3735,10 @@ TEST_BROWSER_MEDIA_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_vm.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_builtins.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_expr.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_runtime.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 
 .PHONY: test-browser-media
@@ -3708,8 +3769,46 @@ $(TEST_BROWSER_NAVIGATION_BIN): $(TEST_BROWSER_NAVIGATION_SRCS) | $(BUILD)
 	@mkdir -p $(BUILD)/tests
 	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capybrowse -o $@ $(TEST_BROWSER_NAVIGATION_SRCS)
 
+.PHONY: test-browser-security test-capylibc-net-http-client
+TEST_BROWSER_SECURITY_BIN := $(BUILD)/tests/browser_security_tests
+TEST_BROWSER_SECURITY_SRCS := \
+	tests/net/test_browser_security_features.c \
+	src/net/services/http/http_privacy.c \
+	src/net/services/http/http_csp.c \
+	userland/bin/capybrowse/browser_history.c \
+	userland/bin/capybrowse/browser_downloads.c \
+	userland/bin/capybrowse/browser_navigation.c \
+	userland/lib/capylibc-net/capy_net_url.c \
+	userland/lib/capylibc-net/capy_net_error.c
+
+test-browser-security: $(TEST_BROWSER_SECURITY_BIN)
+	@echo "Executando testes de seguranca anti-rastreamento, CSP, SSRF, historico e downloads..."
+	$(TEST_BROWSER_SECURITY_BIN)
+
+$(TEST_BROWSER_SECURITY_BIN): $(TEST_BROWSER_SECURITY_SRCS) | $(BUILD)
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capybrowse -o $@ $(TEST_BROWSER_SECURITY_SRCS)
+
+TEST_CAPYLIBC_HTTP_CLIENT_BIN := $(BUILD)/tests/capylibc_net_http_client_tests
+TEST_CAPYLIBC_HTTP_CLIENT_SRCS := \
+	tests/userland/test_capylibc_net_http_client.c \
+	userland/lib/capylibc-net/capy_net_http_client.c \
+	userland/lib/capylibc-net/capy_net_http.c \
+	userland/lib/capylibc-net/capy_net_http_chunked.c \
+	userland/lib/capylibc-net/capy_net_http_request.c \
+	userland/lib/capylibc-net/capy_net_url.c \
+	$(TINF_ALL_SRCS)
+
+test-capylibc-net-http-client: $(TEST_CAPYLIBC_HTTP_CLIENT_BIN)
+	@echo "Executando testes de HTTP/1.1 gzip, POST e download em streaming..."
+	$(TEST_CAPYLIBC_HTTP_CLIENT_BIN)
+
+$(TEST_CAPYLIBC_HTTP_CLIENT_BIN): $(TEST_CAPYLIBC_HTTP_CLIENT_SRCS) | $(BUILD)
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/lib/capylibc-net -o $@ $(TEST_CAPYLIBC_HTTP_CLIENT_SRCS)
+
 .PHONY: test-browser-shell
-test-browser-shell: test-browser-navigation
+test-browser-shell: test-browser-navigation test-browser-security test-capylibc-net-http-client
 
 ifneq ($(strip $(CAPYBROWSER_CORE_AVAILABLE)),)
 TEST_CAPYGFX_TOOLBAR_BIN := $(BUILD)/tests/capygfx_toolbar_tests
@@ -3730,7 +3829,70 @@ $(TEST_CAPYGFX_TOOLBAR_BIN): $(TEST_CAPYGFX_TOOLBAR_SRCS) | $(BUILD)
 		-Iuserland/bin/capybrowse -Iuserland/bin/capygfx \
 		-o $@ $(TEST_CAPYGFX_TOOLBAR_SRCS)
 
-test-browser-shell: test-capygfx-toolbar
+TEST_BROWSER_E2E_BIN := $(BUILD)/tests/browser_interactive_e2e_tests
+TEST_BROWSER_E2E_CORE_SRCS := \
+	tests/userland/test_browser_interactive_e2e.c \
+	userland/bin/capygfx/browser_pages.c \
+	userland/bin/capygfx/browser_ui_forms.c \
+	userland/bin/capygfx/browser_app_runtime.c \
+	userland/bin/capygfx/browser_youtube.c \
+	userland/bin/capybrowse/browser_render_pixel.c \
+	userland/bin/capybrowse/browser_resources.c \
+	userland/bin/capybrowse/browser_navigation.c \
+	src/gui/core/font8x8_data.c \
+	$(CAPYBROWSER_DIR)/src/url/url_parse.c \
+	$(CAPYBROWSER_DIR)/src/url/url_normalize.c \
+	$(CAPYBROWSER_DIR)/src/url/origin.c \
+	$(CAPYBROWSER_DIR)/src/text/html_entities.c \
+	$(CAPYBROWSER_DIR)/src/text/html_tokenizer.c \
+	$(CAPYBROWSER_DIR)/src/html/dom.c \
+	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/cascade.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout.c \
+	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_vm.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_builtins.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_expr.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_runtime.c \
+	$(CAPYBROWSER_DIR)/src/page/page_render.c
+TEST_BROWSER_E2E_NET_SRCS := \
+	userland/bin/capybrowse/browser_fetch.c \
+	userland/bin/capybrowse/page_budget.c \
+	userland/bin/capybrowse/browser_history.c \
+	userland/bin/capybrowse/browser_downloads.c \
+	src/net/services/http/http_cache.c \
+	src/net/services/http/http_cookies.c \
+	src/net/services/http/http_session.c \
+	src/net/services/http/http_fetch_policy.c \
+	src/net/services/http/http_hsts.c \
+	src/net/services/http/http_privacy.c \
+	src/net/services/http/http_csp.c \
+	userland/lib/capylibc-net/capy_net_url.c \
+	userland/lib/capylibc-net/capy_net_error.c
+
+.PHONY: test-browser-interactive-e2e
+test-browser-interactive-e2e: $(TEST_BROWSER_E2E_BIN)
+	@echo "Executando testes E2E interativos (Google, YouTube storyboard, Canvas games, redirects)..."
+	$(TEST_BROWSER_E2E_BIN)
+
+$(TEST_BROWSER_E2E_BIN): $(TEST_BROWSER_E2E_CORE_SRCS) $(TEST_BROWSER_E2E_NET_SRCS) | $(BUILD)
+	@mkdir -p $(BUILD)/tests/browser_e2e_objs
+	@for f in $(TEST_BROWSER_E2E_CORE_SRCS); do \
+		base=$$(basename "$$f" .c); \
+		$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) -Iuserland/bin/capygfx $(CAPYBROWSER_GFX_RENAME) -c "$$f" -o "$(BUILD)/tests/browser_e2e_objs/core_$${base}.o" || exit 1; \
+	done
+	@for f in $(TEST_BROWSER_E2E_NET_SRCS); do \
+		base=$$(basename "$$f" .c); \
+		$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capybrowse -c "$$f" -o "$(BUILD)/tests/browser_e2e_objs/net_$${base}.o" || exit 1; \
+	done
+	$(HOST_CC) -o $@ $(BUILD)/tests/browser_e2e_objs/*.o
+
+test-browser-shell: test-capygfx-toolbar test-browser-interactive-e2e
 endif
 
 .PHONY: modules-index modules-index-signed verify-modules-index-assets

@@ -41,6 +41,13 @@ enum capy_shell_mode {
   CAPY_SHELL_CLASSIC = 1
 };
 
+enum capy_glass_style {
+  CAPY_GLASS_NONE = 0,
+  CAPY_GLASS_LIGHT = 1,
+  CAPY_GLASS_DARK = 2,
+  CAPY_GLASS_CHROME_ONLY = 3
+};
+
 struct gui_theme_v2 {
   uint32_t wallpaper_fallback;
   uint32_t desktop_scrim;
@@ -146,6 +153,18 @@ void comp2_draw_circle_aa(struct gui_surface *dst, const struct gui_rect *clip,
 void comp2_draw_line_aa(struct gui_surface *dst, const struct gui_rect *clip,
                         int32_t x0, int32_t y0, int32_t x1, int32_t y1,
                         uint32_t color_rgb, uint8_t alpha);
+void comp2_draw_glass_rim(struct gui_surface *dst, const struct gui_rect *clip,
+                          const struct gui_rect *rect, uint32_t radius,
+                          uint32_t outer_rgb, uint8_t outer_alpha,
+                          uint8_t top_sheen_alpha);
+void comp2_blit_glass_window_body(struct gui_window *win,
+                                  struct gui_surface *dst,
+                                  const struct gui_rect *clip,
+                                  uint32_t title_h);
+void comp2_render_window_outline(struct gui_window *win,
+                                 struct gui_surface *dst,
+                                 const struct gui_rect *clip,
+                                 uint32_t title_h);
 
 /* Regional effects (shadows & 12px separable backdrop blur). */
 void comp2_draw_shadow(struct gui_surface *dst, const struct gui_rect *clip,

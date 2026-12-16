@@ -27,19 +27,26 @@
 #include "net/http_session.h"  /* struct http_session */
 #include "net/http_fetch_policy.h" /* HTTPS-first nav + mixed-content gate */
 #include "net/http_hsts.h"     /* Strict-Transport-Security store */
+#include "net/http_privacy.h"  /* Anti-tracking, SSRF, Referrer-Policy */
+#include "net/http_csp.h"      /* Content-Security-Policy enforcement */
 
 /* Absolute-URL scratch: scheme + Host (<=HTTP_MAX_HOST) + ":port" + path
  * (<=HTTP_MAX_PATH). */
 #define BROWSER_FETCH_URL_MAX (HTTP_MAX_HOST + HTTP_MAX_PATH + 16u)
 
-/* Per-fetch response body scratch. Static pages may be larger than one cache
- * entry: they remain renderable up to this bound while the cache independently
- * declines to store bodies above HTTP_CACHE_BODY_MAX. */
-#define BROWSER_FETCH_BODY_MAX (512u * 1024u)
+/* Per-fetch response body scratch (1 MiB in .bss covers modern Google/YouTube
+ * documents while remaining strictly bounded). */
+#define BROWSER_FETCH_BODY_MAX (1024u * 1024u)
 
 struct browser_fetch_ctx {
   struct http_session session;        /* persistent cache + cookie jar */
   struct http_hsts_store hsts;        /* Strict-Transport-Security store */
+  struct http_csp_policy csp;         /* Active document CSP policy */
+  struct http_privacy_stats privacy;  /* Live anti-tracking / security counters */
+  enum http_privacy_mode privacy_mode;/* Standard vs Strict/Private mode */
+  char page_origin_host[HTTP_MAX_HOST];
+  char page_url[BROWSER_FETCH_URL_MAX];
+  char last_content_disposition[256];
   uint32_t transport_calls;           /* REAL network fetches actually issued */
   uint8_t fetch_body[BROWSER_FETCH_BODY_MAX]; /* real-transport body scratch */
 };
@@ -108,5 +115,23 @@ int browser_fetch_get(struct browser_fetch_ctx *ctx, const char *url,
 /* Exact-cache-entry reload over the real ring-3 transport. */
 int browser_fetch_get_reload(struct browser_fetch_ctx *ctx, const char *url,
                              struct http_response *resp, long now);
+
+/* Set active document context for first-party cookie isolation, Referer
+ * computation, SSRF checking, and Content-Security-Policy enforcement. */
+void browser_fetch_set_document_context(struct browser_fetch_ctx *ctx,
+                                        const char *page_url,
+                                        const struct http_response *resp);
+
+/* Extended subresource gate: checks mixed-content, dangerous schemes,
+ * anti-tracking domain blocklist, SSRF/Private-Network-Access, and CSP. */
+int browser_fetch_subresource_allowed_ex(struct browser_fetch_ctx *ctx,
+                                         int page_secure,
+                                         enum http_csp_directive directive,
+                                         const char *suburl);
+
+/* HTTP POST over the real ring-3 transport (forms & YouTube Innertube API). */
+int browser_fetch_post(struct browser_fetch_ctx *ctx, const char *url,
+                       const char *content_type, const uint8_t *body,
+                       size_t body_len, struct http_response *resp, long now);
 
 #endif /* CAPYOS_BROWSER_FETCH_H */

@@ -1,0 +1,70 @@
+/*
+ * userland/bin/capygfx/browser_app_runtime.h — Live persistent CapyJS runtime,
+ * Canvas 2D pixel resolver, external script fetcher (CSP/anti-tracker gated),
+ * DOM re-layout on JS mutation, and <meta refresh> / JS location redirect
+ * controller for Navegador Capy.
+ *
+ * Pure freestanding C (no libc, large state in .bss).
+ */
+#ifndef CAPYOS_CAPYGFX_BROWSER_APP_RUNTIME_H
+#define CAPYOS_CAPYGFX_BROWSER_APP_RUNTIME_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "browser_fetch.h"
+#include "browser_navigation.h"
+#include "browser_resources.h"
+#include "capy_js.h"
+#include "page_render.h"
+
+/* Initialize live persistent CapyJS runtime for `page`, execute inline scripts
+ * (when permitted by CSP) and allowed external <script src="..."> scripts,
+ * and refresh layout/display-list if scripts mutated the DOM.
+ * Returns 1 if a JS redirect or <meta http-equiv="refresh"> was requested
+ * (writing target URL to `out_redirect`), 0 otherwise. */
+int browser_rt_start_page(struct capy_page *page,
+                          const struct browser_resources *res,
+                          struct browser_fetch_ctx *fetch,
+                          struct http_response *scratch_resp,
+                          const char *page_url, int page_secure,
+                          int compatibility_mode, long now_ticks,
+                          uint32_t page_width, uint32_t page_height,
+                          char *out_redirect, size_t out_redirect_cap);
+
+/* Reset/stop the live runtime (e.g. on navigation error or compatibility mode). */
+void browser_rt_reset(void);
+
+/* Advance timers and requestAnimationFrame callbacks at `now_ms`.
+ * Re-renders DOM->layout->display_list if JS mutated DOM.
+ * Returns 1 if redraw needed, 2 if a JS redirect was requested (into
+ * `out_redirect`), 0 if idle. */
+int browser_rt_tick(struct capy_page *page, const char *page_url,
+                    uint32_t page_width, uint64_t now_ms,
+                    char *out_redirect, size_t out_redirect_cap);
+
+/* Dispatch a CapyOS keycode ("keydown" / "keyup") to live JS event listeners.
+ * Returns 1 if redraw needed, 2 if redirect requested, 0 otherwise. */
+int browser_rt_dispatch_key(struct capy_page *page, const char *page_url,
+                            uint32_t page_width, const char *event_type,
+                            uint32_t keycode, char *out_redirect,
+                            size_t out_redirect_cap);
+
+/* Dispatch mouse event ("click" / "mousedown" / "mousemove") to live JS
+ * listeners (coordinates relative to viewport or target canvas). */
+int browser_rt_dispatch_mouse(struct capy_page *page, const char *page_url,
+                              uint32_t page_width, const char *event_type,
+                              int32_t mouse_x, int32_t mouse_y,
+                              uint32_t page_y, int32_t scroll_y,
+                              uint32_t cell_w, uint32_t cell_h, int button,
+                              char *out_redirect, size_t out_redirect_cap);
+
+/* Pixel resolver callback for capyos_browser_render_pixels_ex(). */
+int browser_rt_resolve_canvas(void *ctx, size_t dom_node,
+                              const uint32_t **pixels, uint32_t *width,
+                              uint32_t *height);
+
+/* Returns 1 if the current page has any active timers, rAF, or canvases. */
+int browser_rt_is_active(void);
+
+#endif /* CAPYOS_CAPYGFX_BROWSER_APP_RUNTIME_H */

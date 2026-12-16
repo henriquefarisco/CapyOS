@@ -91,6 +91,13 @@ void browser_navigation_init(struct browser_navigation *nav);
 int browser_navigation_normalize_input(const char *input, char *out,
                                        size_t out_cap);
 
+/* Smart Omnibox resolver: handles internal `capy://` pages, URLs/domains
+ * (promoted to HTTPS + canonicalized), and free-text search queries (routed to
+ * Google Search `https://www.google.com/search?q=...&gbv=1`).
+ * Returns byte length (>0) on success, or -1 on invalid/empty input. */
+int browser_navigation_omnibox_resolve(const char *input, char *out,
+                                       size_t out_cap);
+
 /* Resolve one redirect Location against an already absolute base URL using the
  * same canonical representation as normalize_input. Supports absolute,
  * scheme-relative, root-relative, query-only and path-relative targets.

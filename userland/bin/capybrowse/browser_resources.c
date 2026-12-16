@@ -109,6 +109,37 @@ int browser_resources_discover(const struct capy_dom_doc *dom,
       memcpy(out->stylesheet_urls[out->stylesheet_count], resolved,
              strlen(resolved) + 1u);
       out->stylesheet_count++;
+      continue;
+    }
+
+    if (node->type == CAPY_DOM_ELEMENT && strcmp(node->name, "script") == 0) {
+      size_t src_off, src_len, s;
+      char src[CAPY_URL_MAX_LEN + 1u];
+      char resolved[BROWSER_RESOURCES_URL_MAX];
+      struct capy_url parsed;
+      int dup = 0;
+      if (!capy_dom_find_attr(dom, node, "src", &src_off, &src_len) ||
+          src_len == 0u || src_len > CAPY_URL_MAX_LEN ||
+          src_off > dom->string_len || src_len > dom->string_len - src_off)
+        continue;
+      memcpy(src, dom->strings + src_off, src_len);
+      src[src_len] = '\0';
+      if (capy_url_parse(src, base_url, &parsed, NULL) != CAPY_URL_OK ||
+          (!slice_eq_ci(parsed.scheme, strlen(parsed.scheme), "http") &&
+           !slice_eq_ci(parsed.scheme, strlen(parsed.scheme), "https")) ||
+          capy_url_serialize(&parsed, resolved, sizeof(resolved)) < 0)
+        continue;
+      for (s = 0u; s < out->script_count; ++s) {
+        if (strcmp(out->script_urls[s], resolved) == 0) { dup = 1; break; }
+      }
+      if (dup) continue;
+      if (out->script_count >= BROWSER_RESOURCES_MAX_SCRIPTS) {
+        out->truncated = 1;
+        continue;
+      }
+      memcpy(out->script_urls[out->script_count], resolved,
+             strlen(resolved) + 1u);
+      out->script_count++;
     }
   }
   return 0;

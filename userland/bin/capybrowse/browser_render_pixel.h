@@ -113,4 +113,28 @@ int capyos_browser_render_pixels_scrolled(
     const struct capyos_browser_pixel_opts *opts, int32_t scroll_x,
     int32_t scroll_y, struct capyos_browser_pixel_stats *stats);
 
+/* Optional canvas pixel resolver for CAPY_DL_CANVAS nodes (live CapyJS 2D
+ * surface). Returns 1 and fills px/w/h when a canvas buffer is available. */
+typedef int (*capyos_browser_canvas_resolver)(void *ctx, size_t dom_node,
+                                              const uint32_t **px, uint32_t *w,
+                                              uint32_t *h);
+
+/* Optional interactive overlay options for forms + live <canvas> rendering.
+ * Kept separate from capyos_browser_pixel_opts so legacy callers that do not
+ * zero-initialize capyos_browser_pixel_opts remain 100% ABI-safe. */
+struct capyos_browser_interactive_opts {
+  capyos_browser_canvas_resolver resolve_canvas;
+  void *canvas_ctx;
+  size_t focused_input_dom_node; /* CAPY_DOM_NONE when unfocused */
+  const char *focused_input_text;
+  size_t focused_input_len;
+  size_t focused_input_cursor;
+};
+
+int capyos_browser_render_pixels_ex(
+    const struct capy_dl *dl, uint32_t *out, uint32_t out_w, uint32_t out_h,
+    const struct capyos_browser_pixel_opts *opts,
+    const struct capyos_browser_interactive_opts *iopts, int32_t scroll_x,
+    int32_t scroll_y, struct capyos_browser_pixel_stats *stats);
+
 #endif /* CAPYOS_BROWSER_RENDER_PIXEL_H */

@@ -48,8 +48,16 @@ uint32_t comp2_tiles_blend_scaled(uint32_t *dst, uint32_t dst_stride_px,
                                   const uint32_t *src, uint32_t sw, uint32_t sh,
                                   uint32_t x_step_q16, uint32_t y_step_q16,
                                   uint32_t alpha, uint32_t src_skip_top);
+uint32_t comp2_tiles_blit_glass_body(
+    uint32_t *dst, uint32_t dst_stride_px, const struct gui_rect *area,
+    const uint32_t *src, uint32_t src_stride_px, int32_t win_x, int32_t win_y,
+    uint32_t win_w, uint32_t total_h, uint32_t title_h, uint32_t corner_r,
+    uint32_t primary_bg, uint32_t c_card, uint32_t c_side, uint32_t c_panel,
+    uint32_t bg_alpha, int use_glass, int is_dark);
 void comp2_render_window_chrome(struct gui_window *win, struct gui_surface *dst,
                                 const struct gui_rect *clip, uint32_t title_h);
+void comp2_window_glass_backdrop_params(const struct gui_window *win,
+                                        uint32_t *out_tint, uint8_t *out_alpha);
 void comp2_anim_reset(void);
 void comp2_anim_step(uint64_t now_us);
 void comp2_anim_start_open(uint32_t win_id);

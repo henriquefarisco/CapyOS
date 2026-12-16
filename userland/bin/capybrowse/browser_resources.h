@@ -8,6 +8,7 @@
 #include "url_parse.h"
 
 #define BROWSER_RESOURCES_MAX_STYLESHEETS 8u
+#define BROWSER_RESOURCES_MAX_SCRIPTS     4u
 #define BROWSER_RESOURCES_CSS_MAX 32768u
 #define BROWSER_RESOURCES_URL_MAX (CAPY_URL_MAX_LEN + 1u)
 
@@ -17,6 +18,8 @@ struct browser_resources {
   char stylesheet_urls[BROWSER_RESOURCES_MAX_STYLESHEETS]
                       [BROWSER_RESOURCES_URL_MAX];
   size_t stylesheet_count;
+  char script_urls[BROWSER_RESOURCES_MAX_SCRIPTS][BROWSER_RESOURCES_URL_MAX];
+  size_t script_count;
   int truncated;
 };
 

@@ -117,20 +117,29 @@ static int terminal_dl_emit_text_span(struct capy_display_list *dl,
   return 0;
 }
 
+static uint32_t terminal_dl_inner_pad(const struct terminal *term) {
+  return (term && term->window && term->window->glass_style != 0u &&
+          term->window->surface.width >= 320u &&
+          term->window->surface.height >= 160u)
+             ? 14u
+             : 0u;
+}
+
 static int terminal_dl_emit_bg_run(struct capy_display_list *dl,
                                    struct terminal *term,
                                    uint32_t row,
                                    uint32_t col,
                                    uint32_t glyph_width,
                                    uint32_t glyph_height,
+                                   uint32_t pad,
                                    uint32_t base_bg) {
   uint32_t bg = terminal_view_cell(term, row, col)->bg;
   uint32_t start = col;
   while (col < term->cols && terminal_view_cell(term, row, col)->bg == bg) col++;
   if (bg == base_bg) return 0;
   return terminal_dl_emit_rect(dl,
-                               (int32_t)(start * glyph_width),
-                               (int32_t)(row * glyph_height),
+                               (int32_t)(pad + start * glyph_width),
+                               (int32_t)(pad + row * glyph_height),
                                (col - start) * glyph_width,
                                glyph_height,
                                bg);
@@ -141,7 +150,8 @@ static int terminal_dl_emit_text_run(struct capy_display_list *dl,
                                      uint32_t row,
                                      uint32_t *col_io,
                                      uint32_t glyph_width,
-                                     uint32_t glyph_height) {
+                                     uint32_t glyph_height,
+                                     uint32_t pad) {
   char text[TERM_MAX_COLS];
   uint32_t col = *col_io;
   uint32_t start = col;
@@ -154,8 +164,8 @@ static int terminal_dl_emit_text_run(struct capy_display_list *dl,
   }
   *col_io = col;
   return terminal_dl_emit_text_span(dl,
-                                    (int32_t)(start * glyph_width),
-                                    (int32_t)(row * glyph_height),
+                                    (int32_t)(pad + start * glyph_width),
+                                    (int32_t)(pad + row * glyph_height),
                                     text,
                                     len,
                                     fg,
@@ -168,11 +178,13 @@ static int terminal_emit_display_list(void *producer, struct capy_display_list *
   struct gui_surface *s;
   uint32_t gw;
   uint32_t gh;
+  uint32_t pad;
   uint32_t base_bg;
   if (!term || !term->window || !term->font || !out) return -1;
   s = &term->window->surface;
   gw = term->font->glyph_width;
   gh = term->font->glyph_height;
+  pad = terminal_dl_inner_pad(term);
   if (!s->pixels || gw == 0u || gh == 0u) return -1;
   base_bg = term->window->bg_color ? term->window->bg_color : term->default_bg;
   out->count = 0u;
@@ -182,7 +194,7 @@ static int terminal_emit_display_list(void *producer, struct capy_display_list *
     uint32_t c = 0u;
     while (c < term->cols) {
       uint32_t start = c;
-      if (terminal_dl_emit_bg_run(out, term, r, c, gw, gh, base_bg) != 0) return -1;
+      if (terminal_dl_emit_bg_run(out, term, r, c, gw, gh, pad, base_bg) != 0) return -1;
       while (c < term->cols &&
              terminal_view_cell(term, r, c)->bg ==
                  terminal_view_cell(term, r, start)->bg) c++;
@@ -195,16 +207,25 @@ static int terminal_emit_display_list(void *producer, struct capy_display_list *
         c++;
         continue;
       }
-      if (terminal_dl_emit_text_run(out, term, r, &c, gw, gh) != 0) return -1;
+      if (terminal_dl_emit_text_run(out, term, r, &c, gw, gh, pad) != 0) return -1;
     }
   }
   if (term->cursor_visible && term->scroll_offset == 0u) {
-    if (terminal_dl_emit_rect(out,
-                              (int32_t)(term->cursor_x * gw),
-                              (int32_t)(term->cursor_y * gh + gh - 2u),
-                              gw,
-                              1u,
-                              term->fg_color) != 0) return -1;
+    if (pad > 0u) {
+      if (terminal_dl_emit_rect(out,
+                                (int32_t)(pad + term->cursor_x * gw),
+                                (int32_t)(pad + term->cursor_y * gh + 1u),
+                                gw,
+                                gh > 2u ? gh - 2u : gh,
+                                0x00FFFFFFu) != 0) return -1;
+    } else {
+      if (terminal_dl_emit_rect(out,
+                                (int32_t)(term->cursor_x * gw),
+                                (int32_t)(term->cursor_y * gh + gh - 2u),
+                                gw,
+                                1u,
+                                term->fg_color) != 0) return -1;
+    }
   }
   return 0;
 }

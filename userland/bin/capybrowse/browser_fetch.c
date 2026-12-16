@@ -105,6 +105,17 @@ void browser_fetch_init(struct browser_fetch_ctx *ctx) {
   if (!ctx) return;
   http_session_init(&ctx->session);
   http_hsts_init(&ctx->hsts);
+  http_csp_init(&ctx->csp);
+  ctx->privacy.trackers_blocked = 0u;
+  ctx->privacy.params_stripped = 0u;
+  ctx->privacy.third_party_cookies_blocked = 0u;
+  ctx->privacy.ssrf_blocked = 0u;
+  ctx->privacy.csp_blocked = 0u;
+  ctx->privacy.dangerous_scheme_blocked = 0u;
+  ctx->privacy_mode = HTTP_PRIVACY_STANDARD;
+  ctx->page_origin_host[0] = '\0';
+  ctx->page_url[0] = '\0';
+  ctx->last_content_disposition[0] = '\0';
   ctx->transport_calls = 0;
 }
 
@@ -198,9 +209,20 @@ static int browser_fetch_real_transport(const struct http_request *req,
   if (browser_fetch_build_url(req, url, sizeof(url)) < 0) return -1;
 
   /* Forward the headers the session/cache attached (Cookie, If-None-Match,
-   * If-Modified-Since). Skip any that do not fit the userland header struct
-   * rather than truncate (a truncated Cookie/validator is worse than absent). */
+   * If-Modified-Since). Enforce first-party cookie isolation: never leak
+   * cookies to third-party origins or known trackers. */
   for (i = 0; i < req->header_count && n < CAPY_HTTP_MAX_HEADERS; i++) {
+    if (bf_streq_ci(req->headers[i].name, "Cookie")) {
+      if (ctx->privacy_mode == HTTP_PRIVACY_STRICT) {
+        ctx->privacy.third_party_cookies_blocked++;
+        continue;
+      }
+      if (ctx->page_origin_host[0] != '\0' &&
+          !http_privacy_is_same_site(ctx->page_origin_host, req->host)) {
+        ctx->privacy.third_party_cookies_blocked++;
+        continue;
+      }
+    }
     if (!bf_copy_field(chs[n].name, sizeof(chs[n].name), req->headers[i].name))
       continue;
     if (!bf_copy_field(chs[n].value, sizeof(chs[n].value), req->headers[i].value))
@@ -208,9 +230,42 @@ static int browser_fetch_real_transport(const struct http_request *req,
     n++;
   }
 
+  /* Attach Referer strictly per Referrer-Policy (strict-origin-when-cross-origin
+   * in standard mode; omitted in strict/private mode or HTTPS->HTTP). */
+  if (n < CAPY_HTTP_MAX_HEADERS && ctx->page_url[0] != '\0') {
+    char ref_buf[CAPY_HTTP_MAX_HEADER_VALUE];
+    if (http_privacy_compute_referer(ctx->privacy_mode, ctx->page_url, url,
+                                     ref_buf, sizeof(ref_buf)) &&
+        bf_copy_field(chs[n].name, sizeof(chs[n].name), "Referer") &&
+        bf_copy_field(chs[n].value, sizeof(chs[n].value), ref_buf)) {
+      n++;
+    }
+  }
+
+#ifdef CAPYOS_HTTP_CLIENT_EX
+  {
+    struct capy_http_request_opts opts;
+    opts.method = "GET";
+    opts.headers = chs;
+    opts.header_count = n;
+    opts.body = NULL;
+    opts.body_len = 0u;
+    opts.content_type = NULL;
+    opts.user_agent = "Mozilla/5.0 (X11; CapyOS) CapyBrowser/1.0";
+    opts.accept_gzip = 1;
+    opts.privacy_headers = 1;
+    if (capy_http_exchange(url, &opts, ctx->fetch_body,
+                           sizeof(ctx->fetch_body), &cr) != 0)
+      return -1;
+  }
+#else
   if (capy_http_get_with_headers(url, chs, n, ctx->fetch_body,
                                  sizeof(ctx->fetch_body), &cr) != 0)
     return -1;
+#endif
+  (void)bf_copy_field(ctx->last_content_disposition,
+                      sizeof(ctx->last_content_disposition),
+                      cr.content_disposition);
 
   return browser_fetch_map_wire_response(&cr, ctx->fetch_body, resp);
 }
@@ -313,4 +368,110 @@ int browser_fetch_get_reload(struct browser_fetch_ctx *ctx, const char *url,
                              struct http_response *resp, long now) {
   return browser_fetch_get_reload_with_transport(
       ctx, url, resp, now, browser_fetch_real_transport, ctx);
+}
+
+void browser_fetch_set_document_context(struct browser_fetch_ctx *ctx,
+                                        const char *page_url,
+                                        const struct http_response *resp) {
+  struct capy_url_parts u;
+  uint32_t i;
+  if (!ctx) return;
+  http_csp_init(&ctx->csp);
+  ctx->page_origin_host[0] = '\0';
+  ctx->page_url[0] = '\0';
+  if (page_url && page_url[0]) {
+    (void)bf_copy_field(ctx->page_url, sizeof(ctx->page_url), page_url);
+    if (capy_url_parse(page_url, &u) == 0) {
+      (void)bf_copy_field(ctx->page_origin_host, sizeof(ctx->page_origin_host),
+                          u.host);
+    }
+  }
+  if (resp) {
+    for (i = 0u; i < resp->header_count && i < HTTP_MAX_HEADERS; ++i) {
+      if (bf_streq_ci(resp->headers[i].name, "Content-Security-Policy")) {
+        http_csp_parse_header(&ctx->csp, resp->headers[i].value);
+      }
+    }
+  }
+}
+
+int browser_fetch_subresource_allowed_ex(struct browser_fetch_ctx *ctx,
+                                         int page_secure,
+                                         enum http_csp_directive directive,
+                                         const char *suburl) {
+  struct capy_url_parts u;
+  if (!suburl || !suburl[0]) return 0;
+  if (!browser_fetch_subresource_allowed(page_secure, suburl)) {
+    if (ctx) ctx->privacy.dangerous_scheme_blocked++;
+    return 0;
+  }
+  if (capy_url_parse(suburl, &u) == 0) {
+    if (http_privacy_is_tracker_host(u.host)) {
+      if (ctx) ctx->privacy.trackers_blocked++;
+      return 0;
+    }
+    if (ctx && ctx->page_origin_host[0] != '\0' &&
+        !http_privacy_ssrf_allowed(ctx->page_origin_host, u.host)) {
+      ctx->privacy.ssrf_blocked++;
+      return 0;
+    }
+    if (ctx && ctx->privacy_mode == HTTP_PRIVACY_STRICT &&
+        ctx->page_origin_host[0] != '\0' &&
+        !http_privacy_is_same_site(ctx->page_origin_host, u.host)) {
+      ctx->privacy.trackers_blocked++;
+      return 0;
+    }
+  }
+  if (ctx && ctx->csp.has_policy &&
+      !http_csp_allow_url(&ctx->csp, directive, ctx->page_origin_host,
+                          page_secure, suburl)) {
+    ctx->privacy.csp_blocked++;
+    return 0;
+  }
+  return 1;
+}
+
+int browser_fetch_post(struct browser_fetch_ctx *ctx, const char *url,
+                       const char *content_type, const uint8_t *body,
+                       size_t body_len, struct http_response *resp, long now) {
+  struct capy_url_parts u;
+  struct capy_http_response cr;
+  (void)now;
+  if (!ctx || !url || !resp) return HTTP_CACHE_RESULT_ERROR;
+  if (capy_url_parse(url, &u) != 0) return HTTP_CACHE_RESULT_ERROR;
+  if (ctx->page_origin_host[0] != '\0' &&
+      !http_privacy_ssrf_allowed(ctx->page_origin_host, u.host)) {
+    ctx->privacy.ssrf_blocked++;
+    return HTTP_CACHE_RESULT_ERROR;
+  }
+  ctx->transport_calls++;
+#ifdef CAPYOS_HTTP_CLIENT_EX
+  {
+    struct capy_http_request_opts opts;
+    opts.method = "POST";
+    opts.headers = NULL;
+    opts.header_count = 0;
+    opts.body = body;
+    opts.body_len = body_len;
+    opts.content_type = content_type;
+    opts.user_agent = "Mozilla/5.0 (X11; CapyOS) CapyBrowser/1.0";
+    opts.accept_gzip = 1;
+    opts.privacy_headers = 1;
+    if (capy_http_exchange(url, &opts, ctx->fetch_body,
+                           sizeof(ctx->fetch_body), &cr) != 0)
+      return HTTP_CACHE_RESULT_ERROR;
+  }
+  (void)bf_copy_field(ctx->last_content_disposition,
+                      sizeof(ctx->last_content_disposition),
+                      cr.content_disposition);
+  if (browser_fetch_map_wire_response(&cr, ctx->fetch_body, resp) != 0)
+    return HTTP_CACHE_RESULT_ERROR;
+  return HTTP_CACHE_RESULT_MISS_FETCHED;
+#else
+  (void)content_type;
+  (void)body;
+  (void)body_len;
+  (void)cr;
+  return HTTP_CACHE_RESULT_ERROR;
+#endif
 }

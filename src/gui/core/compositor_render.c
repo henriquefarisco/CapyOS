@@ -3,9 +3,6 @@
 #include "gui/compositor_v2.h"
 #include "gui/font.h"
 #include "gui/compositor_smoke.h"
-#ifndef UNIT_TEST
-#include "drivers/gpu/virtio_gpu.h"
-#endif
 
 static void (*render_service_hook)(void);
 void compositor_set_service_hook(void (*hook)(void)) { render_service_hook = hook; }
@@ -179,28 +176,6 @@ static void render_paint_dirty_aguas(uint32_t max_z, int check_damage) {
   }
 }
 
-static void current_cursor_box(struct gui_rect *out) {
-  comp_cursor_drawn_bounds(out);
-  if (out->width == 0u || out->height == 0u) {
-    out->x = comp_cursor_x;
-    out->y = comp_cursor_y;
-    out->width = COMP_CURSOR_WIDTH;
-    out->height = COMP_CURSOR_HEIGHT;
-  }
-}
-
-static int render_cursor_overlaps_damage(void) {
-  struct gui_rect cbox;
-  current_cursor_box(&cbox);
-  for (uint32_t i = 0u; i < comp_dirty_rect_count; ++i) {
-    if (render_rects_intersect(cbox.x, cbox.y, cbox.width, cbox.height,
-                               &comp_dirty_rects[i])) {
-      return 1;
-    }
-  }
-  return 0;
-}
-
 static void render_window_outline(struct gui_window *win, uint32_t *buf,
                                   uint32_t buf_stride) {
   uint32_t total_w = win->frame.width;
@@ -217,15 +192,8 @@ static void render_window_outline(struct gui_window *win, uint32_t *buf,
 
   if (use_aguas_v2()) {
     struct gui_surface surf = {buf, comp_width, comp_height, buf_stride * 4u};
-    struct gui_rect bounds = {origin_x, origin_y, total_w, total_h};
     const struct gui_rect *clip = render_clip_enabled ? &render_clip : NULL;
-    const struct gui_theme_v2 *t2 = comp2_theme();
-    uint32_t border_col = win->focused ? t2->border_strong : t2->border_subtle;
-    if (win->border_color != 0u && !win->decorated) {
-      border_col = win->border_color;
-    }
-    comp2_stroke_rounded_rect(&surf, clip, &bounds, corner_r, 1u, border_col,
-                              win->focused ? 235u : 185u);
+    comp2_render_window_outline(win, &surf, clip, title_h);
     return;
   }
 
@@ -539,6 +507,13 @@ static void blit_window_body(struct gui_window *win, uint32_t *buf,
   uint32_t title_h = win->decorated ? comp_window_title_height() : 0u;
   uint32_t total_h = title_h + win->frame.height;
   uint32_t corner_r = win->corner_radius;
+  if (use_aguas_v2() && (win->glass_style == CAPY_GLASS_LIGHT ||
+                         win->glass_style == CAPY_GLASS_DARK)) {
+    struct gui_surface surf = {buf, comp_width, comp_height, buf_stride * 4u};
+    const struct gui_rect *clip = render_clip_enabled ? &render_clip : NULL;
+    comp2_blit_glass_window_body(win, &surf, clip, title_h);
+    return;
+  }
   if (corner_r != 0u &&
       (win->frame.width < corner_r * 2u || total_h < corner_r * 2u))
     corner_r = 0u;
@@ -587,7 +562,10 @@ static int render_window_occluded(const struct gui_window *win) {
   int32_t wy1 = win->frame.y + (int32_t)win->frame.height + pad + 8;
   for (int i = 0; i < COMPOSITOR_MAX_WINDOWS; i++) {
     const struct gui_window *top = &comp_windows[i];
-    if (top == win || !top->id || !top->visible || top->z_order <= win->z_order || !top->surface.pixels) continue;
+    if (top == win || !top->id || !top->visible || top->z_order <= win->z_order ||
+        !top->surface.pixels || top->glass_style == CAPY_GLASS_LIGHT ||
+        top->glass_style == CAPY_GLASS_DARK)
+      continue;
     uint32_t tth = top->decorated ? comp_window_title_height() : 0u;
     int32_t r = (int32_t)top->corner_radius;
     if ((int32_t)top->frame.width <= r * 2 || (int32_t)(top->frame.height + tth) <= r * 2) continue;
@@ -655,15 +633,17 @@ static void compose_scene(uint32_t *buf, uint32_t buf_stride) {
         }
 
         if (use_aguas_v2() && win->decorated &&
-            (win->focused || win->z_order + 2u >= max_z)) {
+            (win->focused || win->z_order + 1u >= max_z)) {
           struct gui_surface surf = {buf, comp_width, comp_height, buf_stride * 4u};
           struct gui_rect wbox = {win->frame.x, win->frame.y - (int32_t)th,
                                   win->frame.width, win->frame.height + th};
           const struct gui_rect *clip = render_clip_enabled ? &render_clip : NULL;
           const struct gui_theme_v2 *t2 = comp2_theme();
+          uint8_t sh_a = win->focused ? (t2->dark_mode || win->glass_style == CAPY_GLASS_DARK ? 82u : 58u)
+                                      : (t2->dark_mode ? 38u : 24u);
           comp2_draw_shadow(&surf, clip, &wbox, win->corner_radius,
-                            win->focused ? 6 : 4, win->focused ? 18u : 12u,
-                            t2->shadow_rgb, win->focused ? 46u : 25u);
+                            win->focused ? 6 : 2, win->focused ? 10u : 6u,
+                            t2->shadow_rgb, sh_a);
         }
 
         render_window_decoration(win, buf, buf_stride);
@@ -728,66 +708,58 @@ static void present_row(uint32_t *dst, const uint32_t *src, size_t count) {
   while (count--) *dst++ = *src++;
 }
 
-static void present_backbuffer_rect(const struct gui_rect *rect) {
-  int32_t x0 = rect->x;
-  int32_t y0 = rect->y;
-  int32_t x1 = x0 + (int32_t)rect->width;
-  int32_t y1 = y0 + (int32_t)rect->height;
-  uint32_t *dst_fb = comp_fb;
-  uint32_t dst_stride = comp_pitch / 4u;
-  struct gui_rect cbox;
-  current_cursor_box(&cbox);
-
-  if (x0 < 0) x0 = 0;
-  if (y0 < 0) y0 = 0;
-  if (x1 > (int32_t)comp_width) x1 = (int32_t)comp_width;
-  if (y1 > (int32_t)comp_height) y1 = (int32_t)comp_height;
+static void blit_backbuffer_rect(uint32_t *dst_fb, uint32_t dst_stride,
+                                 const struct gui_rect *rect) {
+  int32_t x0 = rect->x < 0 ? 0 : rect->x;
+  int32_t y0 = rect->y < 0 ? 0 : rect->y;
+  int64_t x1 = (int64_t)rect->x + (int64_t)rect->width;
+  int64_t y1 = (int64_t)rect->y + (int64_t)rect->height;
+  if (x1 > (int64_t)comp_width) x1 = (int64_t)comp_width;
+  if (y1 > (int64_t)comp_height) y1 = (int64_t)comp_height;
   if (x0 >= x1 || y0 >= y1) return;
 
-#ifndef UNIT_TEST
-  if (virtio_gpu_is_active()) {
-    uint32_t *vfb = virtio_gpu_backing_fb();
-    uint32_t vw = 0u, vh = 0u;
-    virtio_gpu_get_mode(&vw, &vh);
-    if (vfb && vw == comp_width && vh == comp_height) {
-      dst_fb = vfb;
-      dst_stride = vw;
-    }
-  }
-#endif
-
-  int cursor_overlaps = comp_cursor_valid &&
-      cbox.x < x1 && (int64_t)cbox.x + (int64_t)cbox.width > x0 &&
-      cbox.y < y1 && (int64_t)cbox.y + (int64_t)cbox.height > y0;
-  int cursor_inside = comp_cursor_valid &&
-      cbox.x >= x0 && (int64_t)cbox.x + (int64_t)cbox.width <= x1 &&
-      cbox.y >= y0 && (int64_t)cbox.y + (int64_t)cbox.height <= y1;
   uint32_t cw = (uint32_t)(x1 - x0), ch = (uint32_t)(y1 - y0);
-  if (cursor_inside) comp_cursor_set_vgpu_flush_suppressed(1);
-  if (cursor_overlaps) comp_cursor_erase();
   if (dst_stride == comp_backbuffer_stride && ch >= 64u && cw >= 256u) {
     struct gui_rect cr = {x0, y0, cw, ch};
     comp2_tiles_compose_solid_or_copy(dst_fb, comp_backbuffer, dst_stride, &cr,
                                       0u, 1);
   } else {
-    for (int32_t y = y0; y < y1; ++y) {
+    for (int32_t y = y0; y < (int32_t)y1; ++y) {
       if (((y - y0) & 63) == 0) render_service();
       present_row(dst_fb + (size_t)y * dst_stride + x0,
                   comp_backbuffer + (size_t)y * comp_backbuffer_stride + x0,
                   cw);
     }
   }
-  if (cursor_overlaps) comp_cursor_draw();
-  if (cursor_inside) comp_cursor_set_vgpu_flush_suppressed(0);
+}
+
+static void present_backbuffer_rects(const struct gui_rect *rects,
+                                     uint32_t count, int full_frame) {
+  uint32_t dst_stride = 0u;
+  uint32_t *dst_fb = comp_cursor_front_fb(&dst_stride);
+  struct comp_cursor_present_state cursor_state;
+  if (!dst_fb || dst_stride == 0u || !rects || count == 0u) return;
+
+  comp_cursor_present_begin(rects, count, full_frame, &cursor_state);
+  if (!full_frame && cursor_state.need_redraw) {
+    ++comp_stats.cursor_erases_partial;
+  }
+  for (uint32_t i = 0u; i < count; ++i) {
+    blit_backbuffer_rect(dst_fb, dst_stride, &rects[i]);
+  }
+  comp_cursor_present_redraw(&cursor_state);
+  comp2_buffers_present(rects, count, full_frame);
+  comp_cursor_present_end(rects, count, full_frame, &cursor_state);
 }
 
 void compositor_render(void) {
-  uint32_t front_stride = comp_pitch / 4u;
+  uint32_t front_stride = 0u;
+  uint32_t *front_fb = comp_cursor_front_fb(&front_stride);
   uint32_t smoke_dirty_rect_count = 0u;
   int smoke_partial_frame = 0;
   int anim_due = comp2_anim_needs_frame();
   int anim_active = comp2_anim_has_active();
-  if (!comp_fb || front_stride == 0u) return;
+  if (!comp_fb || !front_fb || front_stride == 0u) return;
   if (!comp_scene_dirty && !anim_due) return;
 
 #ifndef UNIT_TEST
@@ -799,7 +771,7 @@ void compositor_render(void) {
 #endif
   render_deferred_dirty = 0;
 
-  if (comp_backbuffer) {
+  if (comp_backbuffer && comp_backbuffer != front_fb) {
     int full_present =
         comp_full_redraw_pending || comp_dirty_rect_count == 0u || anim_active ||
         (use_aguas_v2() && comp2_windows_suppressed());
@@ -808,8 +780,7 @@ void compositor_render(void) {
       compose_scene(comp_backbuffer, comp_backbuffer_stride);
       render_service();
       const struct gui_rect screen = {0, 0, comp_width, comp_height};
-      present_backbuffer_rect(&screen);
-      comp2_buffers_present(&screen, 1u, 1);
+      present_backbuffer_rects(&screen, 1u, 1);
       comp_stats.full_frames_presented++;
     } else {
       smoke_partial_frame = 1;
@@ -839,21 +810,22 @@ void compositor_render(void) {
         }
       }
       render_skip_window_paint = 1;
-      if (comp_cursor_valid && render_cursor_overlaps_damage())
-        ++comp_stats.cursor_erases_partial;
       for (uint32_t i = 0u; i < comp_dirty_rect_count; ++i) {
         compose_scene_rect(comp_backbuffer, comp_backbuffer_stride,
                            &comp_dirty_rects[i]);
-        present_backbuffer_rect(&comp_dirty_rects[i]);
       }
-      comp2_buffers_present(comp_dirty_rects, comp_dirty_rect_count, 0);
+      present_backbuffer_rects(comp_dirty_rects, comp_dirty_rect_count, 0);
       render_skip_window_paint = 0;
     }
   } else {
+    const struct gui_rect screen = {0, 0, comp_width, comp_height};
     render_skip_window_paint = 0;
+    comp_cursor_set_vgpu_flush_suppressed(1);
     comp_cursor_suspend();
-    compose_scene(comp_fb, front_stride);
+    compose_scene(front_fb, front_stride);
     comp_cursor_resume();
+    comp_cursor_set_vgpu_flush_suppressed(0);
+    comp2_buffers_present(&screen, 1u, 1);
     comp_stats.full_frames_presented++;
   }
 

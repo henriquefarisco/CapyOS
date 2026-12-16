@@ -1,9 +1,10 @@
 /*
  * userland/bin/capybrowse/browser_video.h — CapyOS-side video decode adapter
- * over CapyCodecs `capy-codec-video` v1 (Etapa 12 rich web media).
+ * over CapyCodecs `capy-codec-video` v1 (Etapa 12+ rich web media).
  *
- * Probing and decoding bounded streams (Y4M, AVI-MJPEG, MJPEG, animated GIF)
- * into ARGB32 frames inside a caller-isolated .bss bump arena.
+ * Probing and decoding bounded streams (MP4/H.264 Baseline, MP4/MJPEG,
+ * Annex-B H.264, WebM/EBML, Y4M, AVI-MJPEG, MJPEG, animated GIF) into ARGB32
+ * frames inside a caller-isolated 8 MiB .bss bump arena (up to 1280x720).
  * Pure, deterministic, allocation-free, host-testable and ring-3 linkable.
  */
 #ifndef CAPYOS_BROWSER_VIDEO_H
@@ -30,6 +31,9 @@ struct capyos_video_frame {
   const uint32_t *pixels; /* ARGB32, points into internal .bss arena until
                            * the next capyos_video_decode_frame call. */
 };
+
+/* Human-readable short ASCII codec/container name ("MP4-H264", "WEBM", etc.). */
+const char *capyos_video_format_name(uint32_t format);
 
 /* Probe container/stream metadata without allocating output pixel buffers.
  * Returns 0 on success (out filled), or -1 on invalid/corrupt/oversized input. */

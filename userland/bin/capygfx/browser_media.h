@@ -57,10 +57,20 @@ int browser_media_resolve_video(void *ctx, const char *src, size_t src_len,
 /* Advance playing video streams according to elapsed ticks; returns 1 to redraw. */
 int browser_media_step_playback(long now_ticks);
 
-/* Toggle Play/Pause if (mouse_x, mouse_y) hits a CAPY_DL_VIDEO box; returns 1. */
+/* Toggle Play/Pause or scrub the seek bar if (mouse_x, mouse_y) hits a
+ * CAPY_DL_VIDEO box; returns 1 when handled. */
 int browser_media_click_video(const struct capy_dl *dl, int32_t mouse_x,
                               int32_t mouse_y, int32_t page_y,
                               int32_t scroll_y, uint32_t cell_w,
                               uint32_t cell_h);
+
+/* Pre-register a YouTube storyboard sprite-sheet video slot keyed by `key_url`
+ * so `browser_media_prefetch_step` fetches `sprite_url` and plays its grid
+ * cells through `browser_media_resolve_video`. Returns 0 on success, -1 if no
+ * video slot is available or arguments are invalid. */
+int browser_media_register_storyboard(const char *key_url,
+                                      const char *sprite_url, uint32_t cols,
+                                      uint32_t rows, uint32_t count,
+                                      uint32_t interval_ms);
 
 #endif /* CAPYOS_CAPYGFX_BROWSER_MEDIA_H */

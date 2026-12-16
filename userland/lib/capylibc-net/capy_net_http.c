@@ -198,6 +198,8 @@ int capy_http_parse_headers(const char *buf, size_t len,
   }
   out->header_count = 0;
   out->location[0] = '\0';
+  out->content_disposition[0] = '\0';
+  out->content_encoding[0] = '\0';
   int saw_terminator = 0;
   size_t i = 0;
   while (i < len) {
@@ -253,6 +255,15 @@ int capy_http_parse_headers(const char *buf, size_t len,
         capy_net_internal_set_error(CAPY_NET_EBUF);
         return -1;
       }
+    } else if (http_header_name_eq_ci(buf + line_start, colon - line_start,
+                                      "Content-Disposition")) {
+      http_header_copy(out->content_disposition,
+                       sizeof(out->content_disposition),
+                       buf + colon + 1, real_end - (colon + 1));
+    } else if (http_header_name_eq_ci(buf + line_start, colon - line_start,
+                                      "Content-Encoding")) {
+      http_header_copy(out->content_encoding, sizeof(out->content_encoding),
+                       buf + colon + 1, real_end - (colon + 1));
     }
     if (out->header_count >= CAPY_HTTP_MAX_HEADERS) continue;
 
@@ -498,9 +509,13 @@ int capy_http_get_with_headers(const char *url,
   out->status_code = 0;
   out->header_count = 0;
   out->location[0] = '\0';
+  out->content_disposition[0] = '\0';
+  out->content_encoding[0] = '\0';
   out->body_len = 0;
   out->content_length = 0;
   out->truncated = 0;
+  out->content_disposition[0] = '\0';
+  out->content_encoding[0] = '\0';
 
   struct capy_url_parts u;
   if (capy_url_parse(url, &u) != 0) {

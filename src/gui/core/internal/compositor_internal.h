@@ -68,12 +68,32 @@ extern int      comp_full_redraw_pending;
 extern uint8_t  comp_cursor_kind_active;
 extern uint8_t  comp_cursor_kind_rendered;
 
+struct comp_cursor_present_state {
+  struct gui_rect old_box;
+  struct gui_rect new_box;
+  int had_old;
+  int has_new;
+  int need_redraw;
+  int prev_flush_suppressed;
+};
+
+uint32_t *comp_cursor_front_fb(uint32_t *out_stride_px);
+int  comp_cursor_is_drawn(void);
 void comp_cursor_erase(void);
+void comp_cursor_discard(void);
 void comp_cursor_draw(void);
 void comp_cursor_suspend(void);
 void comp_cursor_resume(void);
 void comp_cursor_reset(void);
 void comp_cursor_drawn_bounds(struct gui_rect *out);
+void comp_cursor_active_bounds(struct gui_rect *out);
+void comp_cursor_present_begin(const struct gui_rect *rects, uint32_t count,
+                               int full_frame,
+                               struct comp_cursor_present_state *state);
+void comp_cursor_present_redraw(struct comp_cursor_present_state *state);
+void comp_cursor_present_end(const struct gui_rect *rects, uint32_t count,
+                             int full_frame,
+                             const struct comp_cursor_present_state *state);
 void comp_record_present_tick(void);
 
 /* === Shared helpers =================================================== */

@@ -71,6 +71,25 @@ static void login_draw_centered(struct gui_surface *s, int32_t box_x,
                              color, 255u);
 }
 
+static void login_draw_restart_icon(struct gui_surface *s, int32_t cx,
+                                    int32_t cy, uint32_t color) {
+  comp2_draw_line_aa(s, NULL, cx - 4, cy - 4, cx + 1, cy - 6, color, 255u);
+  comp2_draw_line_aa(s, NULL, cx + 1, cy - 6, cx + 5, cy - 2, color, 255u);
+  comp2_draw_line_aa(s, NULL, cx + 5, cy - 2, cx + 4, cy + 4, color, 255u);
+  comp2_draw_line_aa(s, NULL, cx + 4, cy + 4, cx - 1, cy + 6, color, 255u);
+  comp2_draw_line_aa(s, NULL, cx - 1, cy + 6, cx - 5, cy + 2, color, 255u);
+  comp2_draw_line_aa(s, NULL, cx - 5, cy + 2, cx - 5, cy - 2, color, 255u);
+  comp2_draw_line_aa(s, NULL, cx - 4, cy - 4, cx - 1, cy - 2, color, 255u);
+  comp2_draw_line_aa(s, NULL, cx - 4, cy - 4, cx - 6, cy - 1, color, 255u);
+}
+
+static void login_draw_arrow_right(struct gui_surface *s, int32_t cx,
+                                   int32_t cy, uint32_t color) {
+  comp2_draw_line_aa(s, NULL, cx - 7, cy, cx + 6, cy, color, 255u);
+  comp2_draw_line_aa(s, NULL, cx + 1, cy - 5, cx + 6, cy, color, 255u);
+  comp2_draw_line_aa(s, NULL, cx + 1, cy + 5, cx + 6, cy, color, 255u);
+}
+
 static void login_compute_layout(uint32_t sw, uint32_t sh,
                                  struct gui_rect *out_theme_btn,
                                  struct gui_rect *out_card,
@@ -78,30 +97,30 @@ static void login_compute_layout(uint32_t sw, uint32_t sh,
                                  struct gui_rect *out_submit,
                                  struct gui_rect *out_dock,
                                  int32_t *out_user_y) {
-  out_theme_btn->x = (int32_t)sw - 138;
+  out_theme_btn->x = (int32_t)sw - 114;
   out_theme_btn->y = 5;
   out_theme_btn->width = 34u;
-  out_theme_btn->height = 22u;
+  out_theme_btn->height = 24u;
 
   uint32_t cw = (sw >= 540u) ? 460u : (sw - 40u);
-  uint32_t ch = (sh >= 520u) ? 396u : (sh - 120u);
+  uint32_t ch = (sh >= 540u) ? 410u : (sh - 124u);
   int32_t cx = (int32_t)((sw - cw) / 2u);
-  int32_t cy = (int32_t)((sh - ch) / 2u) - 12;
-  if (cy < 44) cy = 44;
+  int32_t cy = (int32_t)((sh - ch) / 2u) - 10;
+  if (cy < 46) cy = 46;
   out_card->x = cx;
   out_card->y = cy;
   out_card->width = cw;
   out_card->height = ch;
 
-  int32_t user_y = cy + 174;
+  int32_t user_y = cy + 186;
   if (out_user_y) *out_user_y = user_y;
 
-  uint32_t row_w = cw > 100u ? (cw - 84u) : cw;
-  uint32_t submit_sz = 40u;
+  uint32_t row_w = cw > 96u ? (cw - 80u) : cw;
+  uint32_t submit_sz = 44u;
   uint32_t pw_w = row_w > (submit_sz + 10u) ? (row_w - submit_sz - 10u) : 180u;
   int32_t row_x = cx + (int32_t)((cw - (pw_w + 10u + submit_sz)) / 2u);
-  int32_t pw_y = (g_login_ui && g_login_ui->user_count > 1u) ? (cy + 224)
-                                                             : (cy + 204);
+  int32_t pw_y = (g_login_ui && g_login_ui->user_count > 1u) ? (cy + 234)
+                                                             : (cy + 216);
   out_pw->x = row_x;
   out_pw->y = pw_y;
   out_pw->width = pw_w;
@@ -112,10 +131,10 @@ static void login_compute_layout(uint32_t sw, uint32_t sh,
   out_submit->width = submit_sz;
   out_submit->height = submit_sz;
 
-  out_dock->width = 348u;
-  out_dock->height = 38u;
+  out_dock->width = sw >= 440u ? 396u : (sw - 32u);
+  out_dock->height = 44u;
   out_dock->x = (int32_t)((sw - out_dock->width) / 2u);
-  out_dock->y = (int32_t)(sh > 58u ? sh - 56u : sh - 40u);
+  out_dock->y = (int32_t)(sh > 64u ? sh - 60u : sh - 46u);
 }
 
 static void login_paint_scene(struct gui_surface *s) {
@@ -123,66 +142,80 @@ static void login_paint_scene(struct gui_surface *s) {
   const struct gui_theme_v2 *t2 = comp2_theme();
   if (!ui || !s || !s->pixels) return;
 
-  struct gui_rect topbar = {0, 0, s->width, 32u};
-  struct gui_rect kbd_r = {(int32_t)s->width - 190, 5, 44u, 22u};
+  struct gui_rect topbar = {0, 0, s->width, 34u};
+  struct gui_rect lang_r = {(int32_t)s->width - 190, 5, 68u, 24u};
   struct gui_rect theme_r, card, pw_r, sub_r, dock_r;
   int32_t user_y = 0;
+  const char *lang_tag = (ui->language && ui->language[0])
+                             ? ui->language
+                             : (ui->kbd_layout[0] ? ui->kbd_layout : "pt-BR");
   login_compute_layout(s->width, s->height, &theme_r, &card, &pw_r, &sub_r,
                        &dock_r, &user_y);
 
-  /* Top glass bar */
-  comp2_backdrop_blur_region(s, NULL, &topbar, 12u, t2->glass_tint,
-                             t2->dark_mode ? 204u : 220u, t2->border_subtle,
-                             160u, 0u);
-  comp2_draw_icon(s, NULL, 12, 7, 18u, CAPY_ICON_CAPYBARA, t2->text_primary,
+  /* Top glass bar (image2.png) */
+  comp2_backdrop_blur_region(s, NULL, &topbar, 12u,
+                             t2->dark_mode ? 0x0012202Eu : 0x00EAF2EEu,
+                             t2->dark_mode ? 196u : 184u,
+                             t2->dark_mode ? 0x003B566Cu : 0x00FFFFFFu,
+                             155u, 0u);
+  comp2_draw_icon(s, NULL, 14, 8, 18u, CAPY_ICON_CAPYBARA, t2->text_primary,
                   255u);
-  comp2_draw_text(s, NULL, 36, 7, CAPY_FONT_HEADING,
-                  ui->hostname[0] ? ui->hostname : "CapyOS", t2->text_primary,
-                  255u);
+  comp2_draw_text(s, NULL, 38, 8, CAPY_FONT_HEADING,
+                  ui->hostname[0] ? ui->hostname : "capyos-node",
+                  t2->text_primary, 255u);
 
-  comp2_fill_rounded_rect(s, NULL, &kbd_r, 8u, t2->card_bg, 190u);
-  comp2_stroke_rounded_rect(s, NULL, &kbd_r, 8u, 1u, t2->border_subtle, 150u);
-  login_draw_centered(s, kbd_r.x, kbd_r.width, kbd_r.y + 4, CAPY_FONT_CAPTION,
-                      ui->kbd_layout[0] ? ui->kbd_layout : "US",
-                      t2->text_primary);
+  /* Language / layout pill with chevron */
+  comp2_fill_rounded_rect(s, NULL, &lang_r, 12u,
+                          t2->dark_mode ? 0x001D2D3Fu : 0x00EEF5F4u, 220u);
+  comp2_stroke_rounded_rect(s, NULL, &lang_r, 12u, 1u,
+                            t2->dark_mode ? 0x0049667Eu : 0x00FFFFFFu, 170u);
+  comp2_draw_text_ellipsized(s, NULL, lang_r.x + 10, lang_r.y + 5, 42u,
+                             CAPY_FONT_CAPTION, lang_tag, t2->text_primary,
+                             255u);
+  comp2_draw_icon(s, NULL, lang_r.x + (int32_t)lang_r.width - 17, lang_r.y + 6,
+                  12u, CAPY_ICON_CHEVRON_DOWN, t2->text_secondary, 255u);
 
   {
+    uint32_t tb_base = t2->dark_mode ? 0x001D2D3Fu : 0x00EEF5F4u;
     uint32_t tb_bg = (ui->hover_id == HOV_THEME)
-                         ? comp2_adjust_brightness(t2->card_bg,
-                                                   t2->dark_mode ? 130u : 94u)
-                         : t2->card_bg;
-    comp2_fill_rounded_rect(s, NULL, &theme_r, 8u, tb_bg, 210u);
-    comp2_stroke_rounded_rect(s, NULL, &theme_r, 8u, 1u, t2->border_subtle,
-                              150u);
-    comp2_draw_icon(s, NULL, theme_r.x + 10, theme_r.y + 4, 14u,
+                         ? comp2_adjust_brightness(tb_base,
+                                                   t2->dark_mode ? 128u : 94u)
+                         : tb_base;
+    comp2_fill_rounded_rect(s, NULL, &theme_r, 12u, tb_bg, 224u);
+    comp2_stroke_rounded_rect(s, NULL, &theme_r, 12u, 1u,
+                              t2->dark_mode ? 0x0049667Eu : 0x00FFFFFFu, 170u);
+    comp2_draw_icon(s, NULL, theme_r.x + 10, theme_r.y + 5, 14u,
                     t2->dark_mode ? CAPY_ICON_SUN : CAPY_ICON_MOON,
                     t2->text_primary, 255u);
   }
-  comp2_draw_text(s, NULL, (int32_t)s->width - 90, 7, CAPY_FONT_BODY,
+  comp2_draw_text(s, NULL, (int32_t)s->width - 66, 8, CAPY_FONT_BODY,
                   ui->clock_str[0] ? ui->clock_str : "00:00", t2->text_primary,
                   255u);
 
-  /* Main floating frosted card */
-  comp2_draw_shadow(s, NULL, &card, 24u, 10, 22u, t2->shadow_rgb, 64u);
-  comp2_backdrop_blur_region(s, NULL, &card, 14u, t2->glass_tint,
-                             t2->dark_mode ? 208u : 216u, t2->border_strong,
-                             205u, 24u);
+  /* Main floating frosted card with luminous glass rim (image2.png #3) */
+  comp2_draw_shadow(s, NULL, &card, 26u, 14, 28u, t2->shadow_rgb, 78u);
+  comp2_backdrop_blur_region(s, NULL, &card, 14u,
+                             t2->dark_mode ? 0x0012202Eu : 0x00EDF6F5u,
+                             t2->dark_mode ? 180u : 158u,
+                             0u, 0u, 26u);
+  comp2_draw_glass_rim(s, NULL, &card, 26u,
+                       t2->dark_mode ? 0x007ADADCu : 0x00EEF9FAu, 215u,
+                       t2->dark_mode ? 64u : 155u);
 
-  /* Avatar gradient disc + vector user icon */
+  /* Avatar gradient disc + specular ring + vector user icon */
   {
-    uint32_t av_sz = 76u;
+    uint32_t av_sz = 88u;
     struct gui_rect av = {card.x + (int32_t)(card.width - av_sz) / 2,
-                          card.y + 28, av_sz, av_sz};
+                          card.y + 30, av_sz, av_sz};
+    comp2_draw_shadow(s, NULL, &av, av_sz / 2u, 6, 12u, t2->shadow_rgb, 48u);
     comp2_fill_rounded_rect_vgrad(s, NULL, &av, av_sz / 2u,
-                                  comp2_adjust_brightness(t2->accent, 118u),
-                                  comp2_adjust_brightness(t2->accent, 78u),
-                                  255u);
-    comp2_stroke_rounded_rect(s, NULL, &av, av_sz / 2u, 2u, 0x00FFFFFFu, 150u);
-    comp2_draw_icon(s, NULL, av.x + 20, av.y + 20, 36u, CAPY_ICON_USER,
+                                  0x00149581u, 0x0001524Eu, 255u);
+    comp2_stroke_rounded_rect(s, NULL, &av, av_sz / 2u, 2u, 0x00FFFFFFu, 145u);
+    comp2_draw_icon(s, NULL, av.x + 24, av.y + 24, 40u, CAPY_ICON_USER,
                     0x00FFFFFFu, 255u);
   }
 
-  /* User identity */
+  /* User identity (high contrast >= 4.5:1) */
   if (ui->user_count > 0u) {
     const struct user_record *cur = &ui->users[ui->selected_user];
     const char *role_lbl =
@@ -191,10 +224,11 @@ static void login_paint_scene(struct gui_surface *s) {
                                   "Administrador")
             : localization_select(ui->language, "Usu\xc3\xa1rio", "Standard User",
                                   "Usuario");
-    login_draw_centered(s, card.x, card.width, card.y + 114, CAPY_FONT_TITLE,
+    login_draw_centered(s, card.x, card.width, card.y + 128, CAPY_FONT_TITLE,
                         cur->username, t2->text_primary);
-    login_draw_centered(s, card.x, card.width, card.y + 144, CAPY_FONT_CAPTION,
-                        role_lbl, t2->text_secondary);
+    login_draw_centered(s, card.x, card.width, card.y + 160, CAPY_FONT_BODY,
+                        role_lbl,
+                        t2->dark_mode ? 0x00C2D8E4u : 0x001E3E40u);
   }
 
   /* Multi-user horizontal selector pills */
@@ -220,57 +254,80 @@ static void login_paint_scene(struct gui_surface *s) {
     }
   }
 
-  /* Password field */
-  comp2_fill_rounded_rect(s, NULL, &pw_r, 12u, t2->card_bg, 240u);
-  comp2_stroke_rounded_rect(s, NULL, &pw_r, 12u, 2u, t2->accent, 220u);
-  if (ui->pw_len == 0u) {
-    const char *ph =
-        localization_select(ui->language, "Digite sua senha",
-                            "Enter your password", "Escribe tu contrase\xc3\xb1a");
-    comp2_draw_text_ellipsized(s, NULL, pw_r.x + 14, pw_r.y + 11,
-                               pw_r.width - 24u, CAPY_FONT_BODY, ph,
-                               t2->text_secondary, 210u);
-  } else {
-    size_t dots = ui->pw_len > 17u ? 17u : ui->pw_len;
-    for (size_t i = 0u; i < dots; ++i) {
-      comp2_draw_circle_aa(s, NULL, pw_r.x + 18 + (int32_t)i * 13,
-                           pw_r.y + 20, 4, t2->text_primary, 255u);
+  /* Password field pill with lock icon + standardized focus/error/busy border (image2.png #4) */
+  {
+    int is_err = (ui->status_msg[0] && ui->status_color == t2->danger_bg);
+    uint32_t pw_fill = t2->dark_mode ? 0x001A2B3Cu : 0x00F4F9F9u;
+    uint32_t pw_rim = is_err ? 0x00C8323Au
+                             : (ui->busy ? t2->accent
+                                         : (t2->dark_mode ? 0x004E768Cu
+                                                          : 0x000F7C72u));
+    comp2_fill_rounded_rect(s, NULL, &pw_r, 14u, pw_fill, 244u);
+    comp2_stroke_rounded_rect(s, NULL, &pw_r, 14u, (is_err || ui->busy) ? 2u : 1u,
+                              pw_rim, (is_err || ui->busy) ? 235u : 165u);
+    comp2_draw_icon(s, NULL, pw_r.x + 14, pw_r.y + 14, 16u, CAPY_ICON_LOCK,
+                    t2->dark_mode ? 0x0096B4C0u : 0x004D6B6Du, 255u);
+    if (ui->pw_len == 0u) {
+      const char *ph =
+          localization_select(ui->language, "Digite sua senha",
+                              "Enter your password", "Escribe tu contrase\xc3\xb1" "a");
+      comp2_draw_text_ellipsized(s, NULL, pw_r.x + 38, pw_r.y + 13,
+                                 pw_r.width > 48u ? pw_r.width - 48u : 60u,
+                                 CAPY_FONT_BODY, ph,
+                                 t2->dark_mode ? 0x009BB4C2u : 0x004A6769u, 235u);
+    } else {
+      size_t dots = ui->pw_len > 15u ? 15u : ui->pw_len;
+      for (size_t i = 0u; i < dots; ++i) {
+        comp2_draw_circle_aa(s, NULL, pw_r.x + 42 + (int32_t)i * 13,
+                             pw_r.y + 22, 4, t2->text_primary, 255u);
+      }
     }
   }
 
-  /* Submit circular button */
+  /* Submit rounded squircle button with right arrow (image2.png #5) */
   {
-    uint32_t sbg = (ui->hover_id == HOV_SUBMIT)
-                       ? comp2_adjust_brightness(t2->accent, 114u)
-                       : t2->accent;
-    comp2_fill_rounded_rect(s, NULL, &sub_r, sub_r.width / 2u, sbg, 255u);
-    comp2_draw_icon(s, NULL, sub_r.x + 11, sub_r.y + 11, 18u,
-                    CAPY_ICON_CHEVRON_RIGHT, 0x00FFFFFFu, 255u);
+    uint32_t s_top = (ui->hover_id == HOV_SUBMIT) ? 0x001CA494u : 0x00178A7Cu;
+    uint32_t s_bot = (ui->hover_id == HOV_SUBMIT) ? 0x0011756Bu : 0x000B5F58u;
+    comp2_draw_shadow(s, NULL, &sub_r, 14u, 4, 8u, t2->shadow_rgb, 46u);
+    comp2_fill_rounded_rect_vgrad(s, NULL, &sub_r, 14u, s_top, s_bot, 255u);
+    comp2_stroke_rounded_rect(s, NULL, &sub_r, 14u, 1u, 0x00FFFFFFu, 130u);
+    login_draw_arrow_right(s, sub_r.x + (int32_t)sub_r.width / 2,
+                           sub_r.y + (int32_t)sub_r.height / 2, 0x00FFFFFFu);
   }
 
-  /* Error / verifying status */
+  /* Error / verifying status badge with >= 4.5:1 contrast */
   if (ui->status_msg[0]) {
-    login_draw_centered(s, card.x + 16, card.width - 32u, pw_r.y + 52,
-                        CAPY_FONT_BODY, ui->status_msg, ui->status_color);
+    uint32_t tw = comp2_measure_text(CAPY_FONT_CAPTION, ui->status_msg) + 24u;
+    if (tw > card.width - 36u) tw = card.width - 36u;
+    struct gui_rect st_r = {card.x + (int32_t)(card.width - tw) / 2,
+                            pw_r.y + 56, tw, 26u};
+    comp2_fill_rounded_rect(s, NULL, &st_r, 13u,
+                            t2->dark_mode ? 0x00162434u : 0x00F6FAF9u, 232u);
+    comp2_stroke_rounded_rect(s, NULL, &st_r, 13u, 1u, ui->status_color, 210u);
+    login_draw_centered(s, st_r.x, st_r.width, st_r.y + 6, CAPY_FONT_CAPTION,
+                        ui->status_msg, ui->status_color);
   }
 
-  /* Shortcut hint */
+  /* Shortcut hint (high contrast) */
   login_draw_centered(
-      s, card.x + 12, card.width - 24u, card.y + (int32_t)card.height - 28,
+      s, card.x + 10, card.width - 20u, card.y + (int32_t)card.height - 32,
       CAPY_FONT_CAPTION,
       localization_select(ui->language,
-                          "Enter entrar  \xe2\x80\xa2  Tab usu\xc3\xa1rio  \xe2\x80\xa2  Ctrl+Alt+F1 texto",
-                          "Enter sign in  \xe2\x80\xa2  Tab switch user  \xe2\x80\xa2  Ctrl+Alt+F1 text",
-                          "Enter entrar  \xe2\x80\xa2  Tab usuario  \xe2\x80\xa2  Ctrl+Alt+F1 texto"),
-      t2->text_secondary);
+                          "Pressione Enter para entrar  \xe2\x80\xa2  Tab para trocar de usu\xc3\xa1rio  \xe2\x80\xa2  Ctrl+Alt+F1 para terminal",
+                          "Press Enter to sign in  \xe2\x80\xa2  Tab to switch user  \xe2\x80\xa2  Ctrl+Alt+F1 for terminal",
+                          "Pulsa Enter para entrar  \xe2\x80\xa2  Tab para cambiar usuario  \xe2\x80\xa2  Ctrl+Alt+F1 terminal"),
+      t2->dark_mode ? 0x00C6DCE6u : 0x001A383Au);
 
-  /* Bottom glass action pill (TTY / Reboot / Shutdown) */
-  comp2_backdrop_blur_region(s, NULL, &dock_r, 12u, t2->glass_tint,
-                             t2->dark_mode ? 204u : 216u, t2->border_strong,
-                             180u, 19u);
+  /* Bottom glass action pill with vertical dividers (image2.png #6) */
+  comp2_draw_shadow(s, NULL, &dock_r, 22u, 8, 18u, t2->shadow_rgb, 72u);
+  comp2_backdrop_blur_region(s, NULL, &dock_r, 12u,
+                             t2->dark_mode ? 0x00132230u : 0x00EAF2F1u,
+                             t2->dark_mode ? 186u : 172u,
+                             0u, 0u, 22u);
+  comp2_draw_glass_rim(s, NULL, &dock_r, 22u,
+                       t2->dark_mode ? 0x0074C6CEu : 0x00FFFFFFu, 185u,
+                       t2->dark_mode ? 54u : 120u);
   {
-    static const uint16_t icons[3] = {CAPY_ICON_TERMINAL, CAPY_ICON_POWER,
-                                      CAPY_ICON_POWER};
     const char *labels[3] = {
         "Terminal",
         localization_select(ui->language, "Reiniciar", "Restart", "Reiniciar"),
@@ -279,18 +336,31 @@ static void login_paint_scene(struct gui_surface *s) {
     const int ids[3] = {HOV_TTY, HOV_REBOOT, HOV_SHUTDOWN};
     uint32_t bw = (dock_r.width - 16u) / 3u;
     for (int i = 0; i < 3; ++i) {
-      struct gui_rect br = {dock_r.x + 8 + i * (int32_t)bw, dock_r.y + 5,
-                            bw - 4u, 28u};
+      struct gui_rect br = {dock_r.x + 8 + i * (int32_t)bw, dock_r.y + 6,
+                            bw - 4u, 32u};
       int hov = (ui->hover_id == ids[i]);
+      if (i > 0) {
+        struct gui_rect sep = {br.x - 2, dock_r.y + 13, 1u, 18u};
+        comp2_fill_rect_alpha(s, NULL, &sep,
+                              t2->dark_mode ? 0x007090A0u : 0x005E787Au, 110u);
+      }
       if (hov) {
-        comp2_fill_rounded_rect(s, NULL, &br, 14u,
+        comp2_fill_rounded_rect(s, NULL, &br, 16u,
                                 (i == 2) ? t2->danger_bg : t2->selection_bg,
                                 235u);
       }
       uint32_t fg = (hov && i == 2) ? 0x00FFFFFFu : t2->text_primary;
-      comp2_draw_icon(s, NULL, br.x + 12, br.y + 7, 14u, icons[i],
-                      (i == 2 && !hov) ? t2->danger_bg : fg, 255u);
-      comp2_draw_text(s, NULL, br.x + 32, br.y + 6, CAPY_FONT_CAPTION,
+      uint32_t ic_col = (i == 2 && !hov) ? 0x00C93232u : fg;
+      if (i == 0) {
+        comp2_draw_icon(s, NULL, br.x + 14, br.y + 8, 16u, CAPY_ICON_TERMINAL,
+                        ic_col, 255u);
+      } else if (i == 1) {
+        login_draw_restart_icon(s, br.x + 22, br.y + 16, ic_col);
+      } else {
+        comp2_draw_icon(s, NULL, br.x + 14, br.y + 8, 16u, CAPY_ICON_POWER,
+                        ic_col, 255u);
+      }
+      comp2_draw_text(s, NULL, br.x + 36, br.y + 8, CAPY_FONT_BODY,
                       labels[i], fg, 255u);
     }
   }
@@ -330,8 +400,8 @@ static int login_hit_test(uint32_t sw, uint32_t sh, int32_t mx, int32_t my) {
     uint32_t bw = (dock_r.width - 16u) / 3u;
     for (int i = 0; i < 3; ++i) {
       int32_t bx = dock_r.x + 8 + i * (int32_t)bw;
-      if (mx >= bx && mx < bx + (int32_t)(bw - 4u) && my >= dock_r.y + 5 &&
-          my < dock_r.y + 33) {
+      if (mx >= bx && mx < bx + (int32_t)(bw - 4u) && my >= dock_r.y + 6 &&
+          my < dock_r.y + 38) {
         return ids[i];
       }
     }
@@ -347,11 +417,12 @@ static int login_try_auth(struct login_ui_state *ui,
     kstrcpy(ui->status_msg, sizeof(ui->status_msg),
             localization_select(ui->language, "Digite sua senha.",
                                 "Enter your password.",
-                                "Ingresa tu contrase\xc3\xb1a."));
+                                "Ingresa tu contrase\xc3\xb1" "a."));
     ui->status_color = comp2_theme()->warning_fg;
     return -1;
   }
   ui->password[ui->pw_len] = '\0';
+  ui->busy = 1;
   kstrcpy(ui->status_msg, sizeof(ui->status_msg),
           localization_select(ui->language, "Entrando...", "Signing in...",
                               "Iniciando sesi\xc3\xb3n..."));
@@ -365,6 +436,7 @@ static int login_try_auth(struct login_ui_state *ui,
   }
   int rc = userdb_authenticate_with_policy(
       ui->users[ui->selected_user].username, ui->password, &rec);
+  ui->busy = 0;
   login_zero_secret(ui->password, sizeof(ui->password));
   ui->pw_len = 0u;
   if (rc == USERDB_AUTH_OK) {
@@ -383,7 +455,7 @@ static int login_try_auth(struct login_ui_state *ui,
     kstrcpy(ui->status_msg, sizeof(ui->status_msg),
             localization_select(ui->language, "Senha incorreta.",
                                 "Incorrect password.",
-                                "Contrase\xc3\xb1a incorrecta."));
+                                "Contrase\xc3\xb1" "a incorrecta."));
     ui->status_color = comp2_theme()->danger_bg;
   }
   return -1;

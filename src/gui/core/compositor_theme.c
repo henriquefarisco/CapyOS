@@ -32,13 +32,13 @@ void compositor_apply_theme(const char *theme, uint32_t screen_w,
     g_theme.title_inactive = 0x00EBF3F0u;
     g_theme.text = 0x00102F31u;
     g_theme.text_muted = 0x00456461u;
-    g_theme.accent = 0x00006B60u;
-    g_theme.accent_alt = 0x00CEF2E2u;
+    g_theme.accent = 0x000A7F6Eu;
+    g_theme.accent_alt = 0x00B8EDD6u;
     g_theme.accent_text = 0x00FFFFFFu;
     g_theme.taskbar_bg = 0x00F6FAF8u;
     g_theme.taskbar_fg = 0x00102F31u;
-    g_theme.taskbar_highlight = 0x00006B60u;
-    g_theme.terminal_bg = 0x00102226u;
+    g_theme.taskbar_highlight = 0x000A7F6Eu;
+    g_theme.terminal_bg = 0x000E1F2Eu;
     g_theme.terminal_fg = 0x00EFFAF8u;
     g_theme.ui_scale = scale;
     comp_wallpaper = g_theme.wallpaper;

@@ -144,7 +144,7 @@ long capy_recv_until(int fd, void *buf, size_t cap, uint8_t terminator);
 /* === URL parsing (F4 seção c parte 5, 2026-05-08) =========== */
 
 #define CAPY_URL_MAX_HOST   192
-#define CAPY_URL_MAX_PATH   768
+#define CAPY_URL_MAX_PATH   2048
 
 /* Split a URL into scheme/host/port/path. The struct is filled
  * top-down; on parse failure no field is partially-valid. The
@@ -199,7 +199,41 @@ struct capy_http_response {
   size_t                  body_len;
   size_t                  content_length;
   int                     truncated;
+  /* Dedicated copies of key browser headers preserved beyond header cap. */
+  char                    content_disposition[256];
+  char                    content_encoding[64];
 };
+
+/* Extended HTTP/1.1 browser request options (GET/POST/HEAD, gzip/deflate,
+ * standardized privacy headers, and streaming download callback). */
+struct capy_http_request_opts {
+  const char                    *method;        /* NULL => "GET" */
+  const struct capy_http_header *headers;
+  int                            header_count;
+  const uint8_t                 *body;
+  size_t                         body_len;
+  const char                    *content_type;  /* optional for POST */
+  const char                    *user_agent;    /* NULL => default minimal UA */
+  int                            accept_gzip;   /* 1 => Accept-Encoding: gzip, deflate */
+  int                            privacy_headers; /* 1 => DNT: 1 + Sec-GPC: 1 */
+};
+
+/* Streaming chunk sink for capy_http_download_stream. Return 0 to continue or
+ * non-zero to cancel cleanly. */
+typedef int (*capy_http_stream_write_fn)(const uint8_t *chunk, size_t len,
+                                         size_t total_received,
+                                         size_t content_length, void *ctx);
+
+int capy_http_exchange(const char *url,
+                       const struct capy_http_request_opts *opts,
+                       uint8_t *body_buf, size_t body_buf_cap,
+                       struct capy_http_response *out);
+
+int capy_http_download_stream(const char *url,
+                              const struct capy_http_request_opts *opts,
+                              capy_http_stream_write_fn on_chunk,
+                              void *chunk_ctx,
+                              struct capy_http_response *out);
 
 /* Look up a header by name, case-insensitive. Returns the value
  * pointer (NUL-terminated) if found, NULL otherwise. The pointer

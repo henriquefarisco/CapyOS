@@ -7,6 +7,7 @@
 #include "gui/capyui_display_adapter.h"
 #include "gui/compositor.h"
 #include "gui/compositor_v2.h"
+#include "gui/core/internal/compositor_internal.h"
 #include "gui/font.h"
 #include "kernel/scheduler.h"
 
@@ -352,6 +353,239 @@ static void test_animations_60fps(void) {
   printf("  [ok] animations_60fps\n");
 }
 
+struct dock_cursor_fixture {
+  uint32_t bg_color;
+  uint32_t dock_color;
+  int paint_patch;
+  struct gui_rect patch_a;
+  uint32_t patch_a_color;
+  struct gui_rect patch_b;
+  uint32_t patch_b_color;
+};
+
+static struct dock_cursor_fixture g_dock_fx;
+static int g_hook_active;
+static int32_t g_hook_target_x;
+static int32_t g_hook_target_y;
+static enum comp_cursor_kind g_hook_target_kind;
+static uint32_t g_hook_calls;
+
+static void fill_surface_rect_clipped(struct gui_surface *s,
+                                      const struct gui_rect *clip,
+                                      const struct gui_rect *r,
+                                      uint32_t color) {
+  int32_t x0 = r->x < 0 ? 0 : r->x;
+  int32_t y0 = r->y < 0 ? 0 : r->y;
+  int32_t x1 = r->x + (int32_t)r->width;
+  int32_t y1 = r->y + (int32_t)r->height;
+  if (x1 > (int32_t)s->width) x1 = (int32_t)s->width;
+  if (y1 > (int32_t)s->height) y1 = (int32_t)s->height;
+  if (clip) {
+    if (x0 < clip->x) x0 = clip->x;
+    if (y0 < clip->y) y0 = clip->y;
+    if (x1 > clip->x + (int32_t)clip->width) x1 = clip->x + (int32_t)clip->width;
+    if (y1 > clip->y + (int32_t)clip->height) y1 = clip->y + (int32_t)clip->height;
+  }
+  uint32_t stride = s->pitch / 4u;
+  for (int32_t y = y0; y < y1; ++y) {
+    for (int32_t x = x0; x < x1; ++x) {
+      s->pixels[(size_t)y * stride + (size_t)x] = color;
+    }
+  }
+}
+
+static void dock_cursor_overlay_paint(struct gui_surface *s) {
+  const struct gui_rect *clip = comp2_render_clip();
+  struct gui_rect full = {0, 0, s->width, s->height};
+  struct gui_rect dock = {160, (int32_t)s->height - 72, 480u, 64u};
+  fill_surface_rect_clipped(s, clip, &full, g_dock_fx.bg_color);
+  fill_surface_rect_clipped(s, clip, &dock, g_dock_fx.dock_color);
+  if (g_dock_fx.paint_patch) {
+    if (g_dock_fx.patch_a.width > 0u && g_dock_fx.patch_a.height > 0u) {
+      fill_surface_rect_clipped(s, clip, &g_dock_fx.patch_a,
+                                g_dock_fx.patch_a_color);
+    }
+    if (g_dock_fx.patch_b.width > 0u && g_dock_fx.patch_b.height > 0u) {
+      fill_surface_rect_clipped(s, clip, &g_dock_fx.patch_b,
+                                g_dock_fx.patch_b_color);
+    }
+  }
+}
+
+static void cursor_reentrant_service_hook(void) {
+  g_hook_calls++;
+  if (!g_hook_active) return;
+  compositor_set_cursor(g_hook_target_kind);
+  compositor_render_cursor(g_hook_target_x, g_hook_target_y);
+}
+
+static void assert_rect_equals(const uint32_t *fb, uint32_t stride,
+                               int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                               uint32_t expected) {
+  for (int32_t y = y0; y < y1; ++y) {
+    for (int32_t x = x0; x < x1; ++x) {
+      if (fb[(size_t)y * stride + (size_t)x] != expected) {
+        fprintf(stderr, "pixel mismatch at (%d,%d): got 0x%08x expected 0x%08x\n",
+                x, y, fb[(size_t)y * stride + (size_t)x], expected);
+        assert(fb[(size_t)y * stride + (size_t)x] == expected);
+      }
+    }
+  }
+}
+
+static void test_cursor_no_stale_pixels_dock_and_partial(void) {
+  const uint32_t W = 800u, H = 600u;
+  uint32_t *fb = (uint32_t *)calloc(W * H, sizeof(uint32_t));
+  uint32_t *fb2 = (uint32_t *)calloc(1024u * 768u, sizeof(uint32_t));
+  assert(fb != NULL && fb2 != NULL);
+
+  compositor_init(fb, W, H, W * 4u);
+  compositor_apply_theme("aguas-claro", W, H);
+  memset(&g_dock_fx, 0, sizeof(g_dock_fx));
+  g_dock_fx.bg_color = 0x00103040u;
+  g_dock_fx.dock_color = 0x00112233u;
+  compositor_set_shell_overlay_callback(dock_cursor_overlay_paint);
+  compositor_render();
+
+  /* 1. Re-entrant render_service() mid-present over Dock (full-screen redraw).
+   * Simulates Dock magnification calling compositor_invalidate_all() while
+   * desktop_pump_foreground_cursor() pumps cursor every 16 rows during copy. */
+  compositor_set_cursor(COMP_CURSOR_HAND);
+  compositor_render_cursor(400, 560);
+  g_hook_active = 1;
+  g_hook_target_kind = COMP_CURSOR_HAND;
+  g_hook_calls = 0u;
+  compositor_set_service_hook(cursor_reentrant_service_hook);
+
+  for (int step = 0; step < 12; ++step) {
+    g_dock_fx.dock_color = 0x00204060u + (uint32_t)step * 0x00070905u;
+    g_hook_target_x = 402 + step * 4;
+    g_hook_target_y = 560;
+    compositor_invalidate_all();
+    compositor_render();
+  }
+  assert(g_hook_calls > 0u);
+  uint32_t final_dock_color = g_dock_fx.dock_color;
+  g_hook_active = 0;
+  compositor_set_service_hook(NULL);
+  /* Move cursor away from Dock: EVERY Dock pixel must match final_dock_color. */
+  compositor_set_cursor(COMP_CURSOR_ARROW);
+  compositor_render_cursor(60, 60);
+  assert_rect_equals(fb, W, 160, (int32_t)H - 72, 640, (int32_t)H - 8,
+                     final_dock_color);
+
+  /* 2. Partial damage over Dock while render_service() moves cursor INTO the
+   * dirty rect mid-blit (previously poisoned under_cursor with stale Dock px). */
+  struct gui_rect dock_dirty = {200, (int32_t)H - 72, 300u, 64u};
+  g_dock_fx.dock_color = 0x003388AAu;
+  g_hook_active = 1;
+  g_hook_target_x = 320;
+  g_hook_target_y = 560;
+  g_hook_target_kind = COMP_CURSOR_HAND;
+  compositor_set_service_hook(cursor_reentrant_service_hook);
+  compositor_invalidate_desktop_rect(&dock_dirty);
+  compositor_render();
+  g_hook_active = 0;
+  compositor_set_service_hook(NULL);
+  /* Cursor must still be visible inside Dock (at least one pixel modified). */
+  int cursor_visible = 0;
+  for (int32_t y = 550; y < 588; ++y) {
+    for (int32_t x = 308; x < 346; ++x) {
+      if (fb[(size_t)y * W + (size_t)x] != 0x003388AAu) cursor_visible = 1;
+    }
+  }
+  assert(cursor_visible == 1);
+  compositor_render_cursor(60, 60);
+  assert_rect_equals(fb, W, 200, (int32_t)H - 72, 500, (int32_t)H - 8,
+                     0x003388AAu);
+
+  /* 3. Partial damage overlapping ONLY the negative-hotspot edge of 32x32
+   * cursor while switching cursor kind/hotspot (ARROW -> RESIZE_H). */
+  g_dock_fx.dock_color = 0x003388AAu;
+  compositor_invalidate_all();
+  compositor_render();
+  compositor_set_cursor(COMP_CURSOR_ARROW);
+  compositor_render_cursor(300, 300); /* Arrow hx=9, hy=5 -> [291,323)x[295,327) */
+  g_dock_fx.paint_patch = 1;
+  g_dock_fx.patch_a = (struct gui_rect){288, 292, 10u, 10u};
+  g_dock_fx.patch_a_color = 0x00EE4488u;
+  g_dock_fx.patch_b = (struct gui_rect){0, 0, 0u, 0u};
+  compositor_set_cursor(COMP_CURSOR_RESIZE_H);
+  compositor_invalidate_desktop_rect(&g_dock_fx.patch_a);
+  compositor_render();
+  compositor_set_cursor(COMP_CURSOR_ARROW);
+  compositor_render_cursor(60, 60);
+  assert_rect_equals(fb, W, 288, 292, 298, 302, 0x00EE4488u);
+  for (int32_t y = 270; y < 340; ++y) {
+    for (int32_t x = 270; x < 340; ++x) {
+      if (x >= 288 && x < 298 && y >= 292 && y < 302) continue;
+      assert(fb[(size_t)y * W + (size_t)x] == g_dock_fx.bg_color);
+    }
+  }
+
+  /* 4. Multi-rect partial damage spanning bottom-edge clipped cursor (Dock edge). */
+  g_dock_fx.paint_patch = 0;
+  compositor_invalidate_all();
+  compositor_render();
+  compositor_set_cursor(COMP_CURSOR_HAND);
+  compositor_render_cursor(300, 585); /* Clipped at bottom edge y=600 */
+  g_dock_fx.paint_patch = 1;
+  g_dock_fx.patch_a = (struct gui_rect){270, 570, 26u, 30u};
+  g_dock_fx.patch_a_color = 0x0022AA44u;
+  g_dock_fx.patch_b = (struct gui_rect){306, 570, 30u, 30u};
+  g_dock_fx.patch_b_color = 0x00AA2299u;
+  compositor_invalidate_desktop_rect(&g_dock_fx.patch_a);
+  compositor_invalidate_desktop_rect(&g_dock_fx.patch_b);
+  compositor_render();
+  compositor_render_cursor(60, 60);
+  assert_rect_equals(fb, W, 270, 570, 296, 600, 0x0022AA44u);
+  assert_rect_equals(fb, W, 306, 570, 336, 600, 0x00AA2299u);
+  assert_rect_equals(fb, W, 296, 570, 306, 592, g_dock_fx.dock_color);
+
+  /* 5. Direct-to-front-buffer fallback (comp_backbuffer == comp_fb) with
+   * re-entrant render_service() must suspend cursor and never leak stale pixels. */
+  g_dock_fx.paint_patch = 0;
+  g_dock_fx.dock_color = 0x00554433u;
+  compositor_invalidate_all();
+  compositor_render();
+  compositor_render_cursor(400, 560);
+  uint32_t *saved_bb = comp_backbuffer;
+  uint32_t saved_bb_stride = comp_backbuffer_stride;
+  comp_backbuffer = comp_fb;
+  comp_backbuffer_stride = W;
+  g_dock_fx.dock_color = 0x007799BBu;
+  g_hook_active = 1;
+  g_hook_target_x = 410;
+  g_hook_target_y = 560;
+  g_hook_target_kind = COMP_CURSOR_HAND;
+  compositor_set_service_hook(cursor_reentrant_service_hook);
+  compositor_invalidate_all();
+  compositor_render();
+  g_hook_active = 0;
+  compositor_set_service_hook(NULL);
+  comp_backbuffer = saved_bb;
+  comp_backbuffer_stride = saved_bb_stride;
+  compositor_render_cursor(60, 60);
+  assert_rect_equals(fb, W, 160, (int32_t)H - 72, 640, (int32_t)H - 8,
+                     0x007799BBu);
+
+  /* 6. Resolution resize invalidates saved cursor pixels cleanly. */
+  compositor_render_cursor(400, 560);
+  assert(compositor_resize_display(fb2, 1024u, 768u, 1024u * 4u) == 0);
+  comp_cursor_erase(); /* Must be a safe no-op after resize */
+  g_dock_fx.dock_color = 0x00446688u;
+  compositor_render();
+  compositor_render_cursor(400, 720);
+  compositor_render_cursor(80, 80);
+  assert_rect_equals(fb2, 1024u, 160, 768 - 72, 640, 768 - 8, 0x00446688u);
+
+  compositor_set_shell_overlay_callback(NULL);
+  compositor_shutdown();
+  free(fb2);
+  free(fb);
+  printf("  [ok] cursor_no_stale_pixels_dock_and_partial (6 scenarios)\n");
+}
+
 int main(void) {
   printf("[test_compositor_v2_effects] starting...\n");
   comp2_apply_theme_tokens("aguas-claro");
@@ -365,6 +599,7 @@ int main(void) {
   test_vector_icons_and_fonts_v2();
   test_orthogonal_themes_gradients_and_resize();
   test_animations_60fps();
+  test_cursor_no_stale_pixels_dock_and_partial();
   printf("[test_compositor_v2_effects] ALL PASSED\n");
   return 0;
 }

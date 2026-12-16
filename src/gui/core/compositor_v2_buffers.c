@@ -69,8 +69,8 @@ static void init_default_theme_v2(void) {
   g_theme_v2.panel_bg = 0x00F6FAF8u;
   g_theme_v2.card_bg = 0x00FFFFFFu;
   g_theme_v2.sidebar_bg = 0x00EAF3F0u;
-  g_theme_v2.glass_tint = 0x00F6FAF8u;
-  g_theme_v2.glass_alpha = 214u; /* 84% */
+  g_theme_v2.glass_tint = 0x00F2F9F7u;
+  g_theme_v2.glass_alpha = 192u; /* 75% airy frosted glass */
   g_theme_v2.dark_mode = 0u;
   g_theme_v2.reduce_transparency = 0u;
   g_theme_v2.reduce_motion = 0u;
@@ -78,11 +78,11 @@ static void init_default_theme_v2(void) {
   g_theme_v2.wallpaper_id = CAPY_WALLPAPER_IGARAPE;
   g_theme_v2.shell_mode = CAPY_SHELL_AGUAS;
   g_theme_v2.dock_magnification = 1u;
-  g_theme_v2.border_subtle = 0x00C6DDD7u;
-  g_theme_v2.border_strong = 0x008BB8B0u;
-  g_theme_v2.accent = 0x00006B60u;
-  g_theme_v2.selection_bg = 0x00CEF2E2u;
-  g_theme_v2.selection_fg = 0x00006B60u;
+  g_theme_v2.border_subtle = 0x00C2DCD6u;
+  g_theme_v2.border_strong = 0x0082B4ACu;
+  g_theme_v2.accent = 0x000A7F6Eu;
+  g_theme_v2.selection_bg = 0x00B8EDD6u;
+  g_theme_v2.selection_fg = 0x00075E4Eu;
   g_theme_v2.warning_bg = 0x00FFF0CFu;
   g_theme_v2.warning_fg = 0x00813D00u;
   g_theme_v2.danger_bg = 0x00A02B32u;
@@ -109,13 +109,14 @@ static void apply_light_dark_palette(int dark) {
     g_theme_v2.panel_bg = 0x00151F30u;
     g_theme_v2.card_bg = 0x001C293Eu;
     g_theme_v2.sidebar_bg = 0x00111A29u;
-    g_theme_v2.glass_tint = 0x00151F30u;
-    g_theme_v2.glass_alpha = 212u;
+    g_theme_v2.glass_tint = 0x00131F30u;
+    g_theme_v2.glass_alpha = 200u;
     g_theme_v2.border_subtle = 0x002B3D54u;
-    g_theme_v2.border_strong = 0x0046617Eu;
-    g_theme_v2.selection_bg = 0x00203C42u;
+    g_theme_v2.border_strong = 0x00527B96u;
+    g_theme_v2.selection_bg = 0x001B3C42u;
     g_theme_v2.selection_fg =
-        (g_theme_v2.accent != 0u && g_theme_v2.accent != 0x00006B60u)
+        (g_theme_v2.accent != 0u && g_theme_v2.accent != 0x00006B60u &&
+         g_theme_v2.accent != 0x000A7F6Eu)
             ? comp2_adjust_brightness(g_theme_v2.accent, 130u)
             : 0x0066EDD2u;
     g_theme_v2.warning_bg = 0x00382F27u;
@@ -130,13 +131,13 @@ static void apply_light_dark_palette(int dark) {
     g_theme_v2.panel_bg = 0x00F6FAF8u;
     g_theme_v2.card_bg = 0x00FFFFFFu;
     g_theme_v2.sidebar_bg = 0x00EAF3F0u;
-    g_theme_v2.glass_tint = 0x00F6FAF8u;
-    g_theme_v2.glass_alpha = 204u;
-    g_theme_v2.border_subtle = 0x00C6DDD7u;
-    g_theme_v2.border_strong = 0x008BB8B0u;
-    g_theme_v2.selection_bg = 0x00CEF2E2u;
+    g_theme_v2.glass_tint = 0x00F2F9F7u;
+    g_theme_v2.glass_alpha = 192u;
+    g_theme_v2.border_subtle = 0x00C2DCD6u;
+    g_theme_v2.border_strong = 0x0082B4ACu;
+    g_theme_v2.selection_bg = 0x00B8EDD6u;
     g_theme_v2.selection_fg =
-        (g_theme_v2.accent != 0u) ? g_theme_v2.accent : 0x00006B60u;
+        (g_theme_v2.accent != 0u) ? g_theme_v2.accent : 0x000A7F6Eu;
     g_theme_v2.warning_bg = 0x00FFF0CFu;
     g_theme_v2.warning_fg = 0x00813D00u;
     g_theme_v2.shadow_rgb = 0x00081D28u;
@@ -413,6 +414,7 @@ void comp2_buffers_present(const struct gui_rect *rects, uint32_t count,
 }
 
 void capy_compositor_v2_init(uint32_t width, uint32_t height, uint32_t pitch) {
+  (void)pitch;
   init_default_theme_v2();
   comp2_font_init();
   comp2_assets_init();

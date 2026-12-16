@@ -18,6 +18,7 @@
 #include "fs/capyfs_v3.h"
 #include "fs/vfs.h"
 #include "gui/compositor.h"
+#include "gui/compositor_v2.h"
 #include "gui/desktop_runtime.h"
 #include "gui/font.h"
 #include "kernel/log/klog.h"
@@ -241,6 +242,65 @@ struct gui_window *compositor_create_window(const char *title, int32_t x,
 void compositor_show_window(uint32_t id) { (void)id; g_win.visible = 1; }
 void compositor_focus_window(uint32_t id) { (void)id; g_win.focused = 1; }
 void compositor_invalidate(uint32_t id) { (void)id; }
+
+static struct gui_theme_v2 g_theme_v2 = {.shell_mode = CAPY_SHELL_CLASSIC};
+const struct gui_theme_v2 *comp2_theme(void) { return &g_theme_v2; }
+void comp2_fill_rect_alpha(struct gui_surface *d, const struct gui_rect *c,
+                           const struct gui_rect *r, uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)r; (void)col; (void)a;
+}
+void comp2_fill_rounded_rect(struct gui_surface *d, const struct gui_rect *c,
+                             const struct gui_rect *r, uint32_t rad,
+                             uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)r; (void)rad; (void)col; (void)a;
+}
+void comp2_stroke_rounded_rect(struct gui_surface *d, const struct gui_rect *c,
+                               const struct gui_rect *r, uint32_t rad,
+                               uint32_t bw, uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)r; (void)rad; (void)bw; (void)col; (void)a;
+}
+void comp2_fill_rounded_rect_vgrad(struct gui_surface *d,
+                                   const struct gui_rect *c,
+                                   const struct gui_rect *r, uint32_t rad,
+                                   uint32_t top, uint32_t bot, uint8_t a) {
+    (void)d; (void)c; (void)r; (void)rad; (void)top; (void)bot; (void)a;
+}
+void comp2_draw_circle_aa(struct gui_surface *d, const struct gui_rect *c,
+                          int32_t cx, int32_t cy, int32_t rad,
+                          uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)cx; (void)cy; (void)rad; (void)col; (void)a;
+}
+void comp2_draw_line_aa(struct gui_surface *d, const struct gui_rect *c,
+                        int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                        uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)x0; (void)y0; (void)x1; (void)y1;
+    (void)col; (void)a;
+}
+void comp2_draw_glass_rim(struct gui_surface *d, const struct gui_rect *c,
+                          const struct gui_rect *r, uint32_t rad,
+                          uint32_t col, uint8_t oa, uint8_t sa) {
+    (void)d; (void)c; (void)r; (void)rad; (void)col; (void)oa; (void)sa;
+}
+void comp2_draw_icon(struct gui_surface *d, const struct gui_rect *c,
+                     int32_t x, int32_t y, uint32_t sz, uint16_t id,
+                     uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)x; (void)y; (void)sz; (void)id; (void)col; (void)a;
+}
+uint32_t comp2_measure_text(uint8_t role, const char *utf8) {
+    (void)role; return utf8 ? (uint32_t)strlen(utf8) * 8u : 0u;
+}
+uint32_t comp2_text_line_height(uint8_t role) { (void)role; return 16u; }
+void comp2_draw_text(struct gui_surface *d, const struct gui_rect *c,
+                     int32_t x, int32_t y, uint8_t role, const char *s,
+                     uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)x; (void)y; (void)role; (void)s; (void)col; (void)a;
+}
+void comp2_draw_text_ellipsized(struct gui_surface *d, const struct gui_rect *c,
+                                int32_t x, int32_t y, uint32_t mw, uint8_t role,
+                                const char *s, uint32_t col, uint8_t a) {
+    (void)d; (void)c; (void)x; (void)y; (void)mw; (void)role; (void)s;
+    (void)col; (void)a;
+}
 
 struct session_context *kernel_desktop_shell_session(void) {
     return &g_desktop_session;

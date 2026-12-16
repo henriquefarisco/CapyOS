@@ -10,9 +10,17 @@ static void term_memset(void *dst, int val, size_t len) {
   uint8_t *d = (uint8_t *)dst; for (size_t i = 0; i < len; i++) d[i] = (uint8_t)val;
 }
 
+static uint32_t terminal_inner_pad(const struct gui_window *win) {
+  return (win && win->glass_style != 0u && win->frame.width >= 320u &&
+          win->frame.height >= 160u)
+             ? 14u
+             : 0u;
+}
+
 void terminal_init(struct terminal *term, struct gui_window *win) {
   uint32_t glyph_width = FONT_GLYPH_WIDTH;
   uint32_t glyph_height = FONT_GLYPH_HEIGHT;
+  uint32_t pad = terminal_inner_pad(win);
   if (!term) return;
   term_memset(term, 0, sizeof(*term));
   term->window = win;
@@ -33,8 +41,10 @@ void terminal_init(struct terminal *term, struct gui_window *win) {
   term->echo = 1;
 
   if (win && term->font) {
-    term->cols = glyph_width ? (win->frame.width / glyph_width) : 80;
-    term->rows = glyph_height ? (win->frame.height / glyph_height) : 25;
+    uint32_t usable_w = win->frame.width > pad * 2u ? win->frame.width - pad * 2u : win->frame.width;
+    uint32_t usable_h = win->frame.height > pad * 2u ? win->frame.height - pad * 2u : win->frame.height;
+    term->cols = glyph_width ? (usable_w / glyph_width) : 80;
+    term->rows = glyph_height ? (usable_h / glyph_height) : 25;
     if (term->cols > TERM_MAX_COLS) term->cols = TERM_MAX_COLS;
     if (term->rows > TERM_MAX_ROWS) term->rows = TERM_MAX_ROWS;
   } else {
@@ -290,11 +300,20 @@ void terminal_paint(struct terminal *term) {
 
   uint32_t gw = term->font->glyph_width;
   uint32_t gh = term->font->glyph_height;
+  uint32_t pad = terminal_inner_pad(term->window);
+  uint32_t base_bg = term->window->bg_color ? term->window->bg_color : term->default_bg;
+
+  if (pad > 0u) {
+    for (uint32_t y = 0; y < s->height; y++) {
+      uint32_t *line = (uint32_t *)((uint8_t *)s->pixels + y * s->pitch);
+      for (uint32_t x = 0; x < s->width; x++) line[x] = base_bg;
+    }
+  }
 
   for (uint32_t r = 0; r < term->rows; r++) {
     for (uint32_t c = 0; c < term->cols; c++) {
-      int32_t px = (int32_t)(c * gw);
-      int32_t py = (int32_t)(r * gh);
+      int32_t px = (int32_t)(pad + c * gw);
+      int32_t py = (int32_t)(pad + r * gh);
 
       const struct terminal_cell *cell = terminal_view_cell(term, r, c);
       if (!cell) continue;
@@ -315,13 +334,26 @@ void terminal_paint(struct terminal *term) {
   }
 
   if (term->cursor_visible && term->scroll_offset == 0) {
-    int32_t cx = (int32_t)(term->cursor_x * gw);
-    int32_t cy = (int32_t)(term->cursor_y * gh + gh - 2);
-    for (uint32_t x = 0; x < gw; x++) {
-      int32_t dx = cx + (int32_t)x;
-      if (dx >= 0 && (uint32_t)dx < s->width && cy >= 0 && (uint32_t)cy < s->height) {
-        uint32_t *line = (uint32_t *)((uint8_t *)s->pixels + cy * s->pitch);
-        line[dx] = term->fg_color;
+    int32_t cx = (int32_t)(pad + term->cursor_x * gw);
+    if (pad > 0u) {
+      uint32_t ch_h = gh > 2u ? gh - 2u : gh;
+      for (uint32_t y = 0u; y < ch_h; y++) {
+        int32_t dy = (int32_t)(pad + term->cursor_y * gh + 1u + y);
+        if (dy < 0 || (uint32_t)dy >= s->height) continue;
+        uint32_t *line = (uint32_t *)((uint8_t *)s->pixels + (uint32_t)dy * s->pitch);
+        for (uint32_t x = 0u; x < gw; x++) {
+          int32_t dx = cx + (int32_t)x;
+          if (dx >= 0 && (uint32_t)dx < s->width) line[dx] = 0x00FFFFFFu;
+        }
+      }
+    } else {
+      int32_t cy = (int32_t)(term->cursor_y * gh + gh - 2);
+      for (uint32_t x = 0; x < gw; x++) {
+        int32_t dx = cx + (int32_t)x;
+        if (dx >= 0 && (uint32_t)dx < s->width && cy >= 0 && (uint32_t)cy < s->height) {
+          uint32_t *line = (uint32_t *)((uint8_t *)s->pixels + cy * s->pitch);
+          line[dx] = term->fg_color;
+        }
       }
     }
   }

@@ -145,15 +145,17 @@ static const char g_html[] =
 #endif
 
 #ifdef CAPYGFX_DESKTOP_INTERACTIVE
-#define CAPYGFX_W 640u
-#define CAPYGFX_H 480u
+#define CAPYGFX_W 860u
+#define CAPYGFX_H 580u
 #define CAPYGFX_FB_MAX_W 1920u
 #define CAPYGFX_FB_MAX_H 1080u
+#define CAPYGFX_WIN_TITLE "Navegador Capy"
 #else
 #define CAPYGFX_W 320u
 #define CAPYGFX_H 240u
 #define CAPYGFX_FB_MAX_W CAPYGFX_W
 #define CAPYGFX_FB_MAX_H CAPYGFX_H
+#define CAPYGFX_WIN_TITLE "CapyBrowser Static"
 #endif
 
 /* Etapa 7 / Slice 7.5 (alpha.304): OPT-IN interactive-desktop-launch mode. OFF
@@ -290,7 +292,7 @@ int main(int rank) {
   if (load_smoke_start_workers() != 0) fail("start load workers");
 #endif
 
-  win = capy_window_create("CapyBrowser Static", CAPYGFX_W, CAPYGFX_H);
+  win = capy_window_create(CAPYGFX_WIN_TITLE, CAPYGFX_W, CAPYGFX_H);
   if (win <= 0) fail("window_create");
 
 #if defined(CAPYGFX_DESKTOP_INTERACTIVE) && \

@@ -280,19 +280,14 @@ static uint8_t corner_sdf_cov(int32_t lx, int32_t ly, int32_t w, int32_t h,
   int32_t d2_max = (dx + 1) * (dx + 1) + (dy + 1) * (dy + 1);
   if (d2_max <= (r - 1) * (r - 1)) return 255u;
 
-  /* 4x4 supersampling scaled by 8 so centers sit at +1, +3, +5, +7. */
-  int32_t r8 = r * 8;
-  int32_t r8_sq = r8 * r8;
-  int32_t hits = 0;
-  for (int32_t sy = 0; sy < 4; ++sy) {
-    int32_t spy = dy * 8 + (sy * 2 + 1);
-    int32_t py2 = spy * spy;
-    for (int32_t sx = 0; sx < 4; ++sx) {
-      int32_t spx = dx * 8 + (sx * 2 + 1);
-      if (spx * spx + py2 <= r8_sq) hits++;
-    }
-  }
-  return (uint8_t)((hits * 255 + 8) / 16);
+  /* Q4 signed-distance fringe coverage (replaces 16-tap loop while keeping smooth AA). */
+  uint32_t cx = (uint32_t)dx * 16u + 8u;
+  uint32_t cy = (uint32_t)dy * 16u + 8u;
+  uint32_t dist_q4 = isqrt_u32(cx * cx + cy * cy);
+  int32_t sd = (int32_t)dist_q4 - (r * 16);
+  if (sd <= -8) return 255u;
+  if (sd >= 8) return 0u;
+  return (uint8_t)(((8 - sd) * 255 + 8) / 16);
 }
 
 void comp2_fill_rounded_rect(struct gui_surface *dst, const struct gui_rect *clip,
@@ -477,4 +472,144 @@ void comp2_draw_line_aa(struct gui_surface *dst, const struct gui_rect *clip,
       }
     }
   }
+}
+
+void comp2_draw_glass_rim(struct gui_surface *dst, const struct gui_rect *clip,
+                          const struct gui_rect *rect, uint32_t radius,
+                          uint32_t outer_rgb, uint8_t outer_alpha,
+                          uint8_t top_sheen_alpha) {
+  if (!dst || !dst->pixels || !rect || rect->width < 4u || rect->height < 4u)
+    return;
+  uint32_t max_r = (rect->width < rect->height ? rect->width : rect->height) / 2u;
+  if (radius > max_r) radius = max_r;
+  if (outer_alpha > 0u) {
+    comp2_stroke_rounded_rect(dst, clip, rect, radius, 1u, outer_rgb,
+                              outer_alpha);
+  }
+  if (top_sheen_alpha > 0u && rect->width > radius * 2u + 2u) {
+    uint32_t span = rect->width - radius * 2u;
+    struct gui_rect top1 = {rect->x + (int32_t)radius, rect->y + 1, span, 1u};
+    comp2_fill_rect_alpha(dst, clip, &top1, 0x00FFFFFFu, top_sheen_alpha);
+    if (rect->height >= 24u && top_sheen_alpha >= 30u) {
+      struct gui_rect top2 = {rect->x + (int32_t)radius + 1, rect->y + 2,
+                              span > 2u ? span - 2u : span, 1u};
+      comp2_fill_rect_alpha(dst, clip, &top2, 0x00FFFFFFu,
+                            (uint8_t)(top_sheen_alpha / 3u));
+    }
+  }
+}
+
+void comp2_window_glass_backdrop_params(const struct gui_window *win,
+                                        uint32_t *out_tint, uint8_t *out_alpha) {
+  const struct gui_theme_v2 *t2 = comp2_theme();
+  uint32_t tint = t2->glass_tint;
+  uint8_t alpha = t2->dark_mode ? 204u : 196u;
+  if (win && win->glass_style == CAPY_GLASS_DARK) {
+    if (win->app_plaque_id == CAPY_PLAQUE_CALCULATOR ||
+        win->app_plaque_id == CAPY_PLAQUE_CAPYAI) {
+      tint = win->bg_color ? (win->bg_color & 0x00FFFFFFu) : 0x000E262Bu;
+      alpha = 204u;
+    } else {
+      tint = win->bg_color ? (win->bg_color & 0x00FFFFFFu) : 0x000B1B26u;
+      alpha = 212u;
+    }
+  } else if (win && win->glass_style == CAPY_GLASS_LIGHT && !t2->dark_mode) {
+    tint = win->bg_color ? (win->bg_color & 0x00FFFFFFu) : 0x00EDF6F5u;
+    alpha = 198u;
+  } else if (win && win->bg_color != 0u) {
+    tint = win->bg_color & 0x00FFFFFFu;
+  }
+  if (out_tint) *out_tint = tint;
+  if (out_alpha) *out_alpha = alpha;
+}
+
+void comp2_blit_glass_window_body(struct gui_window *win,
+                                  struct gui_surface *dst,
+                                  const struct gui_rect *clip,
+                                  uint32_t title_h) {
+  const struct gui_theme_v2 *t2 = comp2_theme();
+  if (!win || !win->surface.pixels || !dst || !dst->pixels) return;
+  uint32_t w = win->frame.width;
+  uint32_t h = win->frame.height;
+  uint32_t total_h = title_h + h;
+  uint32_t corner_r = win->corner_radius;
+  if (corner_r != 0u && (w < corner_r * 2u || total_h < corner_r * 2u))
+    corner_r = 0u;
+
+  int use_glass =
+      win->focused &&
+      (win->glass_style == CAPY_GLASS_LIGHT ||
+       win->glass_style == CAPY_GLASS_DARK) &&
+      !t2->reduce_transparency && !t2->max_performance &&
+      g_metrics_v2.degradation_level < 2u;
+
+  struct gui_rect body_rect = {win->frame.x, win->frame.y, w, h};
+  struct gui_rect area;
+  if (!comp2_surface_clip(dst, clip, &body_rect, &area)) return;
+
+  if (use_glass) {
+    struct gui_rect full_box = {win->frame.x, win->frame.y - (int32_t)title_h,
+                                w, total_h};
+    uint32_t b_tint = 0u;
+    uint8_t b_alpha = 198u;
+    comp2_window_glass_backdrop_params(win, &b_tint, &b_alpha);
+    comp2_backdrop_blur_region(dst, &area, &full_box, 12u, b_tint, b_alpha,
+                               0u, 0u, corner_r);
+  }
+
+  int is_dark = (win->glass_style == CAPY_GLASS_DARK);
+  uint32_t bg_alpha = is_dark ? 156u : (t2->dark_mode ? 140u : 124u);
+  (void)comp2_tiles_blit_glass_body(
+      dst->pixels, dst->pitch / 4u, &area, win->surface.pixels,
+      win->surface.width, win->frame.x, win->frame.y, w, total_h, title_h,
+      corner_r, win->bg_color, t2->card_bg & 0x00FFFFFFu,
+      t2->sidebar_bg & 0x00FFFFFFu, t2->panel_bg & 0x00FFFFFFu, bg_alpha,
+      use_glass, is_dark);
+}
+
+void comp2_render_window_outline(struct gui_window *win,
+                                 struct gui_surface *dst,
+                                 const struct gui_rect *clip,
+                                 uint32_t title_h) {
+  const struct gui_theme_v2 *t2 = comp2_theme();
+  if (!win || !dst || !dst->pixels) return;
+  uint32_t total_w = win->frame.width;
+  uint32_t total_h = title_h + win->frame.height;
+  if (total_w == 0u || total_h == 0u) return;
+  uint32_t corner_r = win->corner_radius;
+  if (corner_r != 0u && (total_w < corner_r * 2u || total_h < corner_r * 2u))
+    corner_r = 0u;
+  if (corner_r == 0u && !win->decorated) return;
+
+  struct gui_rect bounds = {win->frame.x, win->frame.y - (int32_t)title_h,
+                            total_w, total_h};
+  if (t2->reduce_transparency || t2->max_performance) {
+    uint32_t bcol = win->focused ? t2->border_strong : t2->border_subtle;
+    if (win->border_color != 0u && !win->decorated) bcol = win->border_color;
+    comp2_stroke_rounded_rect(dst, clip, &bounds, corner_r, 1u, bcol,
+                              win->focused ? 235u : 185u);
+    return;
+  }
+
+  uint32_t rim_rgb;
+  uint8_t rim_alpha;
+  uint8_t sheen_alpha;
+  if (win->glass_style == CAPY_GLASS_DARK) {
+    rim_rgb = win->focused ? 0x009CF2F5u : 0x0048687Cu;
+    rim_alpha = win->focused ? 205u : 135u;
+    sheen_alpha = (win->app_plaque_id == CAPY_PLAQUE_TERMINAL && !t2->dark_mode)
+                      ? (win->focused ? 150u : 80u)
+                      : (win->focused ? 76u : 32u);
+  } else if (t2->dark_mode) {
+    rim_rgb = win->focused ? 0x007CE4E0u : 0x0046617Eu;
+    rim_alpha = win->focused ? 180u : 130u;
+    sheen_alpha = win->focused ? 64u : 28u;
+  } else {
+    rim_rgb = win->focused ? 0x00F2FCFCu : 0x00DCEBE9u;
+    rim_alpha = win->focused ? 220u : 155u;
+    sheen_alpha = win->focused ? 148u : 72u;
+  }
+  if (win->border_color != 0u && !win->decorated) rim_rgb = win->border_color;
+  comp2_draw_glass_rim(dst, clip, &bounds, corner_r, rim_rgb, rim_alpha,
+                       sheen_alpha);
 }

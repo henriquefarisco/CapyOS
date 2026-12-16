@@ -29,6 +29,8 @@ struct blur_cache_entry {
 };
 
 static struct blur_cache_entry g_blur_cache[BLUR_CACHE_SLOTS];
+static struct gui_rect g_blur_narrow;
+static int g_blur_narrow_on;
 static uint64_t g_blur_lru_tick = 1u;
 static uint32_t g_blur_row_a[BLUR_SCRATCH_MAX_SPAN];
 static uint32_t g_blur_row_b[BLUR_SCRATCH_MAX_SPAN];
@@ -577,7 +579,7 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
                                 uint32_t corner_radius) {
   struct gui_rect bounds;
   if (!comp2_surface_clip(dst, NULL, rect, &bounds)) return;
-
+  if (g_blur_narrow_on) bounds = g_blur_narrow;
   if (g_theme_v2.reduce_transparency || g_theme_v2.max_performance ||
       g_metrics_v2.degradation_level >= 2u || radius == 0u ||
       bounds.width > BLUR_SCRATCH_MAX_SPAN ||
@@ -589,17 +591,15 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
     }
     return;
   }
-
   uint64_t px_area = (uint64_t)bounds.width * (uint64_t)bounds.height;
   uint8_t ds_shift = 0u;
-  if (px_area >= 240000u && corner_radius == 0u) ds_shift = 3u;
+  if (px_area >= 180000u || (px_area >= 24000u && radius >= 10u)) ds_shift = 3u;
   else if (px_area >= 16000u) ds_shift = 2u;
   else if (px_area >= 4000u) ds_shift = 1u;
   uint32_t bw = (bounds.width + (1u << ds_shift) - 1u) >> ds_shift;
   uint32_t bh = (bounds.height + (1u << ds_shift) - 1u) >> ds_shift;
   if (bw == 0u) bw = 1u;
   if (bh == 0u) bh = 1u;
-
   uint64_t gen = comp2_scene_generation_get();
   int hit = 0;
   struct blur_cache_entry *slot = find_or_alloc_blur_slot(
@@ -616,6 +616,14 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
 
   if (hit) {
     g_metrics_v2.blur_cache_hits++;
+  } else if (clip && !g_blur_narrow_on &&
+             comp2_surface_clip(dst, clip, rect, &g_blur_narrow) &&
+             (uint64_t)g_blur_narrow.width * g_blur_narrow.height < px_area) {
+    g_blur_narrow_on = 1; /* partial miss: sample clip area only */
+    comp2_backdrop_blur_region(dst, clip, rect, radius, tint_rgb, tint_alpha,
+                               border_rgb, border_alpha, corner_radius);
+    g_blur_narrow_on = 0;
+    return;
   } else {
     g_metrics_v2.blur_cache_misses++;
     uint32_t sr = (radius + (1u << ds_shift) - 1u) >> ds_shift;
@@ -663,7 +671,7 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
     uint32_t t_inv = 256u - t_a;
     uint32_t t_rb_a = (tint_rgb & 0x00FF00FFu) * t_a;
     uint32_t t_g_a = ((tint_rgb >> 8) & 0xFFu) * t_a;
-    if (ds_shift == 3u && tint_alpha >= 140u) {
+    if (ds_shift >= 2u) {
       for (uint32_t i = 0u; i < bw * bh; ++i) {
         uint32_t p = slot->pixels[i];
         uint32_t out_rb = (((p & 0x00FF00FFu) * t_inv + t_rb_a) >> 8) & 0x00FF00FFu;
@@ -754,7 +762,7 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
     uint32_t sbh = slot->bh;
     int ds2_mid_done = 0;
     int32_t ds2_mid_y0 = 0, ds2_mid_y1 = 0;
-    if (slot->ds_shift == 2u) {
+    if (slot->ds_shift == 2u || slot->ds_shift == 3u) {
       int32_t area_y1 = area.y + (int32_t)area.height;
       ds2_mid_y0 = rect->y + (int32_t)r;
       if (ds2_mid_y0 < area.y) ds2_mid_y0 = area.y;
@@ -765,9 +773,15 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
           (uint32_t)(ds2_mid_y1 - ds2_mid_y0) >= 64u) {
         struct gui_rect mid_area = {area.x, ds2_mid_y0, area.width,
                                     (uint32_t)(ds2_mid_y1 - ds2_mid_y0)};
-        (void)comp2_tiles_upsample_blur_ds2(dst->pixels, pitch_px, &mid_area,
-                                            bounds.x, bounds.y, slot->pixels,
-                                            sbw, sbh);
+        if (slot->ds_shift == 3u) {
+          (void)comp2_tiles_upsample_blur_ds3(dst->pixels, pitch_px, &mid_area,
+                                              bounds.x, bounds.y, slot->pixels,
+                                              sbw, sbh);
+        } else {
+          (void)comp2_tiles_upsample_blur_ds2(dst->pixels, pitch_px, &mid_area,
+                                              bounds.x, bounds.y, slot->pixels,
+                                              sbw, sbh);
+        }
         ds2_mid_done = 1;
       }
     }
@@ -793,6 +807,40 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
         int32_t gx = area.x + (int32_t)col;
         int32_t lx = gx - rect->x;
         uint32_t sx = (uint32_t)(gx - bounds.x);
+        if (sh_ds == 3u &&
+            (row_mid || (lx >= (int32_t)r && lx + 8 <= (int32_t)(rect->width - r))) &&
+            (sx & 7u) == 0u && col + 8u <= area.width) {
+          uint32_t x0 = sx >> 3;
+          if (x0 >= sbw) x0 = sbw - 1u;
+          uint32_t x1 = (x0 + 1u < sbw) ? (x0 + 1u) : (sbw - 1u);
+          uint32_t l_rb, l_g, r_rb, r_g;
+          v_lerp_swar(s0[x0], s1[x0], ify, fy, &l_rb, &l_g);
+          v_lerp_swar(s0[x1], s1[x1], ify, fy, &r_rb, &r_g);
+          dline[gx] = l_rb | (l_g << 8);
+          dline[gx + 1] =
+              (((l_rb * 7u + r_rb) >> 3) & 0x00FF00FFu) |
+              ((((l_g * 7u + r_g) >> 3) & 0xFFu) << 8);
+          dline[gx + 2] =
+              (((l_rb * 3u + r_rb) >> 2) & 0x00FF00FFu) |
+              ((((l_g * 3u + r_g) >> 2) & 0xFFu) << 8);
+          dline[gx + 3] =
+              (((l_rb * 5u + r_rb * 3u) >> 3) & 0x00FF00FFu) |
+              ((((l_g * 5u + r_g * 3u) >> 3) & 0xFFu) << 8);
+          dline[gx + 4] =
+              (((l_rb + r_rb) >> 1) & 0x00FF00FFu) |
+              ((((l_g + r_g) >> 1) & 0xFFu) << 8);
+          dline[gx + 5] =
+              (((l_rb * 3u + r_rb * 5u) >> 3) & 0x00FF00FFu) |
+              ((((l_g * 3u + r_g * 5u) >> 3) & 0xFFu) << 8);
+          dline[gx + 6] =
+              (((l_rb + r_rb * 3u) >> 2) & 0x00FF00FFu) |
+              ((((l_g + r_g * 3u) >> 2) & 0xFFu) << 8);
+          dline[gx + 7] =
+              (((l_rb + r_rb * 7u) >> 3) & 0x00FF00FFu) |
+              ((((l_g + r_g * 7u) >> 3) & 0xFFu) << 8);
+          col += 7u;
+          continue;
+        }
         if (sh_ds == 2u &&
             (row_mid || (lx >= (int32_t)r && lx + 4 <= (int32_t)(rect->width - r))) &&
             (sx & 3u) == 0u && col + 4u <= area.width) {

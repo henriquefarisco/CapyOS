@@ -681,3 +681,182 @@ uint32_t comp2_tiles_blend_scaled(uint32_t *dst, uint32_t dst_stride_px,
                       sw, sh, x_step_q16, y_step_q16, alpha, src_skip_top);
   return 1u;
 }
+
+struct glass_body_job_args {
+  uint32_t *dst;
+  uint32_t dst_stride_px;
+  struct gui_rect stripe;
+  const uint32_t *src;
+  uint32_t src_stride_px;
+  int32_t win_x;
+  int32_t win_y;
+  uint32_t win_w;
+  uint32_t total_h;
+  uint32_t title_h;
+  uint32_t corner_r;
+  uint32_t primary_bg;
+  uint32_t c_card;
+  uint32_t c_side;
+  uint32_t c_panel;
+  uint32_t bg_alpha;
+  int use_glass;
+  int is_dark;
+};
+
+static inline int tiles_glass_dark_extra(uint32_t rgb) {
+  if ((rgb & 0x00E0C0C0u) != 0u) return 0;
+  return rgb == 0x000E1F2Eu || rgb == 0x00102226u || rgb == 0x0009101Bu ||
+         rgb == 0x000A1622u || rgb == 0x000E2328u || rgb == 0x000A222Eu ||
+         rgb == 0x00173B3Fu || rgb == 0x000B131Eu || rgb == 0x00111A24u ||
+         rgb == 0x0016212Cu || rgb == 0x000C1622u || rgb == 0x000E1624u ||
+         rgb == 0x00142F32u || rgb == 0x000B1D24u;
+}
+
+static inline uint32_t tiles_swar_blend(uint32_t d, uint32_t s, uint32_t a) {
+  uint32_t inv = 256u - a;
+  uint32_t rb =
+      (((d & 0x00FF00FFu) * inv + (s & 0x00FF00FFu) * a) >> 8) & 0x00FF00FFu;
+  uint32_t g =
+      ((((d >> 8) & 0xFFu) * inv + ((s >> 8) & 0xFFu) * a) >> 8) & 0xFFu;
+  return rb | (g << 8);
+}
+
+static void blit_glass_body_stripe(const struct glass_body_job_args *job,
+                                   int pump_service) {
+  const struct gui_rect *area = &job->stripe;
+  uint32_t r_cr = job->corner_r;
+  uint32_t w = job->win_w;
+  uint32_t th = job->total_h;
+  int has_primary = (job->primary_bg != 0u);
+  uint32_t prim = job->primary_bg & 0x00FFFFFFu;
+
+  for (uint32_t r_idx = 0u; r_idx < area->height; ++r_idx) {
+    if (pump_service && (r_idx & 31u) == 0u) comp_service_pump();
+    int32_t py = area->y + (int32_t)r_idx;
+    uint32_t row = (uint32_t)(py - job->win_y);
+    uint32_t col_start = (uint32_t)(area->x - job->win_x);
+    uint32_t win_row = row + job->title_h;
+    int check_corner =
+        (r_cr != 0u) && (win_row < r_cr || win_row + r_cr >= th);
+    uint32_t *dline =
+        job->dst + (size_t)py * job->dst_stride_px + (size_t)area->x;
+    const uint32_t *sline =
+        job->src + (size_t)row * job->src_stride_px + col_start;
+
+    if (!job->use_glass) {
+      if (!check_corner) {
+        comp2_copy_pixels_sse2(dline, sline, area->width);
+      } else {
+        for (uint32_t c = 0u; c < area->width; ++c) {
+          if (comp_window_pixel_inside(col_start + c, win_row, w, th, r_cr)) {
+            dline[c] = sline[c];
+          }
+        }
+      }
+      continue;
+    }
+
+    if (!check_corner) {
+      if (!job->is_dark) {
+        for (uint32_t c = 0u; c < area->width; ++c) {
+          uint32_t spx = sline[c] & 0x00FFFFFFu;
+          if (has_primary && spx == prim) {
+            continue;
+          }
+          if (spx == job->c_side) {
+            dline[c] = tiles_swar_blend(dline[c], spx, job->bg_alpha);
+          } else {
+            dline[c] = spx;
+          }
+        }
+      } else {
+        for (uint32_t c = 0u; c < area->width; ++c) {
+          uint32_t spx = sline[c] & 0x00FFFFFFu;
+          if (has_primary && spx == prim) continue;
+          dline[c] = tiles_glass_dark_extra(spx)
+                         ? tiles_swar_blend(dline[c], spx, job->bg_alpha)
+                         : spx;
+        }
+      }
+    } else {
+      for (uint32_t c = 0u; c < area->width; ++c) {
+        if (!comp_window_pixel_inside(col_start + c, win_row, w, th, r_cr)) {
+          continue;
+        }
+        uint32_t spx = sline[c] & 0x00FFFFFFu;
+        if (has_primary && spx == prim) continue;
+        if (!job->is_dark) {
+          dline[c] = (spx == job->c_side)
+                         ? tiles_swar_blend(dline[c], spx, job->bg_alpha)
+                         : spx;
+        } else {
+          dline[c] = tiles_glass_dark_extra(spx)
+                         ? tiles_swar_blend(dline[c], spx, job->bg_alpha)
+                         : spx;
+        }
+      }
+    }
+  }
+}
+
+#ifndef UNIT_TEST
+static struct glass_body_job_args g_glass_args[TILE_WORKERS_MAX];
+static void glass_body_worker_entry(void *arg) {
+  if (arg) blit_glass_body_stripe((const struct glass_body_job_args *)arg, 0);
+}
+#endif
+
+uint32_t comp2_tiles_blit_glass_body(
+    uint32_t *dst, uint32_t dst_stride_px, const struct gui_rect *area,
+    const uint32_t *src, uint32_t src_stride_px, int32_t win_x, int32_t win_y,
+    uint32_t win_w, uint32_t total_h, uint32_t title_h, uint32_t corner_r,
+    uint32_t primary_bg, uint32_t c_card, uint32_t c_side, uint32_t c_panel,
+    uint32_t bg_alpha, int use_glass, int is_dark) {
+  struct glass_body_job_args base = {
+      dst,     dst_stride_px, *area, src,      src_stride_px, win_x,
+      win_y,   win_w,         total_h, title_h,  corner_r,      primary_bg,
+      c_card,  c_side,        c_panel, bg_alpha, use_glass,     is_dark};
+  if (!dst || !area || !src || area->width == 0u || area->height == 0u)
+    return 0u;
+#ifndef UNIT_TEST
+  uint32_t cpus = smp_online_count();
+  if (cpus > 1u &&
+      (uint64_t)area->width * (uint64_t)area->height >= 65536u &&
+      area->height >= 64u && ensure_tile_stacks()) {
+    uint32_t stripes = cpus < TILE_WORKERS_MAX ? cpus : TILE_WORKERS_MAX;
+    if (stripes > area->height / 32u) stripes = area->height / 32u;
+    if (stripes > 1u) {
+      uint32_t dispatched = 0u;
+      uint32_t stripe_h = area->height / stripes;
+      uint32_t rem = area->height % stripes;
+      int32_t cur_y = area->y;
+      for (uint32_t i = 0u; i < stripes - 1u; ++i) {
+        uint32_t h = stripe_h + (i < rem ? 1u : 0u);
+        g_glass_args[i] = base;
+        g_glass_args[i].stripe = (struct gui_rect){area->x, cur_y, area->width, h};
+        if (scheduler_work_submit_idle_ap(&g_tile_works[i], g_tile_stacks[i],
+                                          glass_body_worker_entry,
+                                          &g_glass_args[i],
+                                          CAPY_TIER_DESKTOP_INTERACTIVE) == 0) {
+          dispatched |= (1u << i);
+          g_metrics_v2.smp_tile_jobs++;
+        } else {
+          blit_glass_body_stripe(&g_glass_args[i], 1);
+        }
+        cur_y += (int32_t)h;
+      }
+      base.stripe = (struct gui_rect){
+          area->x, cur_y, area->width,
+          (uint32_t)((area->y + (int32_t)area->height) - cur_y)};
+      blit_glass_body_stripe(&base, 1);
+      for (uint32_t i = 0u; i < stripes - 1u; ++i) {
+        if (!(dispatched & (1u << i))) continue;
+        while (!scheduler_work_done(&g_tile_works[i])) __asm__ volatile("pause");
+      }
+      return stripes;
+    }
+  }
+#endif
+  blit_glass_body_stripe(&base, 1);
+  return 1u;
+}
