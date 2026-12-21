@@ -260,7 +260,7 @@ static int media_open_slot_session(struct media_video_slot *slot,
 }
 
 int media_fetch_video_url(const struct browser_media_env *env,
-                          const char *src, size_t slen) {
+                          const char *src, size_t slen, uint32_t media_flags) {
   char url[BROWSER_NAVIGATION_URL_MAX];
   char range_hdr[48];
   struct media_video_slot *slot;
@@ -269,6 +269,10 @@ int media_fetch_video_url(const struct browser_media_env *env,
   media_copy(url, sizeof(url), src, slen);
   slot = media_vid_slot(url);
   if (!slot || (slot->url[0] != '\0' && slot->state != 0)) return 0;
+  if (slot->url[0] == '\0') {
+    slot->playing = (media_flags & CAPY_DL_MEDIA_AUTOPLAY) ? 1 : 0;
+    slot->muted = (media_flags & CAPY_DL_MEDIA_MUTED) ? 1 : 0;
+  }
   media_copy(slot->url, sizeof(slot->url), url, slen);
 
   /* Generic MediaSource buffer: blob:capy-mse/<id> (zero network request). */
@@ -460,12 +464,6 @@ int browser_media_resolve_video(void *ctx, const char *src, size_t src_len,
                                 const uint32_t **pixels, uint32_t *width,
                                 uint32_t *height, int *playing,
                                 uint32_t *frame_idx, uint32_t *frame_count) {
-static browser_media_mse_get_fn g_mse_get_fn;
-
-void browser_media_set_mse_provider(browser_media_mse_get_fn fn) {
-  g_mse_get_fn = fn;
-}
-
 #ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
   char url[BROWSER_NAVIGATION_URL_MAX];
   struct media_video_slot *slot;
@@ -497,12 +495,6 @@ void browser_media_get_video_stats(int *muted, uint32_t *elapsed_sec,
   if (muted) *muted = 0;
   if (elapsed_sec) *elapsed_sec = 0u;
   if (duration_sec) *duration_sec = 0u;
-static browser_media_mse_get_fn g_mse_get_fn;
-
-void browser_media_set_mse_provider(browser_media_mse_get_fn fn) {
-  g_mse_get_fn = fn;
-}
-
 #ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
   {
     size_t i;
@@ -519,12 +511,6 @@ void browser_media_set_mse_provider(browser_media_mse_get_fn fn) {
 }
 
 int browser_media_step_playback(uint64_t now_ms) {
-static browser_media_mse_get_fn g_mse_get_fn;
-
-void browser_media_set_mse_provider(browser_media_mse_get_fn fn) {
-  g_mse_get_fn = fn;
-}
-
 #ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
   size_t i;
   int advanced = 0;
@@ -568,12 +554,6 @@ int browser_media_click_video(const struct capy_dl *dl, int32_t mouse_x,
                               int32_t mouse_y, int32_t page_y,
                               int32_t scroll_y, uint32_t cell_w,
                               uint32_t cell_h) {
-static browser_media_mse_get_fn g_mse_get_fn;
-
-void browser_media_set_mse_provider(browser_media_mse_get_fn fn) {
-  g_mse_get_fn = fn;
-}
-
 #ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
   size_t i;
   if (!dl || cell_w == 0u || cell_h == 0u) return 0;
@@ -611,12 +591,6 @@ void browser_media_set_mse_provider(browser_media_mse_get_fn fn) {
 int browser_media_click_video_px(const struct capy_dl_px *dl,
                                  const struct capy_dl_px_node *nd,
                                  int32_t px, int32_t py, uint64_t now_ms) {
-static browser_media_mse_get_fn g_mse_get_fn;
-
-void browser_media_set_mse_provider(browser_media_mse_get_fn fn) {
-  g_mse_get_fn = fn;
-}
-
 #ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
   char url[BROWSER_NAVIGATION_URL_MAX];
   struct media_video_slot *vs;

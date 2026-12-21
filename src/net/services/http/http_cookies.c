@@ -76,22 +76,20 @@ static void trim(const char **start, const char **end) {
   *end = e;
 }
 
-static long parse_long_signed(const char *s, const char *end) {
+#define CK_LONG_MAX ((long)(~0UL >> 1))
+
+static int parse_long_signed(const char *s, const char *end, long *out) {
   long v = 0;
-  int neg = 0;
-  int any = 0;
-  if (s < end && (*s == '-' || *s == '+')) {
-    neg = (*s == '-');
-    s++;
+  int neg = s < end && *s == '-';
+  if (neg) s++;
+  if (s == end) return 0;
+  while (s < end) {
+    int digit = *s++ - '0';
+    if (digit < 0 || digit > 9) return 0;
+    v = v > (CK_LONG_MAX - digit) / 10 ? CK_LONG_MAX : v * 10 + digit;
   }
-  while (s < end && *s >= '0' && *s <= '9') {
-    v = v * 10 + (*s - '0');
-    if (v > 0x7FFFFFFFL) v = 0x7FFFFFFFL;
-    s++;
-    any = 1;
-  }
-  if (!any) return 0x7FFFFFFFL; /* sentinel: caller treats as "no value" via flag */
-  return neg ? -v : v;
+  *out = neg ? -v : v;
+  return 1;
 }
 
 static int host_is_ip_literal(const char *host) {
@@ -134,7 +132,8 @@ int http_cookie_path_match(const char *req_path, const char *cookie_path) {
   if (!req_path || !cookie_path) return 0;
   if (req_path[0] == '\0') req_path = "/";
   if (cookie_path[0] == '\0') cookie_path = "/";
-  lr = s_len(req_path);
+  /* capy_url_parse retains the query in the HTTP request target. */
+  for (lr = 0; req_path[lr] && req_path[lr] != '?' && req_path[lr] != '#'; lr++) {}
   lc_ = s_len(cookie_path);
   {
     size_t i;
@@ -151,24 +150,16 @@ int http_cookie_path_match(const char *req_path, const char *cookie_path) {
 
 /* ---- default path (RFC 6265 5.1.4) --------------------------------------- */
 
-static void default_path(const char *req_path, char *out, size_t cap) {
+static int default_path(const char *req_path, char *out, size_t cap) {
   size_t i, last_slash = 0;
-  int seen = 0;
-  if (!req_path || req_path[0] != '/') {
-    s_copy(out, "/", cap);
-    return;
+  if (req_path && req_path[0] == '/') {
+    for (i = 0; req_path[i] && req_path[i] != '?' && req_path[i] != '#'; i++)
+      if (req_path[i] == '/') last_slash = i;
   }
-  for (i = 0; req_path[i]; i++) {
-    if (req_path[i] == '/') {
-      last_slash = i;
-      seen = 1;
-    }
-  }
-  if (!seen || last_slash == 0) {
-    s_copy(out, "/", cap);
-    return;
-  }
-  copy_range(out, cap, req_path, last_slash, 0);
+  if (last_slash >= cap) return 0;
+  if (last_slash == 0) s_copy(out, "/", cap);
+  else copy_range(out, cap, req_path, last_slash, 0);
+  return 1;
 }
 
 /* ---- Set-Cookie parsing -------------------------------------------------- */
@@ -202,7 +193,9 @@ int http_cookie_parse_set_cookie(const char *set_cookie, const char *req_host,
   ve = semi;
   trim(&ns, &ne);
   trim(&vs, &ve);
-  if (ne <= ns) return 0; /* empty name */
+  if (ne <= ns || (size_t)(ne - ns) >= sizeof(out->name) ||
+      (size_t)(ve - vs) >= sizeof(out->value) ||
+      s_len(req_host) >= sizeof(out->domain)) return 0;
   copy_range(out->name, sizeof(out->name), ns, (size_t)(ne - ns), 0);
   copy_range(out->value, sizeof(out->value), vs, (size_t)(ve - vs), 0);
 
@@ -214,7 +207,6 @@ int http_cookie_parse_set_cookie(const char *set_cookie, const char *req_host,
     for (i = 0; out->domain[i]; i++) out->domain[i] = lc(out->domain[i]);
   }
   out->host_only = 1;
-  default_path(req_path, out->path, sizeof(out->path));
   out->expires = 0; /* session */
   out->secure = 0;
   out->http_only = 0;
@@ -243,10 +235,11 @@ int http_cookie_parse_set_cookie(const char *set_cookie, const char *req_host,
     trim(&avs, &ave);
 
     if (ci_eq_range("Max-Age", as, (size_t)(ae - as))) {
-      long v = parse_long_signed(avs, ave);
-      if (!(avs == ave)) { /* had a value */
+      long v;
+      if (parse_long_signed(avs, ave, &v)) {
         have_maxage = 1;
-        out->expires = (v <= 0) ? (now - 1) : (now + v); /* <=0 -> expired */
+        /* Zero is reserved for session cookies, including when now == 1. */
+        out->expires = v <= 0 ? -1 : now > CK_LONG_MAX - v ? CK_LONG_MAX : now + v;
       }
     } else if (ci_eq_range("Expires", as, (size_t)(ae - as)) && !have_maxage) {
       char datebuf[64];
@@ -287,19 +280,22 @@ int http_cookie_parse_set_cookie(const char *set_cookie, const char *req_host,
       }
       {
         long d = http_cache_parse_date(norm);
-        if (d >= 0) out->expires = d; /* else leave as session */
+        if (d >= 0) out->expires = d == 0 ? -1 : d;
       }
     } else if (ci_eq_range("Domain", as, (size_t)(ae - as))) {
       /* strip a single leading '.' */
       if (avs < ave && *avs == '.') avs++;
       if (avs < ave) {
+        if ((size_t)(ave - avs) >= sizeof(out->domain)) return 0;
         copy_range(out->domain, sizeof(out->domain), avs,
                    (size_t)(ave - avs), 1 /* lower */);
         out->host_only = 0;
       }
     } else if (ci_eq_range("Path", as, (size_t)(ae - as))) {
-      if (avs < ave && *avs == '/')
+      if (avs < ave && *avs == '/') {
+        if ((size_t)(ave - avs) >= sizeof(out->path)) return 0;
         copy_range(out->path, sizeof(out->path), avs, (size_t)(ave - avs), 0);
+      }
     } else if (ci_eq_range("Secure", as, (size_t)(ae - as))) {
       out->secure = 1;
     } else if (ci_eq_range("HttpOnly", as, (size_t)(ae - as))) {
@@ -322,6 +318,8 @@ int http_cookie_parse_set_cookie(const char *set_cookie, const char *req_host,
     p = semi + 1;
   }
 
+  if (!out->path[0] && !default_path(req_path, out->path, sizeof(out->path)))
+    return 0;
   /* RFC 6265bis: SameSite=None MUST carry Secure or be rejected. */
   if (saw_samesite_none && !out->secure) return 0;
 
@@ -616,7 +614,8 @@ static int ck_read_field(const char *buf, size_t len, size_t *pos, char *dst,
                          size_t cap, char delim) {
   size_t i = 0u;
   while (*pos < len && buf[*pos] != delim && buf[*pos] != '\n') {
-    if (i + 1u < cap) dst[i++] = buf[*pos];
+    if (i + 1u >= cap) return 0;
+    dst[i++] = buf[*pos];
     (*pos)++;
   }
   if (i < cap) dst[i] = '\0';
@@ -649,8 +648,8 @@ size_t http_cookie_jar_deserialize(struct http_cookie_jar *j, const char *buf,
       continue;
     }
     if (!c.name[0] || !c.domain[0] || !c.path[0]) continue;
-    c.expires = parse_long_signed(fexp, fexp + s_len(fexp));
-    if (c.expires == 0x7FFFFFFFL || c.expires <= 0 || c.expires <= now)
+    if (!parse_long_signed(fexp, fexp + s_len(fexp), &c.expires) ||
+        c.expires <= 0 || c.expires <= now)
       continue;
     c.host_only = (fho[0] == '1');
     c.secure = (fsec[0] == '1');

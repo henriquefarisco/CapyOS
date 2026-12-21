@@ -3994,7 +3994,7 @@ $(TEST_BROWSER_E2E_BIN): $(TEST_BROWSER_E2E_CORE_SRCS) $(TEST_BROWSER_E2E_NET_SR
 	done
 	@for f in $(TEST_BROWSER_E2E_NET_SRCS); do \
 		base=$$(basename "$$f" .c); \
-		$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capybrowse -c "$$f" -o "$(BUILD)/tests/browser_e2e_objs/net_$${base}.o" || exit 1; \
+		$(HOST_CC) $(HOST_CFLAGS) -DCAPYOS_HTTP_CLIENT_EX -Iuserland/bin/capybrowse -c "$$f" -o "$(BUILD)/tests/browser_e2e_objs/net_$${base}.o" || exit 1; \
 	done
 	$(HOST_CC) -o $@ $(BUILD)/tests/browser_e2e_objs/*.o
 

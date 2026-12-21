@@ -167,6 +167,12 @@ int browser_fetch_stream(struct browser_fetch_ctx *ctx, const char *url,
                          browser_fetch_stream_fn on_chunk, void *chunk_ctx,
                          struct http_response *resp);
 
+/* Serialize a web origin for storage, clearing output on error. */
+int browser_fetch_origin(const char *url, char *out, size_t cap);
+
+/* Compare parsed (scheme, host, port) tuples, rejecting invalid origins. */
+int browser_fetch_same_origin(const char *a, const char *b);
+
 /* Check CORS Access-Control-Allow-Origin for a JS fetch/XHR response. */
 int browser_fetch_cors_allowed(const struct browser_fetch_ctx *ctx,
                                const char *target_url,

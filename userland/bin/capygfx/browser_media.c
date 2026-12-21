@@ -222,6 +222,7 @@ static void media_seed_video_states(const struct capy_dl *dl,
     if (vs->url[0] == '\0')
       media_copy(vs->url, sizeof(vs->url), url, nd->url_len);
     want_play = (nd->media_flags & CAPY_DL_MEDIA_AUTOPLAY) ? 1 : 0;
+    vs->muted = (nd->media_flags & CAPY_DL_MEDIA_MUTED) ? 1 : 0;
     if (dom && nd->dom_node != CAPY_DOM_NONE && nd->dom_node < dom->node_count) {
       size_t soff = 0u, slen = 0u;
       const struct capy_dom_node *dn = &dom->nodes[nd->dom_node];
@@ -438,7 +439,8 @@ int browser_media_prefetch_step_px(const struct browser_media_env *env,
       if (nd->kind == CAPY_DL_PX_VIDEO && nd->url_len > 0u &&
           nd->url_off <= dl_px->string_len &&
           nd->url_len <= dl_px->string_len - nd->url_off &&
-          media_fetch_video_url(env, dl_px->strings + nd->url_off, nd->url_len))
+          media_fetch_video_url(env, dl_px->strings + nd->url_off, nd->url_len,
+                                nd->media_flags))
         return 1;
 #else
       (void)nd;
@@ -494,7 +496,8 @@ int browser_media_prefetch_step_px(const struct browser_media_env *env,
     if (nd->kind == CAPY_DL_VIDEO && nd->url_len > 0u &&
         nd->url_off <= dl->string_len &&
         nd->url_len <= dl->string_len - nd->url_off) {
-      if (media_fetch_video_url(env, dl->strings + nd->url_off, nd->url_len))
+      if (media_fetch_video_url(env, dl->strings + nd->url_off, nd->url_len,
+                                nd->media_flags))
         return 1;
     }
 #else

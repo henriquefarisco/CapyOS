@@ -65,6 +65,35 @@ static void test_build_url(void) {
   CHECK(browser_fetch_build_url(NULL, buf, sizeof(buf)) == -1, "NULL req -> -1");
 }
 
+static void test_origin_and_cors(void) {
+  static struct browser_fetch_ctx ctx;
+  struct http_response r = {0};
+  struct http_request q;
+  char buf[64];
+  const char *cross = "https://auth.test:8443/api";
+  browser_fetch_init(&ctx);
+  browser_fetch_set_document_context(&ctx, "https://Auth.Test:443/page", NULL);
+  CHECK(browser_fetch_origin(ctx.page_url, buf, sizeof(buf)) &&
+        !strcmp(buf, "https://auth.test"), "canonical HTTP origin");
+  CHECK(!browser_fetch_origin(ctx.page_url, buf, 10) && !buf[0],
+        "short origin output fails closed");
+  CHECK(browser_fetch_cors_allowed(&ctx, "https://auth.test/api", &r) &&
+        !browser_fetch_cors_allowed(&ctx, cross, &r), "CORS considers ports");
+  r.header_count = 1;
+  strcpy(r.headers[0].name, "Access-Control-Allow-Origin");
+  strcpy(r.headers[0].value, "https://auth.test");
+  CHECK(browser_fetch_cors_allowed(&ctx, cross, &r), "exact CORS origin accepted");
+  r.headers[1] = r.headers[0];
+  r.header_count++;
+  CHECK(!browser_fetch_cors_allowed(&ctx, cross, &r), "duplicate ACAO rejected");
+  mk_req(&q, 1, "auth.test", 80, "/");
+  CHECK(browser_fetch_build_url(&q, buf, sizeof(buf)) > 0 &&
+        !strcmp(buf, "https://auth.test:80/"), "HTTPS preserves explicit :80");
+  mk_req(&q, 0, "auth.test", 443, "/");
+  CHECK(browser_fetch_build_url(&q, buf, sizeof(buf)) > 0 &&
+        !strcmp(buf, "http://auth.test:443/"), "HTTP preserves explicit :443");
+}
+
 /* === fill_request (capy_url_parse bridge) =================== */
 
 static void test_fill_request(void) {
@@ -418,6 +447,7 @@ static void test_wire_response_truncation_gate(void) {
 int run_browser_fetch_tests(void) {
   g_failures = 0;
   test_build_url();
+  test_origin_and_cors();
   test_fill_request();
   test_multifetch_cache_short_circuit();
   test_cookie_rides_along();

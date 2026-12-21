@@ -16,6 +16,7 @@
 #endif
 
 #define RT_STORAGE_ORIGINS 32u
+#define RT_STORAGE_ORIGIN_MAX 272u
 #define RT_STORAGE_KEYS 128u
 #define RT_STORAGE_KEY_MAX 48u
 #define RT_STORAGE_VAL_MAX 2048u
@@ -30,7 +31,7 @@ struct rt_kv {
 
 struct rt_origin_store {
   uint8_t used;
-  char origin[96];
+  char origin[RT_STORAGE_ORIGIN_MAX];
   struct rt_kv local[RT_STORAGE_KEYS];
   struct rt_kv session[RT_STORAGE_KEYS];
 };
@@ -39,6 +40,9 @@ static struct rt_origin_store *g_stores;
 static int g_stores_loaded;
 #if !RTS_HOST_BUILD
 static char g_storage_io_buf[65536];
+static char g_storage_parse_origin[RT_STORAGE_ORIGIN_MAX];
+static char g_storage_parse_key[RT_STORAGE_KEY_MAX];
+static char g_storage_parse_val[RT_STORAGE_VAL_MAX];
 #endif
 
 static void rts_copy(char *dst, size_t cap, const char *src) {
@@ -59,14 +63,12 @@ static int rts_eq(const char *a, const char *b) {
   return a[i] == b[i];
 }
 
-#if !RTS_HOST_BUILD
 static size_t rts_strlen(const char *s) {
   size_t n = 0u;
   if (!s) return 0u;
   while (s[n]) n++;
   return n;
 }
-#endif
 
 static struct rt_origin_store *rts_ensure_stores(void) {
   if (g_stores) return g_stores;
@@ -101,32 +103,37 @@ void browser_rt_storage_load_disk(void) {
     (void)capy_close(fd);
     buf[len] = '\0';
     while (pos < len) {
-      char origin[96], key[RT_STORAGE_KEY_MAX], val[RT_STORAGE_VAL_MAX];
+      char *origin = g_storage_parse_origin;
+      char *key = g_storage_parse_key;
+      char *val = g_storage_parse_val;
       size_t oi = 0u, ki = 0u, vi = 0u, s, k;
+      int overflow = 0;
       while (pos < len && buf[pos] != '\t' && buf[pos] != '\n') {
-        if (oi + 1u < sizeof(origin)) origin[oi++] = buf[pos];
+        if (oi + 1u < RT_STORAGE_ORIGIN_MAX) origin[oi++] = buf[pos];
+        else overflow = 1;
         pos++;
       }
       origin[oi] = '\0';
-      if (pos >= len || buf[pos] != '\t') {
+      if (overflow || pos >= len || buf[pos] != '\t') {
         while (pos < len && buf[pos] != '\n') pos++;
-        pos++;
+        if (pos < len) pos++;
         continue;
       }
       pos++;
       while (pos < len && buf[pos] != '\t' && buf[pos] != '\n') {
-        if (ki + 1u < sizeof(key)) key[ki++] = buf[pos];
+        if (ki + 1u < RT_STORAGE_KEY_MAX) key[ki++] = buf[pos];
+        else overflow = 1;
         pos++;
       }
       key[ki] = '\0';
-      if (pos >= len || buf[pos] != '\t') {
+      if (overflow || pos >= len || buf[pos] != '\t') {
         while (pos < len && buf[pos] != '\n') pos++;
-        pos++;
+        if (pos < len) pos++;
         continue;
       }
       pos++;
       while (pos < len && buf[pos] != '\n') {
-        if (vi + 1u < sizeof(val)) val[vi++] = buf[pos];
+        if (vi + 1u < RT_STORAGE_VAL_MAX) val[vi++] = buf[pos];
         pos++;
       }
       val[vi] = '\0';
@@ -192,8 +199,9 @@ static void rts_save_disk(int privacy_strict) {
 }
 
 static struct rt_origin_store *rts_get_store(const char *origin, int create) {
-  size_t i;
-  if (!origin || !origin[0] || !rts_ensure_stores()) return NULL;
+  size_t i, olen = rts_strlen(origin);
+  if (olen == 0u || olen >= RT_STORAGE_ORIGIN_MAX || !rts_ensure_stores())
+    return NULL;
   for (i = 0u; i < RT_STORAGE_ORIGINS; ++i)
     if (g_stores[i].used && rts_eq(g_stores[i].origin, origin)) return &g_stores[i];
   if (!create) return NULL;
@@ -204,7 +212,7 @@ static struct rt_origin_store *rts_get_store(const char *origin, int create) {
       return &g_stores[i];
     }
   }
-  return &g_stores[0];
+  return NULL;
 }
 
 int browser_rt_storage_get(const char *origin, int is_session, const char *key,

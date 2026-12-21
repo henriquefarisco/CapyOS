@@ -368,10 +368,10 @@ int browser_app_build_page(uint32_t page_width, uint32_t page_height) {
   browser_rt_reset();
   g_app.pending_redirect[0] = '\0';
 
-  if (capy_page_render((const char *)g_app.navigation.body,
-                       g_app.navigation.body_len, NULL, 0u,
-                       g_app.navigation.current_url, viewport,
-                       g_app.page) != CAPY_PAGE_OK)
+  /* Discovery needs only a parsed DOM, not a throwaway layout/display list. */
+  if (capy_html_parse_mode((const char *)g_app.navigation.body,
+                           g_app.navigation.body_len, &g_app.page->dom, 1) !=
+      CAPY_DOM_OK)
     return -1;
   if (browser_resources_discover(&g_app.page->dom, g_app.navigation.current_url,
                                  g_app.resources) != 0)
@@ -395,10 +395,10 @@ int browser_app_build_page(uint32_t page_width, uint32_t page_height) {
   }
   capy_yield();
 
-  if (capy_page_render((const char *)g_app.navigation.body,
-                       g_app.navigation.body_len, g_app.css, g_app.css_len,
-                       g_app.navigation.current_url, viewport,
-                       g_app.page) != CAPY_PAGE_OK)
+  if (capy_page_render_for_runtime(
+          (const char *)g_app.navigation.body, g_app.navigation.body_len,
+          g_app.css, g_app.css_len, g_app.navigation.current_url, viewport,
+          g_app.page) != CAPY_PAGE_OK)
     return -1;
 
   (void)browser_rt_start_page(g_app.page, g_app.resources, &g_app.fetch,

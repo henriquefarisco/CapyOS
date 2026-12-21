@@ -70,6 +70,7 @@ int browser_resources_discover(const struct capy_dom_doc *dom,
 
   for (i = 0u; i < dom->node_count; ++i) {
     const struct capy_dom_node *node = &dom->nodes[i];
+    if (capy_dom_in_template(dom, i)) continue;
     if (node->type == CAPY_DOM_TEXT && node->parent < dom->node_count &&
         strcmp(dom->nodes[node->parent].name, "style") == 0) {
       if (node->text_off <= dom->string_len &&

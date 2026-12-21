@@ -85,7 +85,7 @@ void media_video_slot_reset(void *slot_ptr);
 #ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
 struct media_video_slot *media_vid_slot(const char *url);
 int media_fetch_video_url(const struct browser_media_env *env,
-                          const char *src, size_t slen);
+                          const char *src, size_t slen, uint32_t media_flags);
 int media_fetch_audio_url(const struct browser_media_env *env,
                           struct media_video_slot *slot);
 int media_step_stream_slots(const struct browser_media_env *env);

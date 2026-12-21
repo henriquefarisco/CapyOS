@@ -10,6 +10,7 @@
  */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "browser_app_runtime.h"
@@ -25,22 +26,9 @@
 #include "net/http_privacy.h"
 #include "page_render.h"
 
-/* Host stub for offline E2E test (no live sockets required). */
-struct capy_http_header;
-struct capy_http_response;
-int capy_http_get_with_headers(const char *url,
-                               const struct capy_http_header *req_headers,
-                               int req_header_count, uint8_t *body_buf,
-                               size_t body_buf_cap,
-                               struct capy_http_response *out) {
-  (void)url;
-  (void)req_headers;
-  (void)req_header_count;
-  (void)body_buf;
-  (void)body_buf_cap;
-  (void)out;
-  return -1;
-}
+/* CapyBrowser and capylibc-net have distinct URL parsers. */
+#undef capy_url_parse
+#include "capylibc-net/capy_net.h"
 
 static int g_checks = 0;
 static int g_failures = 0;
@@ -63,6 +51,118 @@ static struct browser_download_manager g_dl;
 static struct browser_form_state g_forms;
 static char g_html[65536];
 static uint32_t g_fb[640u * 400u];
+
+/* Offline transport for the actual extended HTTP request builder. */
+static int g_redirect, g_requests, g_other_port, g_allow;
+int capy_http_exchange(const char *url, const struct capy_http_request_opts *opts,
+                       uint8_t *buf, size_t cap, struct capy_http_response *out) {
+  int i, cors_mode = 0, origin = 0;
+  if (!g_redirect || !buf || cap < 2u) return -1;
+  ++g_requests;
+  memset(out, 0, sizeof(*out));
+  for (i = 0; i < opts->header_count; i++) {
+    const struct capy_http_header *h = &opts->headers[i];
+    if (!strcmp(h->name, "Sec-Fetch-Mode") && !strcmp(h->value, "cors"))
+      cors_mode = 1;
+    if (!strcmp(h->name, "Origin") && !strcmp(h->value, "https://auth.test"))
+      origin = 1;
+  }
+  CHECK(cors_mode, "JS requests consistently use cors mode");
+  if (g_requests == 1 || g_redirect == 307 || g_redirect == 308) {
+    CHECK(!strcmp(opts->method, "POST") && opts->body_len == 3 &&
+          !memcmp(opts->body, "a=b", 3) && opts->content_type && origin,
+          "POST retains body, content type and origin");
+  } else {
+    CHECK(!strcmp(opts->method, "GET") && !opts->body && !opts->body_len &&
+          !opts->content_type, "redirect GET drops request body and type");
+  }
+  if (g_requests == 1) {
+    CHECK(!strcmp(url, "https://auth.test/login?next=/target"),
+          "relative POST resolved against current document");
+    out->status_code = g_redirect;
+    strcpy(out->location, g_other_port ? "https://auth.test:8443/dashboard?ok"
+                                       : "/dashboard?ok");
+    out->header_count = 1;
+    strcpy(out->headers[0].name, "Set-Cookie");
+    strcpy(out->headers[0].value, "S=abc; HttpOnly; Path=/dashboard");
+    return 0;
+  }
+  CHECK(g_requests == 2, "single redirect");
+  CHECK(!strcmp(url, g_other_port ? "https://auth.test:8443/dashboard?ok"
+                                  : "https://auth.test/dashboard?ok"),
+        "redirect reaches dashboard");
+  if (g_other_port) {
+    CHECK(!opts->cookie_header && origin, "cross-port fetch omits credentials");
+    strcpy(out->headers[0].name, "Set-Cookie");
+    strcpy(out->headers[0].value, "ignored=1; Path=/");
+    out->header_count = 1;
+    if (g_allow) {
+      strcpy(out->headers[1].name, "Access-Control-Allow-Origin");
+      strcpy(out->headers[1].value, "https://auth.test");
+      out->header_count++;
+    }
+  } else {
+    CHECK(opts->cookie_header && !strcmp(opts->cookie_header, "S=abc"),
+          "redirect carries the scoped session cookie");
+  }
+  out->status_code = 200;
+  out->body_len = 2;
+  memcpy(buf, "ok", 2);
+  return 0;
+}
+
+int capy_http_download_stream(const char *url,
+                              const struct capy_http_request_opts *opts,
+                              capy_http_stream_write_fn on_chunk,
+                              void *ctx, struct capy_http_response *out) {
+  (void)url; (void)opts; (void)on_chunk; (void)ctx; (void)out;
+  return -1;
+}
+
+static int run_script_page(const char *url, const char *html) {
+  char redir[256];
+  browser_rt_reset();
+  browser_fetch_set_document_context(&g_fetch, url, NULL);
+  CHECK(capy_page_render_for_runtime(html, strlen(html), NULL, 0u, url, 80,
+                                     &g_page) == CAPY_PAGE_OK, "test page parses");
+  (void)browser_resources_discover(&g_page.dom, url, &g_res);
+  return browser_rt_start_page(&g_page, &g_res, &g_fetch, &g_resp, url, 1,
+                               0, 100L, 640u, 400u, redir, sizeof(redir));
+}
+
+static void test_session_redirects(void) {
+  const char *script = "<body><script>const x=new XMLHttpRequest();"
+      "x.open('POST','/login?next=/target');"
+      "x.setRequestHeader('Content-Type','application/x-www-form-urlencoded');"
+      "x.send('a=b'); if(x.status===200 && x.responseText==='ok')"
+      "location.href='/success';</script></body>";
+  const int statuses[] = {301,302,303,307,308,302,302,307};
+  for (size_t i = 0; i < sizeof(statuses)/sizeof(statuses[0]); i++) {
+    browser_fetch_init(&g_fetch);
+    g_requests = 0;
+    g_redirect = statuses[i];
+    g_other_port = i >= 5;
+    g_allow = i == 6;
+    CHECK(run_script_page("https://auth.test/", script) == (!g_other_port || g_allow),
+          "only permitted dashboard response visible to JS");
+    CHECK(g_requests == (i == 7 ? 1 : 2), "cross-origin POST replay blocked");
+    CHECK(g_fetch.session.jar.set_count == 1, "only same-origin cookies accepted once");
+  }
+  g_redirect = 0;
+  browser_fetch_init(&g_fetch);
+  (void)run_script_page("https://auth.test/",
+      "<script>sessionStorage.setItem('k','yes');</script>");
+  script = "<script>if(sessionStorage.getItem('k')==='yes')"
+           "location.href='/found';</script>";
+  CHECK(!run_script_page("https://auth.test:8443/", script),
+        "another port has isolated session storage");
+  CHECK(run_script_page("https://auth.test:443/", script),
+        "default port shares the original session storage");
+  browser_rt_reset();
+  free(g_fetch.fetch_body);
+  g_fetch.fetch_body = NULL;
+  g_fetch.fetch_body_cap = 0;
+}
 
 static void test_start_page_and_search_form(void) {
   size_t len;
@@ -394,12 +494,90 @@ static void test_video_element_and_capy_link_security(void) {
         "external origin cannot emit capy:// action links");
 }
 
+static void test_contenteditable_and_storage_limits(void) {
+  static struct capy_dl_px dl;
+  const char *html =
+      "<body><div id='doc' contenteditable='true'>Texto.</div>"
+      "<script>"
+      "document.getElementById('doc').addEventListener('input', function() {"
+      "  if (this.textContent.indexOf('capy43') >= 0) location.href = '/edited';"
+      "});"
+      "</script></body>";
+  char redir[256], txt[128], origin[48], val[32];
+  size_t body_idx, doc_idx, i;
+  extern int browser_rt_storage_get(const char *origin, int is_session,
+                                    const char *key, char *out_val,
+                                    size_t out_cap);
+  extern void browser_rt_storage_set(const char *origin, int is_session,
+                                     int privacy_strict, const char *key,
+                                     const char *val);
+  g_redirect = 0;
+  browser_fetch_init(&g_fetch);
+  CHECK(run_script_page("https://editor.test/", html) == 0,
+        "editor page initializes without redirect");
+  body_idx = capy_dom_query_selector(&g_page.dom, "body", 4u);
+  doc_idx = capy_dom_find_by_id(&g_page.dom, "doc", 3u);
+  memset(&dl, 0, sizeof(dl));
+  dl.nodes[0].kind = CAPY_DL_PX_RECT;
+  dl.nodes[0].dom_node = body_idx;
+  dl.nodes[0].x = 0; dl.nodes[0].y = 0; dl.nodes[0].w = 640; dl.nodes[0].h = 400;
+  dl.nodes[1].kind = CAPY_DL_PX_RECT;
+  dl.nodes[1].dom_node = doc_idx;
+  dl.nodes[1].x = 20; dl.nodes[1].y = 80; dl.nodes[1].w = 400; dl.nodes[1].h = 200;
+  dl.nodes[2].kind = CAPY_DL_PX_RECT;
+  dl.nodes[2].dom_node = body_idx;
+  dl.nodes[2].has_clip = 1;
+  dl.nodes[2].clip_x = 0; dl.nodes[2].clip_y = 0; dl.nodes[2].clip_w = 10; dl.nodes[2].clip_h = 10;
+  dl.nodes[2].x = 0; dl.nodes[2].y = 0; dl.nodes[2].w = 640; dl.nodes[2].h = 400;
+  dl.node_count = 3u;
+  redir[0] = '\0';
+  CHECK(browser_rt_dispatch_mouse_px(&g_page, "https://editor.test/", 640u,
+                                     "click", 100, 120, 0u, 0, 8u, 16u, 0, &dl,
+                                     redir, sizeof(redir)) >= 0,
+        "click hits nested contenteditable div despite ancestor body and clipped overlay");
+  const uint32_t keys[] = {'c', 'a', 'p', 'y', '4', '2', '\b', '3'};
+  int saw_redirect = 0;
+  for (i = 0u; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+    int rc = browser_rt_dispatch_key(&g_page, "https://editor.test/", 640u,
+                                     "keydown", keys[i], redir, sizeof(redir));
+    if (rc == 2 && strcmp(redir, "https://editor.test/edited") == 0)
+      saw_redirect = 1;
+  }
+  capy_dom_get_text(&g_page.dom, doc_idx, txt, sizeof(txt));
+  CHECK(strcmp(txt, "Texto.capy43") == 0 && saw_redirect == 1,
+        "typing capy42 + backspace + 3 updates contenteditable and fires input");
+
+  /* Storage capacity overflow and oversized origins must fail closed. */
+  browser_rt_storage_set("https://slot0.test", 0, 0, "owner", "slot0");
+  for (i = 0u; i < 40u; ++i) {
+    snprintf(origin, sizeof(origin), "https://o%zu.test", i);
+    browser_rt_storage_set(origin, 0, 0, "k", "other");
+  }
+  CHECK(browser_rt_storage_get("https://slot0.test", 0, "owner", val, sizeof(val)) == 1 &&
+        strcmp(val, "slot0") == 0 &&
+        browser_rt_storage_get("https://slot0.test", 0, "k", val, sizeof(val)) == 0,
+        "origin table overflow never overwrites slot 0");
+  {
+    char huge[300];
+    huge[0] = 'h'; huge[1] = 't'; huge[2] = 't'; huge[3] = 'p';
+    huge[4] = ':'; huge[5] = '/'; huge[6] = '/';
+    memset(huge + 7, 'a', sizeof(huge) - 8);
+    huge[sizeof(huge) - 1] = '\0';
+    browser_rt_storage_set(huge, 0, 0, "k", "bad");
+    CHECK(browser_rt_storage_get(huge, 0, "k", val, sizeof(val)) == 0,
+          "oversized origin fails closed");
+  }
+  browser_rt_reset();
+}
+
 int main(void) {
   test_start_page_and_search_form();
   test_generic_redirect_resolution_and_security();
   test_capy_games_canvas_e2e();
   test_meta_and_js_redirects();
   test_video_element_and_capy_link_security();
+  test_session_redirects();
+  test_contenteditable_and_storage_limits();
   printf("test_browser_interactive_e2e: %d checks, %d failures\n", g_checks,
          g_failures);
   return g_failures == 0 ? 0 : 1;

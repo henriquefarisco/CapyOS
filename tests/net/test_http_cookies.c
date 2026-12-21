@@ -100,6 +100,31 @@ static void test_parse_attrs(void) {
         "leading-dot Domain stripped");
 }
 
+static void test_redirect_cookie_boundaries(void) {
+  struct http_cookie c;
+  char data[HTTP_COOKIE_VALUE_MAX + 3u];
+  memset(data, 'x', sizeof(data));
+  data[1] = '=';
+  data[sizeof(data) - 1u] = '\0';
+  CHECK(!http_cookie_parse_set_cookie(data, "auth.test", "/", 10, &c),
+        "oversize value rejected without truncation");
+  CHECK(http_cookie_parse_set_cookie("S=1", "auth.test",
+          "/app/login?next=/account/home", 10, &c) && !strcmp(c.path, "/app"),
+        "query slashes ignored for default cookie scope");
+  CHECK(http_cookie_path_match("/app?ok=1", "/app"),
+        "exact cookie path matches regardless of query");
+  CHECK(http_cookie_parse_set_cookie("S=2; Max-Age=0", "auth.test", "/", 1, &c) &&
+        c.expires < 0, "deletion at t=1 does not create a session cookie");
+  CHECK(http_cookie_parse_set_cookie("S=2; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+        "auth.test", "/", 10, &c) && c.expires < 0,
+        "Unix epoch expiration means deletion");
+  CHECK(http_cookie_parse_set_cookie("S=2; Max-Age=1x", "auth.test", "/", 10, &c) &&
+        c.expires == 0, "malformed max-age ignored");
+  CHECK(http_cookie_parse_set_cookie("S=2; Max-Age=99999999999999999999999999",
+        "auth.test", "/", 10, &c) && c.expires > 10,
+        "oversized max-age saturates safely");
+}
+
 static void test_domain_reject(void) {
   struct http_cookie c;
   /* Domain that does not domain-match the request host is rejected. */
@@ -370,6 +395,7 @@ int run_http_cookies_tests(void) {
   g_failures = 0;
   test_parse_basic();
   test_parse_attrs();
+  test_redirect_cookie_boundaries();
   test_domain_reject();
   test_match_rules();
   test_jar_send_and_order();

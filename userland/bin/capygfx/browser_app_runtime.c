@@ -56,7 +56,8 @@ struct rt_ctx {
   struct http_response *scratch_resp;
   int page_secure;
   long now_ticks;
-  char origin[96];
+  char origin[HTTP_MAX_HOST + 16u];
+  char cookie_host[HTTP_MAX_HOST];
   char page_url[BROWSER_NAVIGATION_URL_MAX];
 };
 
@@ -260,9 +261,9 @@ static void rt_extract_path(const char *url, char *path, size_t cap) {
 static int rt_cookie_get_cb(void *ctx, char *out, size_t cap) {
   struct rt_ctx *rc = (struct rt_ctx *)ctx;
   char path[HTTP_COOKIE_PATH_MAX];
-  if (!rc || !rc->fetch || !rc->origin[0] || !out || cap == 0u) return 0;
+  if (!rc || !rc->fetch || !rc->cookie_host[0] || !out || cap == 0u) return 0;
   rt_extract_path(rc->page_url, path, sizeof(path));
-  return (int)http_cookie_jar_header_ex(&rc->fetch->session.jar, rc->origin,
+  return (int)http_cookie_jar_header_ex(&rc->fetch->session.jar, rc->cookie_host,
                                         path, rc->page_secure, 1, 0, 1,
                                         rc->now_ticks, out, cap);
 }
@@ -270,9 +271,9 @@ static int rt_cookie_get_cb(void *ctx, char *out, size_t cap) {
 static void rt_cookie_set_cb(void *ctx, const char *hdr_line) {
   struct rt_ctx *rc = (struct rt_ctx *)ctx;
   char path[HTTP_COOKIE_PATH_MAX];
-  if (!rc || !rc->fetch || !rc->origin[0] || !hdr_line) return;
+  if (!rc || !rc->fetch || !rc->cookie_host[0] || !hdr_line) return;
   rt_extract_path(rc->page_url, path, sizeof(path));
-  if (http_cookie_jar_set_from_script(&rc->fetch->session.jar, rc->origin, path,
+  if (http_cookie_jar_set_from_script(&rc->fetch->session.jar, rc->cookie_host, path,
                                       rc->page_secure, hdr_line,
                                       rc->now_ticks)) {
     browser_rt_cookies_save_disk(&rc->fetch->session.jar, rt_is_strict(),
@@ -300,23 +301,34 @@ static int rt_get_rect_cb(void *ctx, size_t dom_node, int32_t *x, int32_t *y,
 
 /* ---- CSP/SSRF/anti-tracking gated fetch() hook -------------------------- */
 
-static int rt_fetch_follow_get(struct browser_fetch_ctx *fetch,
-                               int page_secure, long now_ticks,
-                               enum http_csp_directive directive,
-                               const char *url,
-                               struct http_response *scratch_resp) {
+static int rt_fetch_follow(struct browser_fetch_ctx *fetch,
+                           int page_secure, long now_ticks,
+                           enum http_csp_directive directive,
+                           const char *url, const char *post_type,
+                           const char *body, size_t body_len,
+                           struct http_response *scratch_resp) {
   char cur[BROWSER_NAVIGATION_URL_MAX];
   char next[BROWSER_NAVIGATION_URL_MAX];
   int hop;
+  int is_js = directive != HTTP_CSP_SCRIPT_SRC;
   if (!fetch || !scratch_resp || !url || !url[0]) return -1;
+  for (size_t i = 0; url[i]; i++) if (i + 1u >= sizeof(cur)) return -1;
   rt_copy(cur, sizeof(cur), url);
   for (hop = 0; hop <= 5; ++hop) {
     int res, st;
     if (!browser_fetch_subresource_allowed_ex(fetch, page_secure, directive,
                                               cur))
       return -1;
-    res = browser_fetch_get(fetch, cur, scratch_resp, now_ticks);
-    if (res < 0) return -1;
+    if (post_type) {
+      res = browser_fetch_post_ex(fetch, cur, post_type, (const uint8_t *)body,
+                                  body_len, NULL, 0, NULL, scratch_resp, now_ticks);
+    } else if (is_js) {
+      res = browser_fetch_get_ex(fetch, cur, NULL, 0, NULL, scratch_resp, now_ticks);
+    } else {
+      res = browser_fetch_get(fetch, cur, scratch_resp, now_ticks);
+    }
+    if (res < 0 || (is_js && !browser_fetch_cors_allowed(fetch, cur, scratch_resp)))
+      return -1;
     st = scratch_resp->status_code;
     if (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) {
       const char *loc = scratch_resp->location;
@@ -331,10 +343,17 @@ static int rt_fetch_follow_get(struct browser_fetch_ctx *fetch,
           }
         }
       }
-      if (!loc || !loc[0] || hop == 5) return -1;
+      if (!loc || !loc[0]) return res;
+      if (hop == 5) return -1;
       if (browser_navigation_resolve_redirect(cur, loc, next, sizeof(next)) < 0)
         return -1;
       if (rt_prefix_ci(cur, "https://") && !rt_prefix_ci(next, "https://"))
+        return -1;
+      if (st == 301 || st == 302 || st == 303) post_type = NULL;
+      /* Never replay a POST body to another origin. A chain that crosses
+       * origins a second time needs opaque-origin handling we lack today. */
+      if (is_js && !browser_fetch_same_origin(cur, next) &&
+          (post_type || !browser_fetch_same_origin(fetch->page_url, cur)))
         return -1;
       rt_copy(cur, sizeof(cur), next);
       continue;
@@ -352,8 +371,8 @@ static int rt_fetch_cb(void *ctx, const char *method, const char *url,
   char resolved[BROWSER_NAVIGATION_URL_MAX];
   const char *target = url;
   int res;
-  if (!rc || !rc->fetch || !rc->scratch_resp || !url || !out_body || !out_len ||
-      !out_status)
+  if (!rc || !rc->origin[0] || !rc->fetch || !rc->scratch_resp || !url ||
+      !out_body || !out_len || !out_status)
     return -1;
   *out_body = NULL;
   *out_len = 0u;
@@ -364,21 +383,16 @@ static int rt_fetch_cb(void *ctx, const char *method, const char *url,
       resolved[0]) {
     target = resolved;
   }
-  if (!browser_fetch_subresource_allowed_ex(rc->fetch, rc->page_secure,
-                                            HTTP_CSP_DEFAULT_SRC, target))
-    return -1;
-  if (method && (rt_prefix_ci(method, "POST") || rt_prefix_ci(method, "PUT"))) {
-    res = browser_fetch_post_ex(
-        rc->fetch, target,
-        (content_type && content_type[0]) ? content_type : "application/json",
-        (const uint8_t *)req_body, req_body_len, NULL, 0, NULL,
-        rc->scratch_resp, rc->now_ticks);
+  if (method && rt_prefix_ci(method, "POST") && !method[4]) {
+    if (!content_type || !content_type[0]) content_type = "text/plain;charset=UTF-8";
   } else {
-    res = rt_fetch_follow_get(rc->fetch, rc->page_secure, rc->now_ticks,
-                              HTTP_CSP_DEFAULT_SRC, target, rc->scratch_resp);
+    if (method && (!rt_prefix_ci(method, "GET") || method[3])) return -1;
+    content_type = NULL;
   }
-  if (res < 0 || rc->scratch_resp->status_code <= 0) return -1;
-  if (!browser_fetch_cors_allowed(rc->fetch, target, rc->scratch_resp))
+  res = rt_fetch_follow(rc->fetch, rc->page_secure, rc->now_ticks,
+                        HTTP_CSP_DEFAULT_SRC, target, content_type, req_body,
+                        req_body_len, rc->scratch_resp);
+  if (res < 0 || rc->scratch_resp->status_code <= 0 || rc->scratch_resp->truncated)
     return -1;
   *out_body = (char *)rc->scratch_resp->body;
   *out_len = rc->scratch_resp->body_len;
@@ -480,9 +494,9 @@ static void rt_drain_dynamic_scripts(void) {
         resolved[0]) {
       target = resolved;
     }
-    rc = rt_fetch_follow_get(g_rt_ctx.fetch, g_rt_ctx.page_secure,
-                             g_rt_ctx.now_ticks, HTTP_CSP_SCRIPT_SRC, target,
-                             g_rt_ctx.scratch_resp);
+    rc = rt_fetch_follow(g_rt_ctx.fetch, g_rt_ctx.page_secure,
+                         g_rt_ctx.now_ticks, HTTP_CSP_SCRIPT_SRC, target,
+                         NULL, NULL, 0u, g_rt_ctx.scratch_resp);
     if (rc >= 0 && g_rt_ctx.scratch_resp->status_code >= 200 &&
         g_rt_ctx.scratch_resp->status_code < 300 &&
         g_rt_ctx.scratch_resp->body && g_rt_ctx.scratch_resp->body_len > 0u &&
@@ -562,7 +576,8 @@ int browser_rt_start_page(struct capy_page *page,
   g_rt_ctx.page_secure = page_secure;
   g_rt_ctx.now_ticks = now_ticks;
   rt_copy(g_rt_ctx.page_url, sizeof(g_rt_ctx.page_url), page_url);
-  rt_extract_host(page_url, g_rt_ctx.origin, sizeof(g_rt_ctx.origin));
+  (void)browser_fetch_origin(page_url, g_rt_ctx.origin, sizeof(g_rt_ctx.origin));
+  rt_extract_host(g_rt_ctx.origin, g_rt_ctx.cookie_host, sizeof(g_rt_ctx.cookie_host));
 
   hooks.alloc = rt_alloc_cb;
   hooks.free = rt_free_cb;
@@ -609,8 +624,9 @@ int browser_rt_start_page(struct capy_page *page,
             (cur_ms - start_ms) >= RT_START_BUDGET_MS)
           break;
         rt_yield_cb(NULL);
-        rc = rt_fetch_follow_get(fetch, page_secure, now_ticks,
-                                 HTTP_CSP_SCRIPT_SRC, surl, scratch_resp);
+        rc = rt_fetch_follow(fetch, page_secure, now_ticks,
+                             HTTP_CSP_SCRIPT_SRC, surl, NULL, NULL, 0u,
+                             scratch_resp);
         if (rc >= 0 && scratch_resp->status_code >= 200 &&
             scratch_resp->status_code < 300 && scratch_resp->body &&
             scratch_resp->body_len > 0u &&
@@ -709,15 +725,19 @@ int browser_rt_dispatch_mouse_px(struct capy_page *page, const char *page_url,
       const struct capy_dl_px_node *nd = &dl_px->nodes[i - 1u];
       int32_t ny = nd->is_fixed ? nd->y : (nd->y - scroll_y);
       if (nd->dom_node == CAPY_DOM_NONE) continue;
+      if (nd->has_clip) {
+        int32_t cl_y = nd->is_fixed ? nd->clip_y : (nd->clip_y - scroll_y);
+        if (mouse_x < nd->clip_x || mouse_x >= nd->clip_x + nd->clip_w ||
+            py < cl_y || py >= cl_y + nd->clip_h)
+          continue;
+      }
       if (mouse_x >= nd->x && mouse_x < nd->x + nd->w &&
           py >= ny && py < ny + nd->h) {
+        if (nd->kind == CAPY_DL_PX_LINK) continue;
         target = nd->dom_node;
         rel_x = (int)(mouse_x - nd->x);
         rel_y = (int)(py - ny);
-        if (nd->kind == CAPY_DL_PX_CANVAS) break;
-        if (nd->kind == CAPY_DL_PX_BUTTON || nd->kind == CAPY_DL_PX_INPUT ||
-            nd->kind == CAPY_DL_PX_LINK || nd->kind == CAPY_DL_PX_VIDEO)
-          break;
+        break;
       }
     }
   } else {
