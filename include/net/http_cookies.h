@@ -35,13 +35,19 @@
  * the legacy dash-separated Netscape date is treated as unparseable -> session.
  */
 
-#define HTTP_COOKIE_MAX 16u
+#define HTTP_COOKIE_MAX 128u
 #define HTTP_COOKIE_NAME_MAX 64u
-#define HTTP_COOKIE_VALUE_MAX 256u
+#define HTTP_COOKIE_VALUE_MAX 1024u
 #define HTTP_COOKIE_DOMAIN_MAX HTTP_MAX_HOST /* 192 */
 #define HTTP_COOKIE_PATH_MAX 256u
 /* Cap for the assembled `Cookie:` request header value. */
-#define HTTP_COOKIE_HEADER_MAX 1024u
+#define HTTP_COOKIE_HEADER_MAX 4096u
+
+enum http_cookie_samesite {
+  HTTP_COOKIE_SAMESITE_LAX = 0,
+  HTTP_COOKIE_SAMESITE_STRICT = 1,
+  HTTP_COOKIE_SAMESITE_NONE = 2
+};
 
 struct http_cookie {
   int valid;
@@ -52,7 +58,8 @@ struct http_cookie {
   long expires;   /* epoch seconds; 0 = session cookie (no persistent expiry) */
   int host_only;  /* 1 when no Domain attribute -> exact host match only */
   int secure;     /* only sent over https */
-  int http_only;  /* not exposed to scripts (advisory; JS is blocked anyway) */
+  int http_only;  /* not exposed to scripts (document.cookie hides these) */
+  int same_site;  /* enum http_cookie_samesite (default Lax per RFC 6265bis) */
   uint64_t lru;   /* set/refresh order, for eviction */
 };
 
@@ -99,6 +106,26 @@ int http_cookie_jar_set_from_response(struct http_cookie_jar *j,
 size_t http_cookie_jar_header(struct http_cookie_jar *j, const char *req_host,
                               const char *req_path, int secure, long now,
                               char *out, size_t cap);
+
+/* Extended cookie header builder with SameSite and HttpOnly filtering. */
+size_t http_cookie_jar_header_ex(struct http_cookie_jar *j,
+                                 const char *req_host, const char *req_path,
+                                 int secure, int is_same_site,
+                                 int is_top_level_nav, int for_script,
+                                 long now, char *out, size_t cap);
+
+/* Store a cookie written by document.cookie (ignores HttpOnly and blocks
+ * overwriting existing HttpOnly cookies; requires secure ctx for Secure). */
+int http_cookie_jar_set_from_script(struct http_cookie_jar *j,
+                                    const char *req_host, const char *req_path,
+                                    int is_secure, const char *cookie_str,
+                                    long now);
+
+/* Serialize non-session, non-expired cookies (TSV) and reload them. */
+size_t http_cookie_jar_serialize(const struct http_cookie_jar *j, long now,
+                                 char *buf, size_t cap);
+size_t http_cookie_jar_deserialize(struct http_cookie_jar *j, const char *buf,
+                                   size_t len, long now);
 
 /* Drop expired cookies (expires != 0 && expires <= now). */
 void http_cookie_jar_gc(struct http_cookie_jar *j, long now);

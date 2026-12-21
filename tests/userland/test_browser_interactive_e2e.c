@@ -1,12 +1,12 @@
 /*
  * tests/userland/test_browser_interactive_e2e.c — End-to-end host verification
  * of Navegador Capy interactive features:
- *   1. Internal start page + Google search form click/typing/Enter submission
- *   2. Google /url?q=... click-tracker unwrap
+ *   1. Internal start page + configurable search form click/typing/Enter submit
+ *   2. Generic relative/absolute redirect resolution & tracking param stripping
  *   3. capy://games HTML5 <canvas> + CapyJS live game execution, pixel output,
  *      keyboard control, timer/rAF advancement, and RGBA pixel rasterization
  *   4. <meta http-equiv="refresh"> and JS location.href redirect handling
- *   5. Anti-hacking blocks on javascript:/SSRF/HTTPS-downgrade soft redirects
+ *   5. HTML5 <video>/<source> display list emission and anti-CSRF capy:// guard
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -16,12 +16,13 @@
 #include "browser_downloads.h"
 #include "browser_fetch.h"
 #include "browser_history.h"
+#include "browser_navigation.h"
 #include "browser_pages.h"
 #include "browser_render_pixel.h"
 #include "browser_resources.h"
 #include "browser_ui_forms.h"
-#include "browser_youtube.h"
 #include "drivers/input/keyboard_layout.h"
+#include "net/http_privacy.h"
 #include "page_render.h"
 
 /* Host stub for offline E2E test (no live sockets required). */
@@ -63,7 +64,7 @@ static struct browser_form_state g_forms;
 static char g_html[65536];
 static uint32_t g_fb[640u * 400u];
 
-static void test_google_form_and_start_page(void) {
+static void test_start_page_and_search_form(void) {
   size_t len;
   char url_out[512];
   char post_out[256];
@@ -76,11 +77,12 @@ static void test_google_form_and_start_page(void) {
   browser_downloads_init(&g_dl, "/tmp/capy-test-dl");
   browser_fetch_init(&g_fetch);
   browser_forms_reset(&g_forms);
+  browser_pages_set_search_engine(NULL, NULL);
 
-  len = browser_pages_render("http://start.capyos/", &g_hist, &g_dl,
+  len = browser_pages_render("capy://start", &g_hist, &g_dl,
                              &g_fetch.privacy, 0, g_html, sizeof(g_html));
   CHECK(len > 200u, "start page renders non-empty HTML");
-  CHECK(capy_page_render(g_html, len, NULL, 0u, "http://start.capyos/", 80,
+  CHECK(capy_page_render(g_html, len, NULL, 0u, "capy://start", 80,
                          &g_page) == CAPY_PAGE_OK,
         "start page parses and lays out cleanly");
 
@@ -93,10 +95,10 @@ static void test_google_form_and_start_page(void) {
       break;
     }
   }
-  CHECK(found_input, "start page display list exposes Google search <input>");
+  CHECK(found_input, "start page display list exposes search <input>");
 
   CHECK(browser_forms_mouse_down(&g_forms, &g_page.dom, &g_page.display_list,
-                                 "http://start.capyos/", in_x, in_y, 0u, 0, 8u,
+                                 "capy://start", in_x, in_y, 0u, 0, 8u,
                                  16u, url_out, sizeof(url_out), post_out,
                                  sizeof(post_out), &is_post) == 1,
         "clicking <input> focuses it");
@@ -104,35 +106,56 @@ static void test_google_form_and_start_page(void) {
   const char *query = "capy os";
   for (i = 0u; query[i]; ++i) {
     CHECK(browser_forms_key(&g_forms, &g_page.dom, &g_page.display_list,
-                            "http://start.capyos/", (uint32_t)(unsigned char)query[i],
+                            "capy://start", (uint32_t)(unsigned char)query[i],
                             url_out, sizeof(url_out), post_out, sizeof(post_out),
                             &is_post) == 1,
           "typing into search input updates buffer");
   }
   CHECK(browser_forms_key(&g_forms, &g_page.dom, &g_page.display_list,
-                          "http://start.capyos/", '\n', url_out,
+                          "capy://start", '\n', url_out,
                           sizeof(url_out), post_out, sizeof(post_out),
                           &is_post) == 2,
-        "pressing Enter submits Google search form");
-  CHECK(is_post == 0, "Google search form submits as GET");
-  CHECK(strstr(url_out, "https://www.google.com/search?") != NULL,
-        "submitted URL targets Google Search");
+        "pressing Enter submits configured search form");
+  CHECK(is_post == 0, "search form submits as GET");
+  CHECK(strncmp(url_out, BROWSER_PAGES_DEFAULT_SEARCH_ACTION,
+                strlen(BROWSER_PAGES_DEFAULT_SEARCH_ACTION)) == 0,
+        "submitted URL targets default configured search action");
   CHECK(strstr(url_out, "q=capy+os") != NULL,
         "submitted URL percent-encodes query parameter");
+
+  /* Custom search engine configuration on capy://start. */
+  browser_pages_set_search_engine("Custom Search",
+                                  "https://search.example/find");
+  browser_forms_reset(&g_forms);
+  len = browser_pages_render("http://start.capyos/", &g_hist, &g_dl,
+                             &g_fetch.privacy, 0, g_html, sizeof(g_html));
+  CHECK(capy_page_render(g_html, len, NULL, 0u, "http://start.capyos/", 80,
+                         &g_page) == CAPY_PAGE_OK,
+        "custom search start page renders cleanly");
+  CHECK(strstr(g_html, "https://search.example/find") != NULL,
+        "start page renders custom search action");
+  browser_pages_set_search_engine(NULL, NULL);
 }
 
-static void test_google_redirect_unwrap(void) {
+static void test_generic_redirect_resolution_and_security(void) {
   char out[512];
-  int ok = browser_pages_unwrap_google_redirect(
-      "https://www.google.com/url?q=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DdQw4w9WgXcQ&sa=U&ved=2ah",
-      out, sizeof(out));
-  CHECK(ok == 1, "unwraps Google /url?q=... redirect");
-  CHECK(strcmp(out, "https://www.youtube.com/watch?v=dQw4w9WgXcQ") == 0,
-        "unwrapped YouTube watch URL matches exactly");
-  CHECK(browser_pages_unwrap_google_redirect(
-            "https://www.google.com/url?q=javascript%3Aalert(1)", out,
-            sizeof(out)) == 0,
-        "blocks javascript: target inside Google /url?q=...");
+  char stripped[512];
+  CHECK(browser_navigation_resolve_redirect(
+            "https://example.com/articles/10", "../watch?v=demo123&t=42", out,
+            sizeof(out)) > 0,
+        "resolves generic relative redirect");
+  CHECK(strcmp(out, "https://example.com/watch?v=demo123&t=42") == 0,
+        "resolved generic redirect matches expected URL");
+  CHECK(http_privacy_strip_tracking_params(
+            "https://example.com/watch?v=demo123&utm_source=feed&fbclid=xyz&t=42",
+            stripped, sizeof(stripped)) == 2,
+        "strips generic tracking parameters from URL");
+  CHECK(strcmp(stripped, "https://example.com/watch?v=demo123&t=42") == 0,
+        "stripped URL preserves non-tracking query parameters");
+  CHECK(browser_navigation_resolve_redirect("https://example.com/",
+                                            "javascript:alert(1)", out,
+                                            sizeof(out)) < 0,
+        "blocks javascript: redirect target");
 }
 
 static void test_capy_games_canvas_e2e(void) {
@@ -296,52 +319,55 @@ static void test_meta_and_js_redirects(void) {
         "JS location.href resolves target URL");
 }
 
-static void test_youtube_storyboard_and_capy_link_security(void) {
-  static struct browser_youtube_video yt;
-  static struct browser_youtube_item rel[4];
-  size_t rel_count = 0u, yt_len, i;
-  int found_video_sb = 0, found_internal_link = 0, found_evil_capy_link = 0;
-  const char *yt_watch =
-      "<script>var ytInitialPlayerResponse = {"
-      "\"playabilityStatus\":{\"status\":\"OK\"},"
-      "\"videoDetails\":{\"videoId\":\"dQw4w9WgXcQ\",\"title\":\"Capy Demo\","
-      "\"author\":\"CapyTV\",\"lengthSeconds\":\"60\",\"viewCount\":\"999\"},"
-      "\"streamingData\":{\"adaptiveFormats\":[{\"itag\":248,"
-      "\"signatureCipher\":\"s=abc&url=https://rr.googlevideo.com/x\"}]},"
-      "\"storyboards\":{\"playerStoryboardSpecRenderer\":{\"spec\":"
-      "\"https://i.ytimg.com/sb/dQw4w9WgXcQ/storyboard3_L$L/$N.jpg?sqp=1"
-      "|160#90#25#5#5#2000#M$M#abc123\"}}"
-      "};</script>";
+static void test_video_element_and_capy_link_security(void) {
+  size_t page_len, i;
+  int found_video_mp4 = 0, found_video_poster = 0, found_video_webm = 0;
+  int found_internal_link = 0, found_evil_capy_link = 0;
+  const char *video_html =
+      "<!doctype html><html><body>"
+      "<video width=\"640\" height=\"360\" "
+      "poster=\"https://cdn.example.com/poster.jpg\" controls>"
+      "<source src=\"https://cdn.example.com/clip.mp4\" type=\"video/mp4\">"
+      "</video>"
+      "<video src=\"/media/intro.webm\" width=\"320\" height=\"180\"></video>"
+      "</body></html>";
   const char *evil_html =
       "<html><body><a href=\"capy://history-clear\">Click</a></body></html>";
 
-  CHECK(browser_youtube_is_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == 1,
-        "detects YouTube watch URL");
-  CHECK(browser_youtube_parse_player_json(yt_watch, strlen(yt_watch), &yt) == 0,
-        "parses ytInitialPlayerResponse");
-  CHECK(yt.has_storyboard == 1 && yt.has_cipher_only == 1,
-        "detects cipher-only stream with storyboard fallback");
-  yt_len = browser_youtube_render_watch_html(&yt, rel, rel_count, g_html,
-                                             sizeof(g_html));
-  CHECK(yt_len > 100u, "synthesizes YouTube watch HTML");
-  CHECK(capy_page_render(g_html, yt_len, NULL, 0u,
-                         "https://www.youtube.com/watch?v=dQw4w9WgXcQ", 80,
+  CHECK(capy_page_render(video_html, strlen(video_html), NULL, 0u,
+                         "https://example.com/watch", 80,
                          &g_page) == CAPY_PAGE_OK,
-        "YouTube watch page renders into display list");
+        "generic HTML5 <video>/<source> page renders into display list");
   for (i = 0u; i < g_page.display_list.node_count; ++i) {
     const struct capy_dl_node *nd = &g_page.display_list.nodes[i];
-    if (nd->kind == CAPY_DL_VIDEO && nd->url_len > 20u &&
-        strncmp(g_page.display_list.strings + nd->url_off,
-                "data:capy-storyboard;", 21u) == 0)
-      found_video_sb = 1;
+    if (nd->kind == CAPY_DL_VIDEO) {
+      if (nd->url_len == strlen("https://cdn.example.com/clip.mp4") &&
+          strncmp(g_page.display_list.strings + nd->url_off,
+                  "https://cdn.example.com/clip.mp4", nd->url_len) == 0) {
+        found_video_mp4 = 1;
+        if (nd->poster_len == strlen("https://cdn.example.com/poster.jpg") &&
+            strncmp(g_page.display_list.strings + nd->poster_off,
+                    "https://cdn.example.com/poster.jpg",
+                    nd->poster_len) == 0) {
+          found_video_poster = 1;
+        }
+      }
+      if (nd->url_len == strlen("https://example.com/media/intro.webm") &&
+          strncmp(g_page.display_list.strings + nd->url_off,
+                  "https://example.com/media/intro.webm", nd->url_len) == 0) {
+        found_video_webm = 1;
+      }
+    }
   }
-  CHECK(found_video_sb == 1,
-        "CAPY_DL_VIDEO preserves data:capy-storyboard; URI for browser_media");
+  CHECK(found_video_mp4 == 1 && found_video_poster == 1,
+        "CAPY_DL_VIDEO preserves <source src> MP4 URL and poster URL");
+  CHECK(found_video_webm == 1,
+        "CAPY_DL_VIDEO resolves relative <video src> WebM URL");
 
   /* Internal start page must emit clickable capy:// links. */
-  yt_len = browser_pages_render("http://start.capyos/", &g_hist, &g_dl,
-                                &g_fetch.privacy, 0, g_html, sizeof(g_html));
-  CHECK(capy_page_render(g_html, yt_len, NULL, 0u, "http://start.capyos/", 80,
+  page_len = browser_pages_render("capy://start", &g_hist, &g_dl,
+                                  &g_fetch.privacy, 0, g_html, sizeof(g_html));
+  CHECK(capy_page_render(g_html, page_len, NULL, 0u, "capy://start", 80,
                          &g_page) == CAPY_PAGE_OK,
         "start page renders for link audit");
   for (i = 0u; i < g_page.display_list.node_count; ++i) {
@@ -369,11 +395,11 @@ static void test_youtube_storyboard_and_capy_link_security(void) {
 }
 
 int main(void) {
-  test_google_form_and_start_page();
-  test_google_redirect_unwrap();
+  test_start_page_and_search_form();
+  test_generic_redirect_resolution_and_security();
   test_capy_games_canvas_e2e();
   test_meta_and_js_redirects();
-  test_youtube_storyboard_and_capy_link_security();
+  test_video_element_and_capy_link_security();
   printf("test_browser_interactive_e2e: %d checks, %d failures\n", g_checks,
          g_failures);
   return g_failures == 0 ? 0 : 1;

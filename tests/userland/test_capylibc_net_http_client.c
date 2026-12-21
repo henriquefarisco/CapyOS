@@ -200,10 +200,46 @@ static void test_streaming_download_chunked(void) {
         "chunked streaming download delivers all bytes + Content-Disposition");
 }
 
+static void test_cookie_header_and_overflow_preserve(void) {
+  static const char wire[] =
+      "HTTP/1.1 200 OK\r\n"
+      "X-Pad-01: a\r\nX-Pad-02: a\r\nX-Pad-03: a\r\nX-Pad-04: a\r\n"
+      "X-Pad-05: a\r\nX-Pad-06: a\r\nX-Pad-07: a\r\nX-Pad-08: a\r\n"
+      "X-Pad-09: a\r\nX-Pad-10: a\r\nX-Pad-11: a\r\nX-Pad-12: a\r\n"
+      "X-Pad-13: a\r\nX-Pad-14: a\r\nX-Pad-15: a\r\nX-Pad-16: a\r\n"
+      "Set-Cookie: sid=xyz; HttpOnly; SameSite=Lax\r\n"
+      "Content-Length: 2\r\n\r\nOK";
+  static char big_cookie[1200];
+  uint8_t body[16];
+  struct capy_http_request_opts opts;
+  struct capy_http_response resp;
+  size_t i;
+  int rc;
+
+  memcpy(big_cookie, "k=", 2u);
+  for (i = 2u; i < 1100u; ++i) big_cookie[i] = 'v';
+  big_cookie[1100u] = '\0';
+
+  reset_wire((const uint8_t *)wire, strlen(wire));
+  memset(&opts, 0, sizeof(opts));
+  opts.method = "GET";
+  opts.cookie_header = big_cookie;
+
+  rc = capy_http_exchange("http://example.com/dash", &opts, body, sizeof(body),
+                          &resp);
+  CHECK(rc == 0 && resp.status_code == 200 &&
+            strstr(g_tx_buf, "Cookie: k=vvvv") != NULL &&
+            strlen(strstr(g_tx_buf, "Cookie: k=")) > 1100u,
+        "cookie_header bypasses CAPY_HTTP_MAX_HEADER_VALUE");
+  CHECK(capy_http_response_find_header(&resp, "Set-Cookie") != NULL,
+        "Set-Cookie preserved past 16-header cap");
+}
+
 int main(void) {
   test_gzip_and_privacy_headers();
   test_post_json();
   test_streaming_download_chunked();
+  test_cookie_header_and_overflow_preserve();
   printf("[test_capylibc_net_http_client] runs=%d failures=%d\n",
          g_runs, g_failures);
   return g_failures == 0 ? 0 : 1;

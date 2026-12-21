@@ -1,5 +1,5 @@
 meta:
-  generated: 2026-12-10
+  generated: 2026-12-21
   maintainer: Henrique
   product: CapyOS
   execution_track: UEFI/GPT/x86_64
@@ -1029,7 +1029,7 @@ channels:
     current: 0.16.0
     extended: 0.16.0+20261213
     stability: production
-    current_summary: "0.16.0+20261213 conclui a Etapa 14 e consolida a Etapa 13 do instalador paralelo: downloads HTTPS paralelos com 4 workers por padrao, SHA-256 incremental e retomada via HTTP Range; SMP x86-64 (MADT/LAPIC/IOAPIC/IPIs) com filas por CPU e execucao Ring-3 nos APs; 4 tiers QoS (CORE_CRITICAL, DESKTOP_INTERACTIVE, APP_CONTAINER, BACKGROUND_WORKER) com reserva fisica obrigatoria para Core e Desktop; containers capy-container-v1 com quotas de RAM/CPU/FDs/janelas, OOM seletivo, heartbeat watchdog e Forcar Encerramento (Ctrl+Alt+Esc ou aba Containers do CapyUI v2.29.0) com reclaim integral de recursos sem vazamentos. Validado em host (make test ASan/UBSan), QEMU/KVM e VMware Workstation 26.0.1."
+    current_summary: "0.16.0+20261213 conclui a Etapa 14 e consolida a Etapa 13 do instalador paralelo: downloads HTTPS paralelos com 4 workers por padrao, SHA-256 incremental e retomada via HTTP Range; SMP x86-64 (MADT/LAPIC/IOAPIC/IPIs) com filas por CPU e execucao Ring-3 nos APs; 4 tiers QoS (CORE_CRITICAL, DESKTOP_INTERACTIVE, APP_CONTAINER, BACKGROUND_WORKER) com reserva fisica obrigatoria para Core e Desktop; containers capy-container-v1 com quotas de RAM/CPU/FDs/janelas, OOM seletivo, heartbeat watchdog e Forcar Encerramento (Ctrl+Alt+Esc ou aba Containers do CapyUI v2.29.0) com reclaim integral de recursos sem vazamentos. A trilha de integracao local ja entrega Etapa 15 (CapyDisplay 2.0 + Aguas do Brasil 60 FPS), Etapa 16 (CapyLang v0.2.0 + SDK Nativo v1 + CapyBenchmark v0.0.13) e abre a Etapa 16B (separacao estrita OS vs. browser generico por padroes web com CapyBrowser v0.8.0 + CapyCodecs v0.2.0, carga ELF em disco via CapyFS v3 e remocao de tetos monoliticos 8/16 MiB e 0x04000000 rumo ao CapyOS 1.0 autonomo). Validado em host (make test ASan/UBSan), QEMU/KVM e VMware Workstation 26.0.1."
     history:
       - version: 0.15.0+20261210
         date: 2026-12-10

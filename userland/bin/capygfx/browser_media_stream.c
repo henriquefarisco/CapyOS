@@ -1,14 +1,17 @@
-/* Streaming H.264/MP4 video sessions, storyboards, AAC audio & player UI. */
+/* Streaming H.264/MP4 video sessions, AAC audio & player UI. */
 #include "browser_media_internal.h"
 
 #if !MEDIA_HOST_BUILD
 #include <capylibc/capylibc.h>
 #endif
 
+static browser_media_mse_get_fn g_mse_get_fn;
+
+void browser_media_set_mse_provider(browser_media_mse_get_fn fn) {
+  g_mse_get_fn = fn;
+}
+
 #ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
-#ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
-static uint32_t g_sb_frame[MEDIA_SB_CELL_MAX_W * MEDIA_SB_CELL_MAX_H];
-#endif
 #ifdef CAPYOS_HAVE_CAPYCODECS_AAC
 static struct capy_aac_dec *g_aac_dec;
 #endif
@@ -87,16 +90,17 @@ void media_video_slot_reset(void *slot_ptr) {
     s->session = NULL;
   }
   s->url[0] = '\0';
-  s->sprite_url[0] = '\0';
   s->audio_url[0] = '\0';
   s->len = 0u;
+  s->total_size = 0u;
+  s->next_offset = 0u;
+  s->supports_range = 0;
+  s->range_done = 0;
+  s->is_mse = 0;
   s->audio_len = 0u;
   s->wav_len = 0u;
   s->audio_state = 0;
   s->state = 0;
-  s->is_storyboard = 0;
-  s->sb_cols = 0u;
-  s->sb_rows = 0u;
   s->fps_num = 0u;
   s->fps_den = 0u;
   s->frame_count = 0u;
@@ -110,126 +114,112 @@ void media_video_slot_reset(void *slot_ptr) {
   s->has_cur_frame = 0;
 }
 
-int media_parse_storyboard_uri(const char *uri, struct media_video_slot *slot) {
-  size_t i = 0u, ulen;
-  const char *u = NULL;
-  uint32_t cols, rows, count, ms;
-  if (!uri || !slot || !media_prefix_ci(uri, "data:capy-storyboard;")) return 0;
-  cols = media_parse_u32_param(uri, "cols=");
-  rows = media_parse_u32_param(uri, "rows=");
-  count = media_parse_u32_param(uri, "count=");
-  ms = media_parse_u32_param(uri, "ms=");
-  while (uri[i]) {
-    if (uri[i] == ';' && media_prefix_ci(uri + i + 1u, "url=")) {
-      u = uri + i + 5u;
-      break;
-    }
-    i++;
-  }
-  if (!u || !u[0] || cols == 0u || rows == 0u || cols > 16u || rows > 16u)
-    return 0;
-  ulen = media_strlen(u);
-  if (ulen == 0u || ulen >= sizeof(slot->sprite_url)) return 0;
-  if (count == 0u || count > cols * rows) count = cols * rows;
-  if (ms == 0u) ms = 2000u;
-  media_copy(slot->sprite_url, sizeof(slot->sprite_url), u, ulen);
-  slot->is_storyboard = 1;
-  slot->sb_cols = cols;
-  slot->sb_rows = rows;
-  slot->frame_count = count;
-  slot->frame_delay_ms = media_clamp_delay_ms(ms);
-  slot->duration_sec = (uint32_t)(((uint64_t)count * (uint64_t)ms) / 1000u);
-  return 1;
-}
-
-static int media_stream_with_yt_fallback(const struct browser_media_env *env,
-                                         const char *url, uint8_t *dst,
-                                         size_t cap, const char *range_hdr,
-                                         size_t *out_len) {
-  int is_gv = media_contains_ci(url, "googlevideo.com");
-  struct browser_fetch_header hdrs[1];
-  int hcnt = 0;
-  struct media_stream_sink sk;
-  int rc;
+static int media_stream_fetch_range(const struct browser_media_env *env,
+                                    const char *url, uint8_t *dst, size_t cap,
+                                    const char *range_hdr, size_t *out_len) {
+  char cur[BROWSER_NAVIGATION_URL_MAX];
+  char next[BROWSER_NAVIGATION_URL_MAX];
+  int hop;
   *out_len = 0u;
-  if (is_gv && range_hdr && range_hdr[0]) {
-    hdrs[0].name = "Range";
-    hdrs[0].value = range_hdr;
-    hcnt = 1;
-  }
-  sk.dst = dst;
-  sk.cap = cap;
-  sk.len = 0u;
-  rc = browser_fetch_stream(env->fetch, url, hcnt ? hdrs : NULL, hcnt,
-                            is_gv ? MEDIA_YT_ANDROID_UA : NULL,
-                            media_stream_write, &sk, env->scratch_resp);
-  if ((rc < 0 || env->scratch_resp->status_code == 403 ||
-       env->scratch_resp->status_code < 200 ||
-       env->scratch_resp->status_code >= 300 || sk.len == 0u) &&
-      is_gv) {
+  if (!env || !url || !url[0] || !dst || cap == 0u) return 0;
+  media_copy(cur, sizeof(cur), url, media_strlen(url));
+  for (hop = 0; hop <= 5; ++hop) {
+    struct browser_fetch_header hdrs[1];
+    int hcnt = 0;
+    struct media_stream_sink sk;
+    int rc, st;
+    if (!browser_fetch_subresource_allowed_ex(env->fetch, env->page_secure,
+                                              HTTP_CSP_MEDIA_SRC, cur))
+      return 0;
+    if (range_hdr && range_hdr[0]) {
+      hdrs[0].name = "Range";
+      hdrs[0].value = range_hdr;
+      hcnt = 1;
+    }
+    sk.dst = dst;
+    sk.cap = cap;
     sk.len = 0u;
-    rc = browser_fetch_stream(env->fetch, url, hcnt ? hdrs : NULL, hcnt,
-                              MEDIA_YT_IOS_UA, media_stream_write, &sk,
-                              env->scratch_resp);
+    rc = browser_fetch_stream(env->fetch, cur, hcnt ? hdrs : NULL, hcnt, NULL,
+                              media_stream_write, &sk, env->scratch_resp);
+    if ((rc < 0 || env->scratch_resp->status_code == 416 ||
+         env->scratch_resp->status_code == 501) &&
+        hcnt > 0) {
+      sk.len = 0u;
+      rc = browser_fetch_stream(env->fetch, cur, NULL, 0, NULL,
+                                media_stream_write, &sk, env->scratch_resp);
+    }
+    if (rc < 0) return 0;
+    st = env->scratch_resp->status_code;
+    if (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) {
+      const char *loc = env->scratch_resp->location[0]
+                            ? env->scratch_resp->location
+                            : media_header(env->scratch_resp, "Location");
+      if (!loc || !loc[0] || hop == 5) return 0;
+      if (browser_navigation_resolve_redirect(cur, loc, next, sizeof(next)) < 0)
+        return 0;
+      if (media_prefix_ci(cur, "https://") && !media_prefix_ci(next, "https://"))
+        return 0;
+      media_copy(cur, sizeof(cur), next, media_strlen(next));
+      continue;
+    }
+    if (st < 200 || st >= 300 || sk.len == 0u) return 0;
+    *out_len = sk.len;
+    return 1;
   }
-  if (rc < 0 || env->scratch_resp->status_code < 200 ||
-      env->scratch_resp->status_code >= 300 || sk.len == 0u)
-    return 0;
-  *out_len = sk.len;
+  return 0;
+}
+
+static int media_parse_content_range(const char *hdr, size_t *total_out) {
+  const char *p = hdr;
+  size_t total = 0u;
+  int any = 0;
+  if (total_out) *total_out = 0u;
+  if (!hdr) return 0;
+  while (*p && *p != '/') p++;
+  if (*p != '/') return 0;
+  p++;
+  if (*p == '*') return 0;
+  while (*p >= '0' && *p <= '9') {
+    total = total * 10u + (size_t)(*p - '0');
+    any = 1;
+    p++;
+  }
+  if (!any) return 0;
+  if (total_out) *total_out = total;
   return 1;
 }
 
-int media_fetch_video_url(const struct browser_media_env *env,
-                          const char *src, size_t slen) {
-  char url[BROWSER_NAVIGATION_URL_MAX];
-  struct media_video_slot *slot;
-  const char *fetch_url, *ct;
+static void media_format_range_span(size_t start, size_t end, char *out,
+                                    size_t cap) {
+  static const char pfx[] = "bytes=";
+  size_t pos = 0u, i = 0u;
+  char digits[24];
+  int n = 0;
+  if (!out || cap == 0u) return;
+  while (pfx[i] && pos + 1u < cap) out[pos++] = pfx[i++];
+  if (start == 0u) digits[n++] = '0';
+  else while (start > 0u && n < (int)sizeof(digits)) {
+    digits[n++] = (char)('0' + (start % 10u));
+    start /= 10u;
+  }
+  while (n > 0 && pos + 1u < cap) out[pos++] = digits[--n];
+  if (pos + 1u < cap) out[pos++] = '-';
+  if (end == 0u) digits[n++] = '0';
+  else while (end > 0u && n < (int)sizeof(digits)) {
+    digits[n++] = (char)('0' + (end % 10u));
+    end /= 10u;
+  }
+  while (n > 0 && pos + 1u < cap) out[pos++] = digits[--n];
+  out[pos] = '\0';
+}
+
+static void media_format_range_hdr(size_t max_bytes, char *out, size_t cap) {
+  media_format_range_span(0u, max_bytes > 0u ? (max_bytes - 1u) : 0u, out, cap);
+}
+
+static int media_open_slot_session(struct media_video_slot *slot,
+                                   uint64_t now_ms, uint32_t seek_to) {
   struct capyos_video_info info;
-  if (!src || slen == 0u || slen >= sizeof(url)) return 0;
-  media_copy(url, sizeof(url), src, slen);
-  slot = media_vid_slot(url);
-  if (!slot || (slot->url[0] != '\0' && slot->state != 0)) return 0;
-  media_copy(slot->url, sizeof(slot->url), url, slen);
-  if (!slot->is_storyboard && media_prefix_ci(url, "data:capy-storyboard;")) {
-    if (!media_parse_storyboard_uri(url, slot)) {
-      slot->state = -1;
-      return 0;
-    }
-  }
-  fetch_url = slot->is_storyboard ? slot->sprite_url : url;
-  if (!browser_fetch_subresource_allowed(env->page_secure, fetch_url)) {
-    slot->state = -1;
-    return 0;
-  }
-  slot->state = -1;
-  if (!slot->raw_bytes)
-    slot->raw_bytes = (uint8_t *)media_lazy_alloc(MEDIA_VIDEO_BYTES_MAX);
-  if (!slot->raw_bytes) return 0;
-  if (!media_stream_with_yt_fallback(env, fetch_url, slot->raw_bytes,
-                                     MEDIA_VIDEO_BYTES_MAX,
-                                     "bytes=0-4194303", &slot->len))
-    return 0;
-  ct = media_header(env->scratch_resp, "Content-Type");
-  if (!page_budget_add_bytes(env->budget, slot->len)) return 0;
-
-  if (slot->is_storyboard) {
-#ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
-    struct capyos_image img;
-    if (!media_is_image_ct(ct)) return 0;
-    if (capyos_image_decode(slot->raw_bytes, slot->len, &img) != 0 ||
-        img.width < slot->sb_cols || img.height < slot->sb_rows)
-      return 0;
-    slot->cur_frame_idx = 0u;
-    slot->elapsed_sec = 0u;
-    slot->last_step_ms = env->now_ms;
-    slot->state = 1;
-    return 1;
-#else
-    return 0;
-#endif
-  }
-
-  if (!media_is_video_ct(ct)) return 0;
   if (slot->session) {
     capyos_video_session_close(slot->session);
     slot->session = NULL;
@@ -251,6 +241,8 @@ int media_fetch_video_url(const struct browser_media_env *env,
     slot->duration_sec =
         (uint32_t)(((uint64_t)slot->frame_count * 66u) / 1000u);
   }
+  if (seek_to > 0u && seek_to < slot->frame_count)
+    (void)capyos_video_session_seek(slot->session, seek_to);
   slot->has_cur_frame = 0;
   if (capyos_video_session_next_frame(slot->session, &slot->cur_frame) != 0) {
     capyos_video_session_close(slot->session);
@@ -261,38 +253,193 @@ int media_fetch_video_url(const struct browser_media_env *env,
   slot->cur_frame_idx = slot->cur_frame.frame_index;
   if (slot->cur_frame.delay_ms >= 20u)
     slot->frame_delay_ms = media_clamp_delay_ms(slot->cur_frame.delay_ms);
-  slot->elapsed_sec = 0u;
-  slot->last_step_ms = env->now_ms;
+  media_update_elapsed(slot);
+  slot->last_step_ms = now_ms;
   slot->state = 1;
   return 1;
+}
+
+int media_fetch_video_url(const struct browser_media_env *env,
+                          const char *src, size_t slen) {
+  char url[BROWSER_NAVIGATION_URL_MAX];
+  char range_hdr[48];
+  struct media_video_slot *slot;
+  const char *ct;
+  if (!src || slen == 0u || slen >= sizeof(url)) return 0;
+  media_copy(url, sizeof(url), src, slen);
+  slot = media_vid_slot(url);
+  if (!slot || (slot->url[0] != '\0' && slot->state != 0)) return 0;
+  media_copy(slot->url, sizeof(slot->url), url, slen);
+
+  /* Generic MediaSource buffer: blob:capy-mse/<id> (zero network request). */
+  if (media_prefix_ci(url, "blob:capy-mse/")) {
+    const uint8_t *mse_bytes = NULL;
+    size_t mse_len = 0u, i;
+    char mime[64];
+    slot->is_mse = 1;
+    slot->range_done = 1;
+    slot->state = -1;
+    if (!g_mse_get_fn ||
+        !g_mse_get_fn(url, &mse_bytes, &mse_len, mime, sizeof(mime)) ||
+        !mse_bytes || mse_len == 0u)
+      return 0;
+    if (!slot->raw_bytes)
+      slot->raw_bytes = (uint8_t *)media_lazy_alloc(MEDIA_VIDEO_BYTES_MAX);
+    if (!slot->raw_bytes) return 0;
+    if (mse_len > MEDIA_VIDEO_BYTES_MAX) mse_len = MEDIA_VIDEO_BYTES_MAX;
+    for (i = 0u; i < mse_len; ++i) slot->raw_bytes[i] = mse_bytes[i];
+    slot->len = mse_len;
+    slot->total_size = mse_len;
+    slot->next_offset = mse_len;
+    if (!media_open_slot_session(slot, env->now_ms, 0u)) return 0;
+    slot->audio_state = 0;
+    return 1;
+  }
+
+  if (!browser_fetch_subresource_allowed(env->page_secure, url)) {
+    slot->state = -1;
+    return 0;
+  }
+  slot->state = -1;
+  if (!slot->raw_bytes)
+    slot->raw_bytes = (uint8_t *)media_lazy_alloc(MEDIA_VIDEO_BYTES_MAX);
+  if (!slot->raw_bytes) return 0;
+  media_format_range_hdr(MEDIA_VIDEO_CHUNK_BYTES, range_hdr, sizeof(range_hdr));
+  if (!media_stream_fetch_range(env, url, slot->raw_bytes,
+                                MEDIA_VIDEO_BYTES_MAX, range_hdr,
+                                &slot->len))
+    return 0;
+  ct = media_header(env->scratch_resp, "Content-Type");
+  if (!page_budget_add_bytes(env->budget, slot->len)) return 0;
+  if (!media_is_video_ct(ct)) return 0;
+  slot->next_offset = slot->len;
+  {
+    const char *cr = media_header(env->scratch_resp, "Content-Range");
+    size_t total = 0u;
+    if (env->scratch_resp->status_code == 206 && cr &&
+        media_parse_content_range(cr, &total) && total > slot->len) {
+      slot->supports_range = 1;
+      slot->total_size = total;
+      slot->range_done = 0;
+    } else {
+      slot->supports_range = 0;
+      slot->total_size = slot->len;
+      slot->range_done = 1;
+    }
+  }
+  if (!media_open_slot_session(slot, env->now_ms, 0u)) return 0;
+  slot->elapsed_sec = 0u;
+  return 1;
+}
+
+int media_has_stream_pending(void) {
+  size_t i;
+  for (i = 0u; i < MEDIA_VIDEO_MAX; ++i) {
+    struct media_video_slot *s = &g_media_videos[i];
+    if (s->state != 1) continue;
+    if (s->supports_range && !s->range_done &&
+        s->next_offset < s->total_size && s->len < MEDIA_VIDEO_BYTES_MAX)
+      return 1;
+    if (s->is_mse && g_mse_get_fn) {
+      const uint8_t *b = NULL;
+      size_t blen = 0u;
+      if (g_mse_get_fn(s->url, &b, &blen, NULL, 0u) && blen > s->len &&
+          s->len < MEDIA_VIDEO_BYTES_MAX)
+        return 1;
+    }
+  }
+  return 0;
+}
+
+int media_step_stream_slots(const struct browser_media_env *env) {
+  size_t i;
+  for (i = 0u; i < MEDIA_VIDEO_MAX; ++i) {
+    struct media_video_slot *s = &g_media_videos[i];
+    if (s->state != 1 || !s->raw_bytes) continue;
+    if (s->is_mse && g_mse_get_fn) {
+      const uint8_t *b = NULL;
+      size_t blen = 0u, k;
+      if (g_mse_get_fn(s->url, &b, &blen, NULL, 0u) && b && blen > s->len &&
+          s->len < MEDIA_VIDEO_BYTES_MAX) {
+        size_t cap = blen < MEDIA_VIDEO_BYTES_MAX ? blen : MEDIA_VIDEO_BYTES_MAX;
+        uint32_t cur = s->cur_frame_idx;
+        for (k = s->len; k < cap; ++k) s->raw_bytes[k] = b[k];
+        s->len = cap;
+        s->total_size = cap;
+        s->next_offset = cap;
+        (void)media_open_slot_session(s, env->now_ms, cur);
+        if (s->audio_state == -1 && s->audio_url[0] == '\0') s->audio_state = 0;
+        return 1;
+      }
+    }
+    if (s->supports_range && !s->range_done &&
+        s->next_offset < s->total_size && s->len < MEDIA_VIDEO_BYTES_MAX) {
+      char range_hdr[48];
+      size_t room = MEDIA_VIDEO_BYTES_MAX - s->len;
+      size_t chunk = MEDIA_VIDEO_CHUNK_BYTES;
+      size_t got = 0u;
+      if (chunk > room) chunk = room;
+      if (s->next_offset + chunk > s->total_size)
+        chunk = s->total_size - s->next_offset;
+      media_format_range_span(s->next_offset, s->next_offset + chunk - 1u,
+                              range_hdr, sizeof(range_hdr));
+      if (media_stream_fetch_range(env, s->url, s->raw_bytes + s->len, room,
+                                   range_hdr, &got) &&
+          got > 0u) {
+        uint32_t cur = s->cur_frame_idx;
+        s->len += got;
+        s->next_offset += got;
+        if (s->next_offset >= s->total_size || s->len >= MEDIA_VIDEO_BYTES_MAX)
+          s->range_done = 1;
+        (void)media_open_slot_session(s, env->now_ms, cur);
+        if (s->audio_state == -1 && s->audio_url[0] == '\0') s->audio_state = 0;
+        return 1;
+      }
+      s->range_done = 1;
+    }
+  }
+  return 0;
 }
 
 int media_fetch_audio_url(const struct browser_media_env *env,
                           struct media_video_slot *slot) {
 #ifdef CAPYOS_HAVE_CAPYCODECS_AAC
   const char *ct;
-  if (!slot || slot->state != 1 || slot->audio_state != 0 ||
-      !slot->audio_url[0])
-    return 0;
+  const uint8_t *src_bytes;
+  size_t src_len;
+  if (!slot || slot->state != 1 || slot->audio_state != 0) return 0;
   slot->audio_state = -1;
-  if (!browser_fetch_subresource_allowed(env->page_secure, slot->audio_url))
-    return 0;
-  if (!slot->audio_raw)
-    slot->audio_raw = (uint8_t *)media_lazy_alloc(MEDIA_AUDIO_BYTES_MAX);
   if (!slot->wav_buf)
     slot->wav_buf = (uint8_t *)media_lazy_alloc(MEDIA_WAV_BYTES_MAX);
   if (!g_aac_dec)
     g_aac_dec = (struct capy_aac_dec *)media_lazy_alloc(sizeof(*g_aac_dec));
-  if (!slot->audio_raw || !slot->wav_buf || !g_aac_dec) return 0;
-  if (!media_stream_with_yt_fallback(env, slot->audio_url, slot->audio_raw,
-                                     MEDIA_AUDIO_BYTES_MAX,
-                                     "bytes=0-2097151", &slot->audio_len))
-    return 0;
-  ct = media_header(env->scratch_resp, "Content-Type");
-  if (!media_is_audio_ct(ct)) return 0;
-  if (capy_aac_decode_mp4_to_wav(g_aac_dec, slot->audio_raw, slot->audio_len,
+  if (!slot->wav_buf || !g_aac_dec) return 0;
+
+  if (slot->audio_url[0] != '\0') {
+    char range_hdr[48];
+    if (!browser_fetch_subresource_allowed(env->page_secure, slot->audio_url))
+      return 0;
+    if (!slot->audio_raw)
+      slot->audio_raw = (uint8_t *)media_lazy_alloc(MEDIA_AUDIO_BYTES_MAX);
+    if (!slot->audio_raw) return 0;
+    media_format_range_hdr(MEDIA_AUDIO_BYTES_MAX, range_hdr, sizeof(range_hdr));
+    if (!media_stream_fetch_range(env, slot->audio_url, slot->audio_raw,
+                                  MEDIA_AUDIO_BYTES_MAX, range_hdr,
+                                  &slot->audio_len))
+      return 0;
+    ct = media_header(env->scratch_resp, "Content-Type");
+    if (!media_is_audio_ct(ct)) return 0;
+    src_bytes = slot->audio_raw;
+    src_len = slot->audio_len;
+  } else {
+    /* Muxed MP4: extract embedded AAC-LC audio track directly. */
+    if (!slot->raw_bytes || slot->len < 64u) return 0;
+    src_bytes = slot->raw_bytes;
+    src_len = slot->len;
+  }
+  if (capy_aac_decode_mp4_to_wav(g_aac_dec, src_bytes, src_len,
                                  slot->wav_buf, MEDIA_WAV_BYTES_MAX,
-                                 &slot->wav_len, 25u) != CAPY_AAC_OK ||
+                                 &slot->wav_len, 120u) != CAPY_AAC_OK ||
       slot->wav_len <= 44u) {
     return 0;
   }
@@ -306,87 +453,19 @@ int media_fetch_audio_url(const struct browser_media_env *env,
 #endif
 }
 
-#ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
-static int media_resolve_storyboard_cell(struct media_video_slot *slot,
-                                         const uint32_t **pixels,
-                                         uint32_t *width, uint32_t *height) {
-  struct capyos_image img;
-  uint32_t cw, ch, col, row, ox, oy, dw, dh, y, x;
-  if (capyos_image_decode(slot->raw_bytes, slot->len, &img) != 0 ||
-      slot->sb_cols == 0u || slot->sb_rows == 0u) {
-    slot->state = -1;
-    return 0;
-  }
-  cw = img.width / slot->sb_cols;
-  ch = img.height / slot->sb_rows;
-  if (cw == 0u || ch == 0u) {
-    slot->state = -1;
-    return 0;
-  }
-  col = slot->cur_frame_idx % slot->sb_cols;
-  row = (slot->cur_frame_idx / slot->sb_cols) % slot->sb_rows;
-  ox = col * cw;
-  oy = row * ch;
-  dw = cw <= MEDIA_SB_CELL_MAX_W ? cw : MEDIA_SB_CELL_MAX_W;
-  dh = ch <= MEDIA_SB_CELL_MAX_H ? ch : MEDIA_SB_CELL_MAX_H;
-  for (y = 0u; y < dh; ++y) {
-    uint32_t sy = oy + (uint32_t)(((uint64_t)y * (uint64_t)ch) / (uint64_t)dh);
-    const uint32_t *srow = img.pixels + (size_t)sy * (size_t)img.width;
-    uint32_t *drow = g_sb_frame + (size_t)y * (size_t)dw;
-    for (x = 0u; x < dw; ++x) {
-      uint32_t sx = ox + (uint32_t)(((uint64_t)x * (uint64_t)cw) / (uint64_t)dw);
-      drow[x] = srow[sx];
-    }
-  }
-  *pixels = g_sb_frame;
-  *width = dw;
-  *height = dh;
-  return 1;
-}
-#endif
 #endif /* CAPYOS_HAVE_CAPYCODECS_VIDEO */
-
-int browser_media_register_storyboard(const char *key_url,
-                                      const char *sprite_url, uint32_t cols,
-                                      uint32_t rows, uint32_t count,
-                                      uint32_t interval_ms) {
-#ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
-  struct media_video_slot *vs;
-  size_t klen, slen;
-  if (!key_url || !sprite_url || cols == 0u || rows == 0u || cols > 16u ||
-      rows > 16u)
-    return -1;
-  klen = media_strlen(key_url);
-  slen = media_strlen(sprite_url);
-  if (klen == 0u || klen >= BROWSER_NAVIGATION_URL_MAX || slen == 0u ||
-      slen >= BROWSER_NAVIGATION_URL_MAX)
-    return -1;
-  vs = media_vid_slot(key_url);
-  if (!vs) return -1;
-  media_copy(vs->url, sizeof(vs->url), key_url, klen);
-  media_copy(vs->sprite_url, sizeof(vs->sprite_url), sprite_url, slen);
-  vs->is_storyboard = 1;
-  vs->sb_cols = cols;
-  vs->sb_rows = rows;
-  if (count == 0u || count > cols * rows) count = cols * rows;
-  vs->frame_count = count;
-  vs->cur_frame_idx = 0u;
-  vs->frame_delay_ms = media_clamp_delay_ms(interval_ms > 0u ? interval_ms : 2000u);
-  vs->duration_sec = (uint32_t)(((uint64_t)count * vs->frame_delay_ms) / 1000u);
-  vs->state = 0;
-  return 0;
-#else
-  (void)key_url; (void)sprite_url; (void)cols; (void)rows; (void)count;
-  (void)interval_ms;
-  return -1;
-#endif
-}
 
 int browser_media_resolve_video(void *ctx, const char *src, size_t src_len,
                                 size_t dom_node, uint32_t media_flags,
                                 const uint32_t **pixels, uint32_t *width,
                                 uint32_t *height, int *playing,
                                 uint32_t *frame_idx, uint32_t *frame_count) {
+static browser_media_mse_get_fn g_mse_get_fn;
+
+void browser_media_set_mse_provider(browser_media_mse_get_fn fn) {
+  g_mse_get_fn = fn;
+}
+
 #ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
   char url[BROWSER_NAVIGATION_URL_MAX];
   struct media_video_slot *slot;
@@ -397,19 +476,10 @@ int browser_media_resolve_video(void *ctx, const char *src, size_t src_len,
   media_copy(url, sizeof(url), src, src_len);
   slot = media_vid_slot(url);
   if (!slot || slot->state != 1) return 0;
-  if (slot->is_storyboard) {
-#ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
-    if (!media_resolve_storyboard_cell(slot, pixels, width, height)) return 0;
-#else
-    slot->state = -1;
-    return 0;
-#endif
-  } else {
-    if (!slot->has_cur_frame || !slot->cur_frame.pixels) return 0;
-    *pixels = slot->cur_frame.pixels;
-    *width = slot->cur_frame.width;
-    *height = slot->cur_frame.height;
-  }
+  if (!slot->has_cur_frame || !slot->cur_frame.pixels) return 0;
+  *pixels = slot->cur_frame.pixels;
+  *width = slot->cur_frame.width;
+  *height = slot->cur_frame.height;
   if (playing) *playing = slot->playing;
   if (frame_idx) *frame_idx = slot->cur_frame_idx;
   if (frame_count) *frame_count = slot->frame_count;
@@ -427,6 +497,12 @@ void browser_media_get_video_stats(int *muted, uint32_t *elapsed_sec,
   if (muted) *muted = 0;
   if (elapsed_sec) *elapsed_sec = 0u;
   if (duration_sec) *duration_sec = 0u;
+static browser_media_mse_get_fn g_mse_get_fn;
+
+void browser_media_set_mse_provider(browser_media_mse_get_fn fn) {
+  g_mse_get_fn = fn;
+}
+
 #ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
   {
     size_t i;
@@ -443,6 +519,12 @@ void browser_media_get_video_stats(int *muted, uint32_t *elapsed_sec,
 }
 
 int browser_media_step_playback(uint64_t now_ms) {
+static browser_media_mse_get_fn g_mse_get_fn;
+
+void browser_media_set_mse_provider(browser_media_mse_get_fn fn) {
+  g_mse_get_fn = fn;
+}
+
 #ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
   size_t i;
   int advanced = 0;
@@ -454,12 +536,7 @@ int browser_media_step_playback(uint64_t now_ms) {
       continue;
     }
     if ((now_ms - s->last_step_ms) < (uint64_t)s->frame_delay_ms) continue;
-    if (s->is_storyboard) {
-      s->cur_frame_idx = (s->cur_frame_idx + 1u) % s->frame_count;
-      s->last_step_ms = now_ms;
-      media_update_elapsed(s);
-      advanced = 1;
-    } else if (s->session) {
+    if (s->session) {
       struct capyos_video_frame vf;
       if (capyos_video_session_next_frame(s->session, &vf) != 0) {
         if (capyos_video_session_seek(s->session, 0u) != 0 ||
@@ -491,6 +568,12 @@ int browser_media_click_video(const struct capy_dl *dl, int32_t mouse_x,
                               int32_t mouse_y, int32_t page_y,
                               int32_t scroll_y, uint32_t cell_w,
                               uint32_t cell_h) {
+static browser_media_mse_get_fn g_mse_get_fn;
+
+void browser_media_set_mse_provider(browser_media_mse_get_fn fn) {
+  g_mse_get_fn = fn;
+}
+
 #ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
   size_t i;
   if (!dl || cell_w == 0u || cell_h == 0u) return 0;
@@ -528,6 +611,12 @@ int browser_media_click_video(const struct capy_dl *dl, int32_t mouse_x,
 int browser_media_click_video_px(const struct capy_dl_px *dl,
                                  const struct capy_dl_px_node *nd,
                                  int32_t px, int32_t py, uint64_t now_ms) {
+static browser_media_mse_get_fn g_mse_get_fn;
+
+void browser_media_set_mse_provider(browser_media_mse_get_fn fn) {
+  g_mse_get_fn = fn;
+}
+
 #ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
   char url[BROWSER_NAVIGATION_URL_MAX];
   struct media_video_slot *vs;
@@ -554,7 +643,7 @@ int browser_media_click_video_px(const struct capy_dl_px *dl,
       uint32_t target = (uint32_t)((((int64_t)(px - track_x)) *
                                     (int64_t)vs->frame_count) / track_w);
       if (target >= vs->frame_count) target = vs->frame_count - 1u;
-      if (!vs->is_storyboard && vs->session) {
+      if (vs->session) {
         struct capyos_video_frame vf;
         if (capyos_video_session_seek(vs->session, target) == 0 &&
             capyos_video_session_next_frame(vs->session, &vf) == 0) {

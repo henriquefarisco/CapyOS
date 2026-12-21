@@ -29,10 +29,10 @@ USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/134.0.0.0 Safari/537.36"
 )
-SITES = (
-    ("youtube", "https://www.youtube.com/"),
-    ("wikipedia", "https://www.wikipedia.org/"),
-    ("tumblr", "https://www.tumblr.com/"),
+DEFAULT_SITES = (
+    ("site-1", "https://example.com/"),
+    ("site-2", "https://www.wikipedia.org/"),
+    ("site-3", "https://www.iana.org/"),
 )
 
 
@@ -151,7 +151,34 @@ def parse_args() -> argparse.Namespace:
         default=MAX_BROWSER_BODY_BYTES,
         help="Per-site bytes retained for the guest (maximum 524288)",
     )
+    parser.add_argument(
+        "--site",
+        action="append",
+        default=[],
+        metavar="NAME=URL",
+        help="Parameterized fixture entry (repeatable; overrides defaults)",
+    )
     return parser.parse_args()
+
+
+def _resolve_sites(raw_sites: list[str]) -> tuple[tuple[str, str], ...]:
+    if not raw_sites:
+        return DEFAULT_SITES
+    resolved: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for item in raw_sites:
+        if "=" not in item:
+            raise ValueError(f"invalid --site {item!r}; expected NAME=URL")
+        name, url = item.split("=", 1)
+        name = name.strip()
+        url = url.strip()
+        if not name or not url.startswith(("http://", "https://")):
+            raise ValueError(f"invalid --site {item!r}")
+        if name in seen:
+            raise ValueError(f"duplicate --site name {name!r}")
+        seen.add(name)
+        resolved.append((name, url))
+    return tuple(resolved)
 
 
 def main() -> int:
@@ -171,11 +198,12 @@ def main() -> int:
 
     output_dir = Path(args.output_dir).expanduser().resolve()
     try:
+        sites = _resolve_sites(args.site)
         captures = [
             capture_with_retries(
                 name, url, args.retries, args.timeout, args.max_served_bytes
             )
-            for name, url in SITES
+            for name, url in sites
         ]
         output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -217,7 +245,7 @@ def main() -> int:
         )
         print(f"[ok] manifest: {output_dir / 'manifest.json'}")
         return 0
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         print(f"[err] real-site capture failed: {exc}", file=sys.stderr)
         return 1
 

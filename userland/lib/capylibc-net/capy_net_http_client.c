@@ -26,16 +26,68 @@ extern int capy_net_internal_https_fail_closed(
     const struct capy_url_parts *url);
 extern capy_net_err_t capy_net_internal_tls_error_to_net(capy_tls_err_t err);
 
-#define HTTP_CLIENT_HEAD_CAP      (24u * 1024u)
-#define HTTP_CLIENT_REQ_CAP       (4096u)
-#define HTTP_CLIENT_STREAM_CHUNK  (4096u)
-#define HTTP_CLIENT_INFLATE_MAX   (3u * 1024u * 1024u)
+#if defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)
+#include <stdlib.h>
+#define HTTP_CL_HOST_BUILD 1
+#else
+#define HTTP_CL_HOST_BUILD 0
+#endif
 
-/* Static .bss scratch buffers (single-threaded ring-3 client). */
+#define HTTP_CLIENT_HEAD_CAP            (24u * 1024u)
+#define HTTP_CLIENT_REQ_CAP             (8192u)
+#define HTTP_CLIENT_STREAM_CHUNK        (4096u)
+#define HTTP_CLIENT_INFLATE_MAX         (16u * 1024u * 1024u)
+#define HTTP_CLIENT_EXCHANGE_TIMEOUT_MS (12000u)
+
+static uint64_t cl_now_ms(void) {
+#if !HTTP_CL_HOST_BUILD
+  uint64_t us = capy_clock_monotonic_us();
+  if (us > 0u) return us / 1000u;
+  return (uint64_t)(capy_time() > 0 ? capy_time() : 1L) * 10u;
+#else
+  return 0u;
+#endif
+}
+
+static int cl_timed_out(uint64_t start_ms) {
+#if !HTTP_CL_HOST_BUILD
+  uint64_t now = cl_now_ms();
+  return (start_ms > 0u && now >= start_ms &&
+          (now - start_ms) >= HTTP_CLIENT_EXCHANGE_TIMEOUT_MS);
+#else
+  (void)start_ms;
+  return 0;
+#endif
+}
+
+static void cl_maybe_yield(uint32_t iter) {
+#if !HTTP_CL_HOST_BUILD
+  if ((iter & 3u) == 3u) capy_yield();
+#else
+  (void)iter;
+#endif
+}
+
+/* Static .bss scratch buffers (single-threaded ring-3 client).
+ * Large inflate scratch is lazily mapped on the first compressed response. */
 static char g_client_req_buf[HTTP_CLIENT_REQ_CAP];
 static char g_client_head_buf[HTTP_CLIENT_HEAD_CAP];
 static uint8_t g_client_stream_buf[HTTP_CLIENT_STREAM_CHUNK];
-static uint8_t g_client_inflate_buf[HTTP_CLIENT_INFLATE_MAX];
+static uint8_t *g_client_inflate_buf;
+
+static uint8_t *cl_ensure_inflate_buf(void) {
+  if (g_client_inflate_buf) return g_client_inflate_buf;
+#if HTTP_CL_HOST_BUILD
+  g_client_inflate_buf = (uint8_t *)malloc(HTTP_CLIENT_INFLATE_MAX);
+#else
+  {
+    void *p = capy_mmap(NULL, HTTP_CLIENT_INFLATE_MAX,
+                        CAPY_PROT_READ | CAPY_PROT_WRITE, 0u);
+    if (p && p != (void *)-1) g_client_inflate_buf = (uint8_t *)p;
+  }
+#endif
+  return g_client_inflate_buf;
+}
 
 struct client_conn {
   int fd;
@@ -238,6 +290,18 @@ static int cl_build_request(const struct capy_url_parts *u,
         cl_buf_puts(buf, cap, &pos, "Upgrade-Insecure-Requests: 1\r\n") != 0)
       goto overflow;
   }
+  if (opts && opts->cookie_header && opts->cookie_header[0]) {
+    size_t clen = 0u;
+    while (opts->cookie_header[clen]) clen++;
+    if (!http_header_value_safe(opts->cookie_header, clen)) {
+      capy_net_internal_set_error(CAPY_NET_EPARSE);
+      return -1;
+    }
+    if (cl_buf_puts(buf, cap, &pos, "Cookie: ") != 0 ||
+        cl_buf_puts(buf, cap, &pos, opts->cookie_header) != 0 ||
+        cl_buf_puts(buf, cap, &pos, "\r\n") != 0)
+      goto overflow;
+  }
   if (opts && opts->headers) {
     int i;
     for (i = 0; i < opts->header_count; ++i) {
@@ -334,33 +398,44 @@ static int cl_connect_and_send(const char *url,
     }
   }
 
-  while (head_len < sizeof(g_client_head_buf)) {
-    size_t i;
-    long n = cl_recv(conn, g_client_head_buf + head_len,
-                     sizeof(g_client_head_buf) - head_len);
-    if (n < 0) {
-      cl_close(conn);
-      capy_net_internal_set_error(CAPY_NET_ERECV);
-      return -1;
-    }
-    if (n == 0) {
-      cl_close(conn);
-      capy_net_internal_set_error(CAPY_NET_EHTTP);
-      return -1;
-    }
-    head_len += (size_t)n;
-    for (i = 0u; i + 1u < head_len; ++i) {
-      if (i + 3u < head_len && g_client_head_buf[i] == '\r' &&
-          g_client_head_buf[i + 1u] == '\n' &&
-          g_client_head_buf[i + 2u] == '\r' &&
-          g_client_head_buf[i + 3u] == '\n') {
-        header_end = i + 4u;
-        goto got_head;
+  {
+    uint64_t rx_start = cl_now_ms();
+    uint32_t rx_iter = 0u;
+    while (head_len < sizeof(g_client_head_buf)) {
+      size_t i;
+      long n;
+      if (cl_timed_out(rx_start)) {
+        cl_close(conn);
+        capy_net_internal_set_error(CAPY_NET_ERECV);
+        return -1;
       }
-      if (g_client_head_buf[i] == '\n' && g_client_head_buf[i + 1u] == '\n') {
-        header_end = i + 2u;
-        goto got_head;
+      n = cl_recv(conn, g_client_head_buf + head_len,
+                  sizeof(g_client_head_buf) - head_len);
+      if (n < 0) {
+        cl_close(conn);
+        capy_net_internal_set_error(CAPY_NET_ERECV);
+        return -1;
       }
+      if (n == 0) {
+        cl_close(conn);
+        capy_net_internal_set_error(CAPY_NET_EHTTP);
+        return -1;
+      }
+      head_len += (size_t)n;
+      for (i = 0u; i + 1u < head_len; ++i) {
+        if (i + 3u < head_len && g_client_head_buf[i] == '\r' &&
+            g_client_head_buf[i + 1u] == '\n' &&
+            g_client_head_buf[i + 2u] == '\r' &&
+            g_client_head_buf[i + 3u] == '\n') {
+          header_end = i + 4u;
+          goto got_head;
+        }
+        if (g_client_head_buf[i] == '\n' && g_client_head_buf[i + 1u] == '\n') {
+          header_end = i + 2u;
+          goto got_head;
+        }
+      }
+      cl_maybe_yield(++rx_iter);
     }
   }
   cl_close(conn);
@@ -429,21 +504,26 @@ static int cl_inflate_body(enum cl_encoding enc, uint8_t *body_buf,
     return -1;
   }
 
+  uint8_t *ibuf = cl_ensure_inflate_buf();
+  if (!ibuf) {
+    capy_net_internal_set_error(CAPY_NET_EBUF);
+    return -1;
+  }
   tinf_init();
-  dst_len = (unsigned int)(body_buf_cap < sizeof(g_client_inflate_buf)
+  dst_len = (unsigned int)(body_buf_cap < HTTP_CLIENT_INFLATE_MAX
                                ? body_buf_cap
-                               : sizeof(g_client_inflate_buf));
+                               : HTTP_CLIENT_INFLATE_MAX);
   if (enc == CL_ENC_GZIP) {
-    rc = tinf_gzip_uncompress(g_client_inflate_buf, &dst_len, body_buf,
+    rc = tinf_gzip_uncompress(ibuf, &dst_len, body_buf,
                               (unsigned int)out->body_len);
   } else if (enc == CL_ENC_DEFLATE) {
-    rc = tinf_zlib_uncompress(g_client_inflate_buf, &dst_len, body_buf,
+    rc = tinf_zlib_uncompress(ibuf, &dst_len, body_buf,
                               (unsigned int)out->body_len);
     if (rc != TINF_OK) {
-      dst_len = (unsigned int)(body_buf_cap < sizeof(g_client_inflate_buf)
+      dst_len = (unsigned int)(body_buf_cap < HTTP_CLIENT_INFLATE_MAX
                                    ? body_buf_cap
-                                   : sizeof(g_client_inflate_buf));
-      rc = tinf_uncompress(g_client_inflate_buf, &dst_len, body_buf,
+                                   : HTTP_CLIENT_INFLATE_MAX);
+      rc = tinf_uncompress(ibuf, &dst_len, body_buf,
                            (unsigned int)out->body_len);
     }
   } else {
@@ -456,7 +536,7 @@ static int cl_inflate_body(enum cl_encoding enc, uint8_t *body_buf,
                                                      : CAPY_NET_EHTTP);
     return -1;
   }
-  for (i = 0u; i < (size_t)dst_len; ++i) body_buf[i] = g_client_inflate_buf[i];
+  for (i = 0u; i < (size_t)dst_len; ++i) body_buf[i] = ibuf[i];
   out->body_len = (size_t)dst_len;
   out->content_length = (size_t)dst_len;
   return 0;
@@ -490,13 +570,21 @@ int capy_http_exchange(const char *url,
 
   if (chunked) {
     struct capy_http_chunk_decoder dec;
+    uint64_t rx_start = cl_now_ms();
+    uint32_t rx_iter = 0u;
     int drc;
     capy_http_chunk_decoder_init(&dec, body_buf, body_buf_cap);
     drc = capy_http_chunk_decoder_feed(
         &dec, (const uint8_t *)g_client_head_buf + header_end,
         head_len - header_end);
     while (drc == 0) {
-      long n = cl_recv(&conn, g_client_stream_buf, sizeof(g_client_stream_buf));
+      long n;
+      if (cl_timed_out(rx_start)) {
+        cl_close(&conn);
+        capy_net_internal_set_error(CAPY_NET_ERECV);
+        return -1;
+      }
+      n = cl_recv(&conn, g_client_stream_buf, sizeof(g_client_stream_buf));
       if (n < 0) {
         cl_close(&conn);
         capy_net_internal_set_error(CAPY_NET_ERECV);
@@ -508,6 +596,7 @@ int capy_http_exchange(const char *url,
         return -1;
       }
       drc = capy_http_chunk_decoder_feed(&dec, g_client_stream_buf, (size_t)n);
+      cl_maybe_yield(++rx_iter);
     }
     if (drc < 0) {
       cl_close(&conn);
@@ -538,45 +627,55 @@ int capy_http_exchange(const char *url,
       out->body_len = store;
       if (store < consume) out->truncated = 1;
     }
-    for (;;) {
-      uint8_t *dst;
-      size_t cap;
-      int into_body;
-      long n;
-      if (cl_known && body_received >= out->content_length) break;
-      into_body = (body_buf_cap > 0u && out->body_len < body_buf_cap);
-      if (into_body) {
-        dst = body_buf + out->body_len;
-        cap = body_buf_cap - out->body_len;
-      } else {
-        dst = g_client_stream_buf;
-        cap = sizeof(g_client_stream_buf);
-      }
-      if (cl_known && cap > out->content_length - body_received)
-        cap = out->content_length - body_received;
-      if (cap == 0u) break;
-      n = cl_recv(&conn, dst, cap);
-      if (n < 0) {
-        cl_close(&conn);
-        capy_net_internal_set_error(CAPY_NET_ERECV);
-        return -1;
-      }
-      if (n == 0) {
-        if (cl_known && body_received < out->content_length) {
+    {
+      uint64_t rx_start = cl_now_ms();
+      uint32_t rx_iter = 0u;
+      for (;;) {
+        uint8_t *dst;
+        size_t cap;
+        int into_body;
+        long n;
+        if (cl_known && body_received >= out->content_length) break;
+        if (cl_timed_out(rx_start)) {
           cl_close(&conn);
-          capy_net_internal_set_error(CAPY_NET_EHTTP);
+          capy_net_internal_set_error(CAPY_NET_ERECV);
           return -1;
         }
-        break;
-      }
-      body_received += (size_t)n;
-      if (into_body) {
-        out->body_len += (size_t)n;
-        if (cl_known && body_received < out->content_length &&
-            out->body_len == body_buf_cap)
+        into_body = (body_buf_cap > 0u && out->body_len < body_buf_cap);
+        if (into_body) {
+          dst = body_buf + out->body_len;
+          cap = body_buf_cap - out->body_len;
+        } else {
+          dst = g_client_stream_buf;
+          cap = sizeof(g_client_stream_buf);
+        }
+        if (cl_known && cap > out->content_length - body_received)
+          cap = out->content_length - body_received;
+        if (cap == 0u) break;
+        n = cl_recv(&conn, dst, cap);
+        if (n < 0) {
+          cl_close(&conn);
+          capy_net_internal_set_error(CAPY_NET_ERECV);
+          return -1;
+        }
+        if (n == 0) {
+          if (cl_known && body_received < out->content_length) {
+            cl_close(&conn);
+            capy_net_internal_set_error(CAPY_NET_EHTTP);
+            return -1;
+          }
+          break;
+        }
+        body_received += (size_t)n;
+        if (into_body) {
+          out->body_len += (size_t)n;
+          if (cl_known && body_received < out->content_length &&
+              out->body_len == body_buf_cap)
+            out->truncated = 1;
+        } else {
           out->truncated = 1;
-      } else {
-        out->truncated = 1;
+        }
+        cl_maybe_yield(++rx_iter);
       }
     }
   }
@@ -639,6 +738,7 @@ int capy_http_download_stream(const char *url,
     stream_opts.user_agent = NULL;
     stream_opts.accept_gzip = 0;
     stream_opts.privacy_headers = 1;
+    stream_opts.cookie_header = NULL;
   }
 
   if (cl_connect_and_send(url, &stream_opts, &conn, out, &head_len,

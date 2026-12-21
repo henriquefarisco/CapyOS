@@ -34,9 +34,8 @@
  * (<=HTTP_MAX_PATH). */
 #define BROWSER_FETCH_URL_MAX (HTTP_MAX_HOST + HTTP_MAX_PATH + 16u)
 
-/* Per-fetch response body scratch (2.5 MiB in .bss covers modern Google and
- * full YouTube watch documents while staying well inside container limits). */
-#define BROWSER_FETCH_BODY_MAX (2560u * 1024u)
+/* Per-fetch response body scratch (16 MiB lazy capy_mmap/calloc arena). */
+#define BROWSER_FETCH_BODY_MAX (16u * 1024u * 1024u)
 
 struct browser_fetch_header {
   const char *name;
@@ -57,11 +56,16 @@ struct browser_fetch_ctx {
   char page_url[BROWSER_FETCH_URL_MAX];
   char last_content_disposition[256];
   uint32_t transport_calls;           /* REAL network fetches actually issued */
-  uint8_t fetch_body[BROWSER_FETCH_BODY_MAX]; /* real-transport body scratch */
+  long last_now;                      /* injected clock for active transport */
+  uint8_t *fetch_body;                /* lazy real-transport body scratch */
+  size_t fetch_body_cap;
 };
 
 /* Reset the session (cache + jar), the HSTS store and the transport counter. */
 void browser_fetch_init(struct browser_fetch_ctx *ctx);
+
+/* Ensure ctx->fetch_body is lazily mapped (16 MiB). Returns pointer or NULL. */
+uint8_t *browser_fetch_ensure_body(struct browser_fetch_ctx *ctx);
 
 /* Plan a top-level navigation to `url`: classify its scheme, consult the HSTS
  * store (a known HSTS host forces https), then apply the HTTPS-first navigation
@@ -138,13 +142,13 @@ int browser_fetch_subresource_allowed_ex(struct browser_fetch_ctx *ctx,
                                          enum http_csp_directive directive,
                                          const char *suburl);
 
-/* HTTP POST over the real ring-3 transport (forms & YouTube Innertube API). */
+/* HTTP POST over the real ring-3 transport (HTML forms & JSON/REST APIs). */
 int browser_fetch_post(struct browser_fetch_ctx *ctx, const char *url,
                        const char *content_type, const uint8_t *body,
                        size_t body_len, struct http_response *resp, long now);
 
 /* Extended POST/GET/stream helpers allowing caller-supplied headers (such as
- * X-YouTube-Client-Name/Version or Range) and custom User-Agent. */
+ * custom API headers or Range) and custom User-Agent. */
 int browser_fetch_post_ex(struct browser_fetch_ctx *ctx, const char *url,
                           const char *content_type, const uint8_t *body,
                           size_t body_len,
@@ -162,5 +166,10 @@ int browser_fetch_stream(struct browser_fetch_ctx *ctx, const char *url,
                          int extra_header_count, const char *user_agent,
                          browser_fetch_stream_fn on_chunk, void *chunk_ctx,
                          struct http_response *resp);
+
+/* Check CORS Access-Control-Allow-Origin for a JS fetch/XHR response. */
+int browser_fetch_cors_allowed(const struct browser_fetch_ctx *ctx,
+                               const char *target_url,
+                               const struct http_response *resp);
 
 #endif /* CAPYOS_BROWSER_FETCH_H */

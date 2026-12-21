@@ -304,6 +304,7 @@ int browser_downloads_start(struct browser_download_manager *mgr,
   opts.user_agent = "Mozilla/5.0 (X11; CapyOS) CapyBrowser/1.0";
   opts.accept_gzip = 0;
   opts.privacy_headers = 1;
+  opts.cookie_header = NULL;
 
   for (hop = 0u; hop < 6u; ++hop) {
     struct bd_stream_ctx sctx;

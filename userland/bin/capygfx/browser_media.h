@@ -37,12 +37,40 @@ void browser_media_fetch_css(const struct browser_media_env *env,
 int browser_media_prefetch_step(const struct browser_media_env *env,
                                 const struct capy_dl *dl,
                                 int compatibility_mode);
+int browser_media_prefetch_step_px(const struct browser_media_env *env,
+                                   const struct capy_dl *dl,
+                                   const struct capy_dl_px *dl_px,
+                                   int compatibility_mode);
 
 /* Return 1 if more image/video/audio entries remain un-fetched. */
 int browser_media_has_pending(const struct capy_dl *dl);
+int browser_media_has_pending_px(const struct capy_dl *dl,
+                                 const struct capy_dl_px *dl_px);
+
+/* Rewind px prefetch cursors without evicting already-cached assets. */
+void browser_media_rescan_px(void);
+
+/* Register generic MSE blob:capy-mse/<id> buffer lookup provider. */
+typedef int (*browser_media_mse_get_fn)(const char *blob_url,
+                                        const uint8_t **out_bytes,
+                                        size_t *out_len, char *mime_out,
+                                        size_t mime_cap);
+void browser_media_set_mse_provider(browser_media_mse_get_fn fn);
+
+/* Fetch URL following bounded HTTP 301/302/303/307/308 redirects with
+ * HTTPS-downgrade rejection and CSP/SSRF checks on every hop. */
+int browser_media_fetch_redirects(const struct browser_media_env *env,
+                                  const char *url,
+                                  enum http_csp_directive directive,
+                                  int max_hops, char *out_final_url,
+                                  size_t out_cap);
 
 /* Return 1 if at least one cached image or video decoded cleanly. */
 int browser_media_any_image_ready(void);
+
+/* Lookup natural pixel dimensions of an already-cached image (0 if absent). */
+int browser_media_get_image_size(void *ctx, const char *src, size_t src_len,
+                                 uint32_t *width, uint32_t *height);
 
 /* Pure cache-only image resolver for capyos_browser_render_pixels / dl_px. */
 int browser_media_resolve_image(void *ctx, const char *src, size_t src_len,
@@ -71,11 +99,5 @@ int browser_media_click_video(const struct capy_dl *dl, int32_t mouse_x,
 int browser_media_click_video_px(const struct capy_dl_px *dl,
                                  const struct capy_dl_px_node *nd,
                                  int32_t px, int32_t py, uint64_t now_ms);
-
-/* Pre-register a YouTube storyboard sprite-sheet video slot keyed by `key_url`. */
-int browser_media_register_storyboard(const char *key_url,
-                                      const char *sprite_url, uint32_t cols,
-                                      uint32_t rows, uint32_t count,
-                                      uint32_t interval_ms);
 
 #endif /* CAPYOS_CAPYGFX_BROWSER_MEDIA_H */

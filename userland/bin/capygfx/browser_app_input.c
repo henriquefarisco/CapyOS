@@ -17,22 +17,26 @@ static uint32_t app_measure_text_px(const char *text, size_t len,
 }
 
 void browser_app_rebuild_dl_px(uint32_t page_width, uint32_t page_height) {
-  if (page_width == 0u || page_height == 0u) {
+  if (page_width == 0u || page_height == 0u ||
+      browser_app_ensure_arenas() != 0) {
     g_app.have_dl_px = 0;
     return;
   }
-  capy_style_sheet_init(&g_app.style_sheet, page_width, page_height, 0);
+  capy_style_sheet_init(g_app.style_sheet, page_width, page_height, 0);
   if (g_app.css_len > 0u)
-    (void)capy_style_parse(&g_app.style_sheet, g_app.css, g_app.css_len);
-  if (capy_style_compute(&g_app.page.dom, &g_app.style_sheet,
-                         &g_app.style_tree) == 0 &&
-      capy_layout_px(&g_app.page.dom, &g_app.style_tree,
-                     g_app.navigation.current_url, (int32_t)page_width,
-                     (int32_t)page_height, app_measure_text_px, NULL,
-                     &g_app.dl_px) == 0) {
+    (void)capy_style_parse(g_app.style_sheet, g_app.css, g_app.css_len);
+  if (capy_style_compute(&g_app.page->dom, g_app.style_sheet,
+                         g_app.style_tree) == 0 &&
+      capy_layout_px_ex(&g_app.page->dom, g_app.style_tree,
+                        g_app.navigation.current_url, (int32_t)page_width,
+                        (int32_t)page_height, app_measure_text_px, NULL,
+                        browser_media_get_image_size, NULL,
+                        g_app.dl_px) == 0) {
     g_app.have_dl_px = 1;
+    browser_rt_set_dl_px(g_app.dl_px);
   } else {
     g_app.have_dl_px = 0;
+    browser_rt_set_dl_px(NULL);
   }
 }
 
@@ -73,7 +77,7 @@ static enum capygfx_toolbar_action handle_key_down(
     return action;
   }
 
-  frc = browser_forms_key(&g_app.forms, &g_app.page.dom, g_app.display_list,
+  frc = browser_forms_key(&g_app.forms, &g_app.page->dom, g_app.display_list,
                           g_app.navigation.current_url, event->code, nav_target,
                           nav_cap, g_app.pending_post_body,
                           sizeof(g_app.pending_post_body), &is_post);
@@ -87,15 +91,16 @@ static enum capygfx_toolbar_action handle_key_down(
     return action;
   }
 
-  jrc = browser_rt_dispatch_key(&g_app.page, g_app.navigation.current_url,
+  jrc = browser_rt_dispatch_key(g_app.page, g_app.navigation.current_url,
                                 width, "keydown", event->code, nav_target,
                                 nav_cap);
   if (jrc == 2 && nav_target[0]) return CAPYGFX_TOOLBAR_ACTION_GO;
   if (jrc == 1) {
     struct capygfx_toolbar_layout tl;
     capygfx_toolbar_compute_layout(width, height, &tl);
-    g_app.display_list = &g_app.page.display_list;
+    g_app.display_list = &g_app.page->display_list;
     browser_app_rebuild_dl_px(width, tl.page_height);
+    if (browser_rt_take_media_dirty()) browser_media_rescan_px();
     *redraw_io = 1;
     return action;
   }
@@ -133,7 +138,7 @@ static enum capygfx_toolbar_action handle_mouse_down(
                                       event->y);
   if (action == CAPYGFX_TOOLBAR_ACTION_BOOKMARK) {
     char title[BROWSER_HISTORY_TITLE_MAX];
-    size_t tlen = capy_dom_get_title(&g_app.page.dom, title, sizeof(title));
+    size_t tlen = capy_dom_get_title(&g_app.page->dom, title, sizeof(title));
     title[tlen < sizeof(title) ? tlen : sizeof(title) - 1u] = '\0';
     (void)browser_history_toggle_bookmark(&g_app.history, title,
                                           g_app.navigation.current_url);
@@ -156,13 +161,13 @@ static enum capygfx_toolbar_action handle_mouse_down(
     return CAPYGFX_TOOLBAR_ACTION_NONE;
   }
 
-  if (action == CAPYGFX_TOOLBAR_ACTION_NONE && g_app.have_dl_px &&
+  if (action == CAPYGFX_TOOLBAR_ACTION_NONE && g_app.have_dl_px && g_app.dl_px &&
       event->y >= (int32_t)layout.page_y) {
     int32_t py = event->y - (int32_t)layout.page_y;
     const struct capy_dl_px_node *ctrl =
-        browser_dl_px_hit_control(&g_app.dl_px, event->x, py, g_app.scroll_y);
+        browser_dl_px_hit_control(g_app.dl_px, event->x, py, g_app.scroll_y);
     const struct capy_dl_px_node *lnk =
-        browser_dl_px_hit_link(&g_app.dl_px, event->x, py, g_app.scroll_y);
+        browser_dl_px_hit_link(g_app.dl_px, event->x, py, g_app.scroll_y);
     if (ctrl && ctrl->kind == CAPY_DL_PX_INPUT) {
       g_app.forms.focused_dom_node = ctrl->dom_node;
       g_app.forms.len = 0u;
@@ -174,7 +179,7 @@ static enum capygfx_toolbar_action handle_mouse_down(
                        : sizeof(g_app.forms.text) - 1u;
         size_t k;
         for (k = 0u; k < n; ++k)
-          g_app.forms.text[k] = g_app.dl_px.strings[ctrl->text_off + k];
+          g_app.forms.text[k] = g_app.dl_px->strings[ctrl->text_off + k];
         g_app.forms.text[n] = '\0';
         g_app.forms.len = n;
         g_app.forms.cursor = n;
@@ -184,7 +189,7 @@ static enum capygfx_toolbar_action handle_mouse_down(
       return CAPYGFX_TOOLBAR_ACTION_NONE;
     }
     if (ctrl && ctrl->kind == CAPY_DL_PX_VIDEO) {
-      if (browser_media_click_video_px(&g_app.dl_px, ctrl, event->x,
+      if (browser_media_click_video_px(g_app.dl_px, ctrl, event->x,
                                        py + g_app.scroll_y,
                                        browser_app_now_ms())) {
         *redraw_io = 1;
@@ -194,7 +199,7 @@ static enum capygfx_toolbar_action handle_mouse_down(
     if (ctrl && ctrl->kind == CAPY_DL_PX_BUTTON) {
       int is_post = 0;
       struct capy_dom_form_info fi;
-      if (capy_dom_collect_form_fields(&g_app.page.dom, ctrl->dom_node,
+      if (capy_dom_collect_form_fields(&g_app.page->dom, ctrl->dom_node,
                                        ctrl->dom_node, &fi) &&
           fi.action[0] != '\0') {
         size_t k;
@@ -242,7 +247,7 @@ static enum capygfx_toolbar_action handle_mouse_down(
       size_t n = lnk->url_len < nav_cap - 1u ? lnk->url_len : nav_cap - 1u;
       size_t k;
       for (k = 0u; k < n; ++k)
-        nav_target[k] = g_app.dl_px.strings[lnk->url_off + k];
+        nav_target[k] = g_app.dl_px->strings[lnk->url_off + k];
       nav_target[n] = '\0';
       (void)capygfx_toolbar_set_address(&g_app.toolbar, nav_target);
       return CAPYGFX_TOOLBAR_ACTION_GO;
@@ -251,7 +256,7 @@ static enum capygfx_toolbar_action handle_mouse_down(
   if (action == CAPYGFX_TOOLBAR_ACTION_NONE && g_app.display_list) {
     int is_post = 0;
     int frc = browser_forms_mouse_down(
-        &g_app.forms, &g_app.page.dom, g_app.display_list,
+        &g_app.forms, &g_app.page->dom, g_app.display_list,
         g_app.navigation.current_url, event->x, event->y, layout.page_y,
         g_app.scroll_y, APP_CELL_W, APP_CELL_H, nav_target, nav_cap,
         g_app.pending_post_body, sizeof(g_app.pending_post_body), &is_post);
@@ -293,14 +298,15 @@ static enum capygfx_toolbar_action handle_mouse_down(
       return CAPYGFX_TOOLBAR_ACTION_GO;
     }
     if (browser_rt_is_active()) {
-      int jrc = browser_rt_dispatch_mouse(
-          &g_app.page, g_app.navigation.current_url, width, "click", event->x,
+      int jrc = browser_rt_dispatch_mouse_px(
+          g_app.page, g_app.navigation.current_url, width, "click", event->x,
           event->y, layout.page_y, g_app.scroll_y, APP_CELL_W, APP_CELL_H, 0,
-          nav_target, nav_cap);
+          g_app.have_dl_px ? g_app.dl_px : NULL, nav_target, nav_cap);
       if (jrc == 2 && nav_target[0]) return CAPYGFX_TOOLBAR_ACTION_GO;
       if (jrc == 1) {
-        g_app.display_list = &g_app.page.display_list;
+        g_app.display_list = &g_app.page->display_list;
         browser_app_rebuild_dl_px(width, layout.page_height);
+        if (browser_rt_take_media_dirty()) browser_media_rescan_px();
         *redraw_io = 1;
       }
     }
@@ -368,11 +374,14 @@ int browser_app_handle_event(const struct capy_gfx_event *event, int window,
       }
       if (browser_rt_is_active()) {
         char redir[BROWSER_NAVIGATION_URL_MAX];
-        if (browser_rt_dispatch_mouse(
-                &g_app.page, g_app.navigation.current_url, *width_io,
+        if (browser_rt_dispatch_mouse_px(
+                g_app.page, g_app.navigation.current_url, *width_io,
                 "mousemove", event->x, event->y, layout.page_y, g_app.scroll_y,
-                APP_CELL_W, APP_CELL_H, 0, redir, sizeof(redir)) == 1) {
+                APP_CELL_W, APP_CELL_H, 0,
+                g_app.have_dl_px ? g_app.dl_px : NULL,
+                redir, sizeof(redir)) == 1) {
           browser_app_rebuild_dl_px(*width_io, layout.page_height);
+          if (browser_rt_take_media_dirty()) browser_media_rescan_px();
           *redraw_io = 1;
         }
       }
@@ -387,11 +396,11 @@ int browser_app_handle_event(const struct capy_gfx_event *event, int window,
              g_app.forms.focused_dom_node == CAPY_DOM_NONE &&
              browser_rt_is_active()) {
     char redir[BROWSER_NAVIGATION_URL_MAX];
-    if (browser_rt_dispatch_key(&g_app.page, g_app.navigation.current_url,
+    if (browser_rt_dispatch_key(g_app.page, g_app.navigation.current_url,
                                 *width_io, "keyup", event->code, redir,
                                 sizeof(redir)) == 1) {
       capygfx_toolbar_compute_layout(*width_io, *height_io, &layout);
-      g_app.display_list = &g_app.page.display_list;
+      g_app.display_list = &g_app.page->display_list;
       browser_app_rebuild_dl_px(*width_io, layout.page_height);
       *redraw_io = 1;
     }

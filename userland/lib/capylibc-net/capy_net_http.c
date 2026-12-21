@@ -25,7 +25,7 @@
  *
  * Buffer sizing:
  *   - HEADER_BUF_CAP = 16 KiB covers modern CSP, reporting and cookie headers
- *     (YouTube currently exceeds 4 KiB); larger heads remain rejected as
+ *     (many modern sites exceed 4 KiB); larger heads remain rejected as
  *     CAPY_NET_EHTTP rather than silently truncated or allocated without a
  *     bound.
  *   - Body is streamed directly into the caller's buf; we never
@@ -265,7 +265,45 @@ int capy_http_parse_headers(const char *buf, size_t len,
       http_header_copy(out->content_encoding, sizeof(out->content_encoding),
                        buf + colon + 1, real_end - (colon + 1));
     }
-    if (out->header_count >= CAPY_HTTP_MAX_HEADERS) continue;
+    if (out->header_count >= CAPY_HTTP_MAX_HEADERS) {
+      size_t nlen = colon - line_start;
+      const char *nm = buf + line_start;
+      int important =
+          http_header_name_eq_ci(nm, nlen, "Set-Cookie") ||
+          http_header_name_eq_ci(nm, nlen, "Content-Type") ||
+          http_header_name_eq_ci(nm, nlen, "Content-Range") ||
+          http_header_name_eq_ci(nm, nlen, "Access-Control-Allow-Origin") ||
+          http_header_name_eq_ci(nm, nlen, "Strict-Transport-Security") ||
+          http_header_name_eq_ci(nm, nlen, "Content-Security-Policy") ||
+          http_header_name_eq_ci(nm, nlen, "Cache-Control") ||
+          http_header_name_eq_ci(nm, nlen, "Content-Length");
+      int slot = -1;
+      if (!important) continue;
+      for (int s = 0; s < out->header_count; ++s) {
+        const char *en = out->headers[s].name;
+        if (!http_streq_ci(en, "Set-Cookie") &&
+            !http_streq_ci(en, "Content-Type") &&
+            !http_streq_ci(en, "Content-Range") &&
+            !http_streq_ci(en, "Access-Control-Allow-Origin") &&
+            !http_streq_ci(en, "Strict-Transport-Security") &&
+            !http_streq_ci(en, "Content-Security-Policy") &&
+            !http_streq_ci(en, "Cache-Control") &&
+            !http_streq_ci(en, "ETag") &&
+            !http_streq_ci(en, "Last-Modified") &&
+            !http_streq_ci(en, "Expires") &&
+            !http_streq_ci(en, "Content-Length") &&
+            !http_streq_ci(en, "Connection")) {
+          slot = s;
+          break;
+        }
+      }
+      if (slot < 0) continue;
+      http_header_copy(out->headers[slot].name, sizeof(out->headers[slot].name),
+                       nm, nlen);
+      http_header_copy(out->headers[slot].value, sizeof(out->headers[slot].value),
+                       buf + colon + 1, real_end - (colon + 1));
+      continue;
+    }
 
     struct capy_http_header *h = &out->headers[out->header_count];
     http_header_copy(h->name, sizeof(h->name),

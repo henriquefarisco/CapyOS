@@ -1259,9 +1259,11 @@ CAPYBROWSER_PIPELINE_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/html_parse.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_parse.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_style.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_style_match.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/cascade.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/layout.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/layout_px.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/layout_px_inline.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/display_list.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_lexer.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_bridge.o \
@@ -1274,8 +1276,12 @@ CAPYBROWSER_PIPELINE_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_heap.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_regex.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_stdlib.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_stdlib_extra.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_dom.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_webapi.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_lexer.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_eval.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_stmt.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/page_render.o
 
 # One rule per sibling source dir feeding the shared output dir; Make selects the
@@ -1357,7 +1363,9 @@ CAPYCODECS_IMAGE_SRCS := \
 	$(CAPYCODECS_DIR)/src/image/qoi_decode.c \
 	$(CAPYCODECS_DIR)/src/image/ico_decode.c \
 	$(CAPYCODECS_DIR)/src/image/gif_decode.c \
-	$(CAPYCODECS_DIR)/src/image/webp_decode.c
+	$(CAPYCODECS_DIR)/src/image/webp_decode.c \
+	$(CAPYCODECS_DIR)/src/image/webp_vp8l.c \
+	$(CAPYCODECS_DIR)/src/image/webp_vp8.c
 
 CAPYCODECS_VIDEO_AVAILABLE :=
 CAPYCODECS_VIDEO_CFLAGS :=
@@ -1442,7 +1450,9 @@ CAPYCODECS_IMAGE_GFX_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/qoi_decode.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/ico_decode.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/gif_decode.o \
-	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/webp_decode.o
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/webp_decode.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/webp_vp8l.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/webp_vp8.o
 
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_image.o: $(USERLAND_DIR)/bin/capybrowse/browser_image.c
 	@mkdir -p $(dir $@)
@@ -1469,12 +1479,14 @@ endif
 CAPYCODECS_AAC_AVAILABLE :=
 CAPYCODECS_AAC_CFLAGS :=
 CAPYCODECS_AAC_GFX_OBJ :=
+CAPYCODECS_AAC_SRCS :=
 ifneq ($(strip $(CAPYCODECS_DIR)),)
   ifneq ($(wildcard $(CAPYCODECS_DIR)/src/audio/aac_decode.h),)
     CAPYCODECS_AAC_AVAILABLE := 1
     CAPYCODECS_AAC_CFLAGS := -DCAPYOS_HAVE_CAPYCODECS_AAC -I$(CAPYCODECS_DIR)/src/audio
-    CAPYCODECS_AAC_GFX_OBJ := $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/aac_decode.o
-$(CAPYCODECS_AAC_GFX_OBJ): $(CAPYCODECS_DIR)/src/audio/aac_decode.c
+    CAPYCODECS_AAC_SRCS := $(addprefix $(CAPYCODECS_DIR)/src/audio/,$(CAPY_AUDIO_AAC_SRCS))
+    CAPYCODECS_AAC_GFX_OBJ := $(addprefix $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/,$(CAPY_AUDIO_AAC_SRCS:.c=.o))
+$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/aac_%.o: $(CAPYCODECS_DIR)/src/audio/aac_%.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Os $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(CAPYCODECS_AAC_CFLAGS) $(DEPFLAGS64) -c $< -o $@
   endif
@@ -2040,6 +2052,7 @@ CAPYGFX_OBJS += \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_input.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_runtime.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_rt_storage.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_smoke.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_font.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_font_blob.o \
@@ -2049,8 +2062,6 @@ CAPYGFX_OBJS += \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_media_stream.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_pages.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_ui_forms.o \
-	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_youtube.o \
-	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_youtube_render.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_pipeline.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_navigation.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_downloads.o \
@@ -2312,7 +2323,7 @@ iso-uefi-build: $(UEFI_LOADER) $(CAPYOS_ELF64) $(MANIFEST64) $(BOOT_CONFIG_BIN) 
 	cp $(CAPYOS_ELF64) $(ISO_DIR_EFI)/boot/capyos64.bin
 	cp $(MANIFEST64) $(ISO_DIR_EFI)/boot/manifest.bin
 	cp $(BOOT_CONFIG_BIN) $(ISO_DIR_EFI)/boot/capycfg.bin
-	$(MK_EFIBOOT_HOST) --out $(EFI_BOOT)/efiboot.img --size 16M --spc 2 --label EFIBOOT --bootx64 $(UEFI_LOADER) --kernel $(CAPYOS_ELF64) --manifest $(MANIFEST64) --bootcfg $(BOOT_CONFIG_BIN)
+	$(MK_EFIBOOT_HOST) --out $(EFI_BOOT)/efiboot.img --size 64M --spc 4 --label EFIBOOT --bootx64 $(UEFI_LOADER) --kernel $(CAPYOS_ELF64) --manifest $(MANIFEST64) --bootcfg $(BOOT_CONFIG_BIN)
 	@set -e; ISO_OUT="$(ISO_IMG_EFI)"; LAST_BUILT="$(ISO_LAST_BUILT_FILE)"; mkdir -p "$$(dirname "$$ISO_OUT")" "$$(dirname "$$LAST_BUILT")"; if [ -e "$$ISO_OUT" ] && ! rm -f "$$ISO_OUT" 2>/dev/null; then ISO_OUT_ALT="$$ISO_OUT.$$(date +%s).iso"; echo "[warn] Nao foi possivel sobrescrever $$ISO_OUT (provavel lock/perm). Gerando $$ISO_OUT_ALT"; ISO_OUT="$$ISO_OUT_ALT"; fi; xorriso -as mkisofs -R -f -e EFI/BOOT/efiboot.img -no-emul-boot -o "$$ISO_OUT" $(ISO_DIR_EFI); test -s "$$ISO_OUT"; printf '%s\n' "$$ISO_OUT" > "$$LAST_BUILT.tmp"; mv "$$LAST_BUILT.tmp" "$$LAST_BUILT"; echo "[ok] ISO UEFI gerada em $$ISO_OUT"; echo "[ok] Ultima ISO registrada em $$LAST_BUILT"
 
 # Manifest 64-bit (para BOOT partition GPT) - LBA relativo default = 1 (logo apÃƒÆ’Ã‚Â³s o manifest)
@@ -3673,9 +3684,11 @@ TEST_PIPELINE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_match.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px_inline.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
@@ -3688,8 +3701,12 @@ TEST_PIPELINE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_heap.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_extra.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_webapi.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stmt.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 TEST_PIPELINE_MAIN := $(BUILD)/tests/browser_pipeline_main.c
 TEST_PIPELINE_INCLUDES := \
@@ -3732,9 +3749,11 @@ TEST_BROWSER_JS_DOM_SRCS := \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_match.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px_inline.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
@@ -3747,8 +3766,12 @@ TEST_BROWSER_JS_DOM_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_heap.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_extra.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_webapi.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stmt.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 
 .PHONY: test-browser-js-dom
@@ -3782,9 +3805,11 @@ TEST_BROWSER_MEDIA_SRCS := \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_match.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px_inline.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
@@ -3797,12 +3822,16 @@ TEST_BROWSER_MEDIA_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_heap.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_extra.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_webapi.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stmt.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 
 ifneq ($(strip $(CAPYCODECS_AAC_AVAILABLE)),)
-TEST_BROWSER_MEDIA_SRCS += $(CAPYCODECS_DIR)/src/audio/aac_decode.c
+TEST_BROWSER_MEDIA_SRCS += $(CAPYCODECS_AAC_SRCS)
 endif
 
 .PHONY: test-browser-media
@@ -3899,8 +3928,7 @@ TEST_BROWSER_E2E_CORE_SRCS := \
 	userland/bin/capygfx/browser_pages.c \
 	userland/bin/capygfx/browser_ui_forms.c \
 	userland/bin/capygfx/browser_app_runtime.c \
-	userland/bin/capygfx/browser_youtube.c \
-	userland/bin/capygfx/browser_youtube_render.c \
+	userland/bin/capygfx/browser_app_rt_storage.c \
 	userland/bin/capybrowse/browser_render_pixel.c \
 	userland/bin/capybrowse/browser_resources.c \
 	userland/bin/capybrowse/browser_navigation.c \
@@ -3914,9 +3942,11 @@ TEST_BROWSER_E2E_CORE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_match.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px_inline.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
@@ -3929,8 +3959,12 @@ TEST_BROWSER_E2E_CORE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_heap.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_extra.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_webapi.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stmt.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 TEST_BROWSER_E2E_NET_SRCS := \
 	userland/bin/capybrowse/browser_fetch.c \
@@ -3949,7 +3983,7 @@ TEST_BROWSER_E2E_NET_SRCS := \
 
 .PHONY: test-browser-interactive-e2e
 test-browser-interactive-e2e: $(TEST_BROWSER_E2E_BIN)
-	@echo "Executando testes E2E interativos (Google, YouTube storyboard, Canvas games, redirects)..."
+	@echo "Executando testes E2E interativos (start page, <video>, Canvas games, redirects)..."
 	$(TEST_BROWSER_E2E_BIN)
 
 $(TEST_BROWSER_E2E_BIN): $(TEST_BROWSER_E2E_CORE_SRCS) $(TEST_BROWSER_E2E_NET_SRCS) | $(BUILD)
@@ -4683,7 +4717,7 @@ smoke-x64-qemu-capygfx-static-site:
 		$(SMOKE_X64_QEMU_CAPYGFX_STATIC_SITE_ARGS)
 
 # Regression for the production failure class: current bounded captures of
-# YouTube, Wikipedia and Tumblr are rendered consecutively by the real ring-3
+# parameterized site fixtures are rendered consecutively by the real ring-3
 # browser. The final marker is emitted only after two delayed blit/present
 # heartbeats while the process and window are still alive.
 .PHONY: smoke-x64-qemu-capygfx-real-sites
@@ -4708,13 +4742,17 @@ smoke-x64-qemu-capygfx-real-sites:
 # above. This exercises DNS + TCP + HTTPS inside the guest and is intentionally
 # opt-in: remote policy, availability or markup may change independently of
 # CapyOS. Success still requires all three pages plus two delayed presents.
+CAPYGFX_LIVE_SITE_1_URL ?= https://example.com/
+CAPYGFX_LIVE_SITE_2_URL ?= https://www.wikipedia.org/
+CAPYGFX_LIVE_SITE_3_URL ?= https://www.iana.org/
+
 .PHONY: smoke-x64-qemu-capygfx-live-sites
 smoke-x64-qemu-capygfx-live-sites:
 	@echo "Executando smoke QEMU HTTPS direto de sites reais..."
 	$(MAKE) clean
 	$(MAKE) all64 PROFILE=full CAPYOS_TLS_USERLAND_HANDSHAKE=1 \
 		CAPYOS_GFX_SMOKE=1 EXTRA_CFLAGS64='-DCAPYOS_GFX_SMOKE' \
-		EXTRA_USERLAND_CFLAGS='-DCAPYGFX_DESKTOP_INTERACTIVE -DCAPYGFX_REAL_SITE_LIVENESS_SMOKE -DCAPYGFX_INITIAL_URL=\"https://www.youtube.com/\" -DCAPYGFX_REAL_SITE_2_URL=\"https://www.wikipedia.org/\" -DCAPYGFX_REAL_SITE_3_URL=\"https://www.tumblr.com/\"'
+		EXTRA_USERLAND_CFLAGS='-DCAPYGFX_DESKTOP_INTERACTIVE -DCAPYGFX_REAL_SITE_LIVENESS_SMOKE -DCAPYGFX_INITIAL_URL=\"$(CAPYGFX_LIVE_SITE_1_URL)\" -DCAPYGFX_REAL_SITE_2_URL=\"$(CAPYGFX_LIVE_SITE_2_URL)\" -DCAPYGFX_REAL_SITE_3_URL=\"$(CAPYGFX_LIVE_SITE_3_URL)\"'
 	$(MAKE) iso-uefi ISO_REUSE_X64_VARIANT=1
 	$(MAKE) manifest64
 	python3 tools/scripts/smoke_x64_qemu_marker.py --networking \

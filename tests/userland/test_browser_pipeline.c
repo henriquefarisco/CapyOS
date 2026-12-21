@@ -177,7 +177,7 @@ int run_browser_pipeline_tests(void) {
         "<link rel=\"preload stylesheet\" href=\"/site.css\">"
         "<link rel=\"stylesheet\" href=\"https://cdn.example/x.css\">"
         "</head><body><p>x</p></body></html>";
-    struct browser_resources resources;
+    static struct browser_resources resources;
     CHECK(capy_page_render(resource_html, sizeof(resource_html) - 1u, NULL, 0u,
                            "https://capy.example/docs/", 40,
                            &resource_page) == CAPY_PAGE_OK,

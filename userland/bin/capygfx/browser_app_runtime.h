@@ -16,7 +16,28 @@
 #include "browser_navigation.h"
 #include "browser_resources.h"
 #include "capy_js.h"
+#include "layout_px.h"
 #include "page_render.h"
+
+/* Update the active pixel display list used for getBoundingClientRect(). */
+void browser_rt_set_dl_px(const struct capy_dl_px *dl_px);
+
+/* Dispatch mouse event using pixel display list hit-testing when available. */
+int browser_rt_dispatch_mouse_px(struct capy_page *page, const char *page_url,
+                                 uint32_t page_width, const char *event_type,
+                                 int32_t mouse_x, int32_t mouse_y,
+                                 uint32_t page_y, int32_t scroll_y,
+                                 uint32_t cell_w, uint32_t cell_h, int button,
+                                 const struct capy_dl_px *dl_px,
+                                 char *out_redirect, size_t out_redirect_cap);
+
+/* Return 1 (clearing flag) if JS mutated DOM media elements since last check. */
+int browser_rt_take_media_dirty(void);
+
+/* Lookup generic MediaSource buffer bytes for blob:capy-mse/<id>. */
+int browser_rt_get_mse_buffer(const char *blob_url, const uint8_t **out_bytes,
+                              size_t *out_len, char *mime_out,
+                              size_t mime_cap);
 
 /* Initialize live persistent CapyJS runtime for `page`, execute inline scripts
  * (when permitted by CSP) and allowed external <script src="..."> scripts,

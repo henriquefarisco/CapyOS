@@ -18,7 +18,7 @@ PINNED_PUBLIC_KEY_HEX = (
 )
 ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
 MANIFEST_MAX_BYTES = 767
-PAYLOAD_MAX_BYTES = 8 * 1024 * 1024
+PAYLOAD_MAX_BYTES = 64 * 1024 * 1024
 LEGACY_FIELD_ORDER = (
     "available_version",
     "channel",
@@ -46,7 +46,7 @@ FIELD_LIMITS = {
     "source": 95,
     "published_at": 23,
     "payload_url": 159,
-    "payload_size": 7,
+    "payload_size": 9,
     "payload_sha256": 64,
     "signature_ed25519": 128,
 }

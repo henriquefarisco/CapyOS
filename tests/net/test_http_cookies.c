@@ -287,6 +287,85 @@ static void test_fail_closed(void) {
         "zero cap fails closed");
 }
 
+static void test_samesite_httponly_and_persistence(void) {
+  static struct http_cookie_jar j, j2;
+  struct http_response r;
+  struct http_cookie c;
+  char buf[256];
+  char disk[4096];
+  size_t n;
+
+  http_cookie_jar_init(&j);
+  /* Legacy dash-separated Netscape Expires (4-digit and 2-digit year). */
+  CHECK(http_cookie_parse_set_cookie(
+            "d=1; Expires=Sun, 06-Nov-1994 08:49:37 GMT", "ex.com", "/", 1000,
+            &c) == 1 &&
+            c.expires == 784111777L,
+        "Netscape dash Expires parsed");
+  CHECK(http_cookie_parse_set_cookie(
+            "d2=1; Expires=Thu, 01-Jan-99 00:00:00 GMT", "ex.com", "/", 1000,
+            &c) == 1 &&
+            c.expires > 900000000L,
+        "Netscape 2-digit year Expires parsed");
+
+  /* SameSite=None without Secure rejected. */
+  CHECK(http_cookie_parse_set_cookie("bad=1; SameSite=None", "ex.com", "/",
+                                     1000, &c) == 0,
+        "SameSite=None without Secure rejected");
+  CHECK(http_cookie_parse_set_cookie("ok=1; SameSite=None; Secure", "ex.com",
+                                     "/", 1000, &c) == 1 &&
+            c.same_site == HTTP_COOKIE_SAMESITE_NONE,
+        "SameSite=None with Secure accepted");
+
+  /* 302 multi Set-Cookie with Strict, Lax, None, HttpOnly, session & persistent. */
+  resp_reset(&r, 302);
+  resp_add(&r, "Set-Cookie", "S=1; SameSite=Strict; HttpOnly; Max-Age=500");
+  resp_add(&r, "Set-Cookie", "L=2; SameSite=Lax; Max-Age=500");
+  resp_add(&r, "Set-Cookie", "N=3; SameSite=None; Secure; Max-Age=500");
+  resp_add(&r, "Set-Cookie", "EPH=4"); /* session cookie */
+  CHECK(http_cookie_jar_set_from_response(&j, "app.example", "/", &r, 1000) == 4,
+        "302 multi Set-Cookie stored");
+
+  /* Cross-site subresource: only SameSite=None; Secure sent. */
+  CHECK(http_cookie_jar_header_ex(&j, "app.example", "/", 1, 0, 0, 0, 1010, buf,
+                                  sizeof(buf)) > 0 &&
+            strcmp(buf, "N=3") == 0,
+        "cross-site subresource sends only SameSite=None;Secure");
+  /* Cross-site top-level nav: Lax + None;Secure, NOT Strict. */
+  CHECK(http_cookie_jar_header_ex(&j, "app.example", "/", 1, 0, 1, 0, 1010, buf,
+                                  sizeof(buf)) > 0 &&
+            strstr(buf, "L=2") != NULL && strstr(buf, "N=3") != NULL &&
+            strstr(buf, "S=1") == NULL,
+        "cross-site top-level nav omits Strict");
+  /* document.cookie hides HttpOnly cookie S=1 and blocks overwriting it. */
+  CHECK(http_cookie_jar_header_ex(&j, "app.example", "/", 1, 1, 0, 1, 1010, buf,
+                                  sizeof(buf)) > 0 &&
+            strstr(buf, "S=1") == NULL && strstr(buf, "L=2") != NULL,
+        "script view hides HttpOnly");
+  CHECK(http_cookie_jar_set_from_script(&j, "app.example", "/", 1, "S=evil",
+                                        1010) == 0,
+        "script cannot overwrite HttpOnly");
+  CHECK(http_cookie_jar_set_from_script(&j, "app.example", "/", 1,
+                                        "H=no; HttpOnly", 1010) == 0,
+        "script cannot set HttpOnly");
+  CHECK(http_cookie_jar_set_from_script(&j, "app.example", "/", 1,
+                                        "UI=dark; Max-Age=500", 1010) == 1,
+        "script can set normal cookie");
+
+  /* Serialize/deserialize skips session cookie EPH=4. */
+  n = http_cookie_jar_serialize(&j, 1010, disk, sizeof(disk));
+  CHECK(n > 0 && strstr(disk, "EPH") == NULL && strstr(disk, "S\t1") != NULL,
+        "serialize keeps persistent and skips session cookies");
+  http_cookie_jar_init(&j2);
+  CHECK(http_cookie_jar_deserialize(&j2, disk, n, 1010) == 4,
+        "deserialize restores persistent cookies");
+  CHECK(http_cookie_jar_header_ex(&j2, "app.example", "/", 1, 1, 1, 0, 1010,
+                                  buf, sizeof(buf)) > 0 &&
+            strstr(buf, "S=1") != NULL && strstr(buf, "UI=dark") != NULL &&
+            strstr(buf, "EPH=4") == NULL,
+        "restored jar has persistent cookies without session cookies");
+}
+
 int run_http_cookies_tests(void) {
   g_failures = 0;
   test_parse_basic();
@@ -299,6 +378,7 @@ int run_http_cookies_tests(void) {
   test_expiry_and_delete();
   test_update_and_eviction();
   test_fail_closed();
+  test_samesite_httponly_and_persistence();
   if (g_failures == 0) printf("[http_cookies] all cookie tests passed\n");
   return g_failures;
 }

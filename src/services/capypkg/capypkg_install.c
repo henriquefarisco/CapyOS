@@ -509,7 +509,7 @@ int capypkg_install(const char *name) {
     (void)ensure_install_dirs(avail);
 
     /* Keep host tests deterministic, but allocate in-kernel so the
-     * 8 MiB package contract does not permanently live in .bss. */
+     * package contract buffer does not permanently live in .bss. */
 #if defined(UNIT_TEST)
     static uint8_t payload_buffer[CAPYPKG_PAYLOAD_MAX];
     size_t payload_buffer_cap = sizeof(payload_buffer);

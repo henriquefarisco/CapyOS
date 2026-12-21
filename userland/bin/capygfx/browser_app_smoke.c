@@ -61,7 +61,7 @@ static int run_site_smoke(int window, uint32_t *pixels, uint32_t width,
   size_t i;
   if (g_app.navigation.state != BROWSER_NAVIGATION_READY ||
       !g_app.display_list || g_app.navigation.last_redirect_count != 1u ||
-      g_app.page.stylesheet.rule_count == 0u) {
+      g_app.page->stylesheet.rule_count == 0u) {
     smoke_write("capygfx-site: initial/redirect/css failed\n");
     return -1;
   }
@@ -139,15 +139,15 @@ static int run_real_site_liveness_smoke(int window, uint32_t *pixels,
                                         uint32_t width, uint32_t height) {
   unsigned int hb;
   if (!real_site_wait(CAPYGFX_INITIAL_URL, window, pixels, width, height,
-                      "[smoke] capygfx real-site youtube rendered\n"))
+                      "[smoke] capygfx real-site 1 rendered\n"))
     return -1;
   (void)real_site_next(CAPYGFX_REAL_SITE_2_URL, window, pixels, width, height);
   if (!real_site_wait(CAPYGFX_REAL_SITE_2_URL, window, pixels, width, height,
-                      "[smoke] capygfx real-site wikipedia rendered\n"))
+                      "[smoke] capygfx real-site 2 rendered\n"))
     return -1;
   (void)real_site_next(CAPYGFX_REAL_SITE_3_URL, window, pixels, width, height);
   if (!real_site_wait(CAPYGFX_REAL_SITE_3_URL, window, pixels, width, height,
-                      "[smoke] capygfx real-site tumblr rendered\n"))
+                      "[smoke] capygfx real-site 3 rendered\n"))
     return -1;
   for (hb = 1u; hb <= 2u; ++hb) {
     capy_sleep(20u);

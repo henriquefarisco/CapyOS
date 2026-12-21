@@ -13,25 +13,49 @@
 #include "browser_app_runtime.h"
 #include "browser_pages.h"
 #include "browser_render_px.h"
-#include "browser_youtube.h"
 #include "net/http_privacy.h"
+
+extern void browser_rt_cookies_load_disk(struct http_cookie_jar *jar, long now);
+extern void browser_rt_cookies_save_disk(const struct http_cookie_jar *jar,
+                                         int privacy_strict, long now);
 
 #ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
 #include "browser_image.h"
 #endif
 
-#define APP_PAGE_BYTES_MAX (8u * 1024u * 1024u)
-#define APP_PAGE_TICKS_MAX 6000L
+#define APP_PAGE_BYTES_MAX (64u * 1024u * 1024u)
+#define APP_PAGE_TICKS_MAX 12L
 #define APP_GFX_RETRY_MAX 4u
 #define APP_POLL_ERROR_MAX 8u
 #define APP_SOFT_REDIRECT_MAX 4u
 
-/* All large state lives in .bss, never on the 64 KiB ring-3 task stack. */
+/* Small control struct lives in .bss; bulk arenas use lazy capy_mmap. */
 struct browser_app_state g_app;
-static struct browser_youtube_video g_yt_video;
-static struct browser_youtube_video g_yt_alt;
-static struct browser_youtube_item g_yt_items[12];
-static char g_yt_html[65536];
+
+static void *app_lazy_alloc(size_t bytes) {
+  void *p;
+  if (bytes == 0u) return NULL;
+  p = capy_mmap(NULL, bytes, CAPY_PROT_READ | CAPY_PROT_WRITE, 0u);
+  if (!p || p == (void *)-1) return NULL;
+  return p;
+}
+
+int browser_app_ensure_arenas(void) {
+  if (!g_app.page) g_app.page = (struct capy_page *)app_lazy_alloc(sizeof(*g_app.page));
+  if (!g_app.resources)
+    g_app.resources = (struct browser_resources *)app_lazy_alloc(sizeof(*g_app.resources));
+  if (!g_app.document) g_app.document = (uint8_t *)app_lazy_alloc(APP_DOCUMENT_MAX);
+  if (!g_app.css) g_app.css = (char *)app_lazy_alloc(BROWSER_RESOURCES_CSS_MAX);
+  if (!g_app.style_sheet)
+    g_app.style_sheet = (struct capy_style_sheet *)app_lazy_alloc(sizeof(*g_app.style_sheet));
+  if (!g_app.style_tree)
+    g_app.style_tree = (struct capy_style_tree *)app_lazy_alloc(sizeof(*g_app.style_tree));
+  if (!g_app.dl_px) g_app.dl_px = (struct capy_dl_px *)app_lazy_alloc(sizeof(*g_app.dl_px));
+  return (g_app.page && g_app.resources && g_app.document && g_app.css &&
+          g_app.style_sheet && g_app.style_tree && g_app.dl_px)
+             ? 0
+             : -1;
+}
 
 size_t browser_app_len(const char *s) {
   size_t n = 0u;
@@ -168,135 +192,6 @@ struct browser_media_env browser_app_media_env(void) {
   return env;
 }
 
-static void app_extract_yt_query(const char *url, char *out, size_t cap) {
-  size_t i = 0u, pos = 0u;
-  if (!out || cap == 0u) return;
-  out[0] = '\0';
-  if (!url) return;
-  while (url[i]) {
-    if ((i == 0u || url[i - 1u] == '?' || url[i - 1u] == '&') &&
-        app_prefix_ci(url + i, "search_query=")) {
-      i += 13u;
-      while (url[i] && url[i] != '&' && url[i] != '#' && pos + 1u < cap) {
-        if (url[i] == '+') {
-          out[pos++] = ' ';
-          i++;
-        } else if (url[i] == '%' && url[i + 1u] && url[i + 2u]) {
-          int hi = (url[i + 1u] >= '0' && url[i + 1u] <= '9')
-                       ? (url[i + 1u] - '0')
-                       : ((app_lower(url[i + 1u]) >= 'a' &&
-                           app_lower(url[i + 1u]) <= 'f')
-                              ? (app_lower(url[i + 1u]) - 'a' + 10)
-                              : -1);
-          int lo = (url[i + 2u] >= '0' && url[i + 2u] <= '9')
-                       ? (url[i + 2u] - '0')
-                       : ((app_lower(url[i + 2u]) >= 'a' &&
-                           app_lower(url[i + 2u]) <= 'f')
-                              ? (app_lower(url[i + 2u]) - 'a' + 10)
-                              : -1);
-          if (hi >= 0 && lo >= 0) {
-            out[pos++] = (char)((hi << 4) | lo);
-            i += 3u;
-          } else {
-            out[pos++] = url[i++];
-          }
-        } else {
-          out[pos++] = url[i++];
-        }
-      }
-      break;
-    }
-    i++;
-  }
-  out[pos] = '\0';
-}
-
-static void app_transform_youtube_document(
-    const char *url, struct browser_navigation_response *out) {
-  char vid[16];
-  size_t yt_len = 0u, i;
-  if (!url || !out || !browser_youtube_is_url(url)) return;
-
-  if (browser_youtube_extract_video_id(url, vid, sizeof(vid))) {
-    size_t rel_count = 0u;
-    int got = (browser_youtube_parse_player_json(
-                   (const char *)g_app.document, out->body_len, &g_yt_video) ==
-               0);
-    if (!got || (!g_yt_video.has_direct_mp4 && !g_yt_video.has_storyboard)) {
-      static struct browser_youtube_innertube_req it_req;
-      char api_key[96];
-      static const enum browser_youtube_client k_clients[2] = {
-          BROWSER_YT_CLIENT_ANDROID, BROWSER_YT_CLIENT_IOS};
-      int ci;
-      api_key[0] = '\0';
-      (void)browser_youtube_extract_api_key((const char *)g_app.document,
-                                            out->body_len, api_key,
-                                            sizeof(api_key));
-      for (ci = 0; ci < 2; ++ci) {
-        struct browser_fetch_header hdrs[2];
-        if (browser_youtube_build_innertube_request_ex(
-                vid, api_key, k_clients[ci], &it_req) != 0)
-          continue;
-        hdrs[0].name = "X-YouTube-Client-Name";
-        hdrs[0].value = it_req.client_name_hdr;
-        hdrs[1].name = "X-YouTube-Client-Version";
-        hdrs[1].value = it_req.client_version_hdr;
-        if (browser_fetch_post_ex(
-                &g_app.fetch, it_req.url, "application/json",
-                (const uint8_t *)it_req.body, browser_app_len(it_req.body),
-                hdrs, 2, it_req.user_agent, &g_app.http_response,
-                browser_app_now()) >= 0 &&
-            g_app.http_response.status_code >= 200 &&
-            g_app.http_response.status_code < 300 &&
-            g_app.http_response.body && g_app.http_response.body_len > 0u) {
-          if (browser_youtube_parse_player_json(
-                  (const char *)g_app.http_response.body,
-                  g_app.http_response.body_len, &g_yt_alt) == 0 &&
-              (!got || g_yt_alt.has_direct_mp4 ||
-               (!g_yt_video.has_storyboard && g_yt_alt.has_storyboard))) {
-            g_yt_video = g_yt_alt;
-            got = 1;
-            if (g_yt_video.has_direct_mp4) break;
-          }
-        }
-      }
-    }
-    if (!got) {
-      size_t j;
-      uint8_t *p = (uint8_t *)&g_yt_video;
-      for (j = 0u; j < sizeof(g_yt_video); ++j) p[j] = 0u;
-      browser_app_copy_str(g_yt_video.video_id, sizeof(g_yt_video.video_id),
-                           vid);
-      browser_app_copy_str(g_yt_video.title, sizeof(g_yt_video.title),
-                           "Video YouTube");
-    }
-    (void)browser_youtube_parse_search_html((const char *)g_app.document,
-                                            out->body_len, g_yt_items, 12u,
-                                            &rel_count);
-    yt_len = browser_youtube_render_watch_html(
-        &g_yt_video, g_yt_items, rel_count, g_yt_html, sizeof(g_yt_html));
-  } else {
-    size_t item_count = 0u;
-    if (browser_youtube_parse_search_html((const char *)g_app.document,
-                                          out->body_len, g_yt_items, 12u,
-                                          &item_count) == 0 &&
-        item_count > 0u) {
-      char query[128];
-      app_extract_yt_query(url, query, sizeof(query));
-      yt_len = browser_youtube_render_feed_html(
-          query, g_yt_items, item_count, g_yt_html, sizeof(g_yt_html));
-    }
-  }
-
-  if (yt_len > 0u && yt_len <= sizeof(g_app.document)) {
-    for (i = 0u; i < yt_len; ++i) g_app.document[i] = (uint8_t)g_yt_html[i];
-    out->body = g_app.document;
-    out->body_len = yt_len;
-    out->content_type = "text/html";
-    out->truncated = 0;
-  }
-}
-
 static int app_fetch_navigation(void *unused, const char *url, int force_reload,
                                 struct browser_navigation_response *out) {
   char effective[BROWSER_FETCH_URL_MAX];
@@ -319,9 +214,10 @@ static int app_fetch_navigation(void *unused, const char *url, int force_reload,
                                      : HTTP_PRIVACY_STANDARD;
       g_app.toolbar.private_mode = g_app.history.private_mode;
     }
+    if (browser_app_ensure_arenas() != 0) return -1;
     len = browser_pages_render(url, &g_app.history, &g_app.downloads,
                                &g_app.fetch.privacy, g_app.history.private_mode,
-                               (char *)g_app.document, sizeof(g_app.document));
+                               (char *)g_app.document, APP_DOCUMENT_MAX);
     out->status_code = 200;
     out->body = g_app.document;
     out->body_len = len;
@@ -380,18 +276,22 @@ static int app_fetch_navigation(void *unused, const char *url, int force_reload,
   out->location =
       g_app.http_response.location[0] ? g_app.http_response.location : NULL;
   out->truncated = g_app.http_response.truncated;
+  if (g_app.fetch.privacy_mode != HTTP_PRIVACY_STRICT) {
+    browser_rt_cookies_save_disk(&g_app.fetch.session.jar, 0,
+                                 browser_app_now());
+  }
 
   if (out->status_code >= 200 && out->status_code < 300) {
     size_t i;
+    if (browser_app_ensure_arenas() != 0) return -1;
     browser_fetch_set_document_context(&g_app.fetch, wire_url,
                                        &g_app.http_response);
-    if (out->body_len > sizeof(g_app.document)) {
+    if (out->body_len > APP_DOCUMENT_MAX) {
       out->truncated = 1;
       return 0;
     }
     for (i = 0u; i < out->body_len; ++i) g_app.document[i] = out->body[i];
     out->body = g_app.document;
-    app_transform_youtube_document(wire_url, out);
   }
   return 0;
 }
@@ -415,22 +315,22 @@ static int app_document_type_allowed(const char *content_type) {
 }
 
 static int app_css_append(const uint8_t *bytes, size_t len) {
-  size_t i, room = sizeof(g_app.css) - g_app.css_len;
+  size_t i, room = BROWSER_RESOURCES_CSS_MAX - g_app.css_len;
   int complete = 1;
-  if (!bytes && len != 0u) return 0;
+  if (!g_app.css || (!bytes && len != 0u)) return 0;
   if (room == 0u) return len == 0u;
   if (len + 1u > room) {
     len = room > 1u ? room - 1u : 0u;
     complete = 0;
   }
   for (i = 0u; i < len; ++i) g_app.css[g_app.css_len++] = (char)bytes[i];
-  if (g_app.css_len < sizeof(g_app.css)) g_app.css[g_app.css_len++] = '\n';
+  if (g_app.css_len < BROWSER_RESOURCES_CSS_MAX) g_app.css[g_app.css_len++] = '\n';
   return complete;
 }
 
 static void app_update_scroll_bounds(uint32_t page_height) {
-  if (g_app.have_dl_px) {
-    g_app.max_scroll_y = g_app.dl_px.content_height - (int32_t)page_height;
+  if (g_app.have_dl_px && g_app.dl_px) {
+    g_app.max_scroll_y = g_app.dl_px->content_height - (int32_t)page_height;
     if (g_app.max_scroll_y < 0) g_app.max_scroll_y = 0;
     if (g_app.scroll_y > g_app.max_scroll_y) g_app.scroll_y = g_app.max_scroll_y;
     return;
@@ -456,7 +356,8 @@ int browser_app_scroll_by(int32_t delta) {
 
 int browser_app_build_page(uint32_t page_width, uint32_t page_height) {
   long viewport = (long)(page_width / APP_CELL_W);
-  if (!g_app.navigation.body || viewport < 1) return -1;
+  if (!g_app.navigation.body || viewport < 1 || browser_app_ensure_arenas() != 0)
+    return -1;
   page_budget_init(&g_app.budget, APP_PAGE_BYTES_MAX, APP_PAGE_TICKS_MAX,
                    browser_app_now());
   if (!page_budget_add_bytes(&g_app.budget, g_app.navigation.body_len))
@@ -470,24 +371,26 @@ int browser_app_build_page(uint32_t page_width, uint32_t page_height) {
   if (capy_page_render((const char *)g_app.navigation.body,
                        g_app.navigation.body_len, NULL, 0u,
                        g_app.navigation.current_url, viewport,
-                       &g_app.page) != CAPY_PAGE_OK)
+                       g_app.page) != CAPY_PAGE_OK)
     return -1;
-  if (browser_resources_discover(&g_app.page.dom, g_app.navigation.current_url,
-                                 &g_app.resources) != 0)
+  if (browser_resources_discover(&g_app.page->dom, g_app.navigation.current_url,
+                                 g_app.resources) != 0)
     return -1;
   capy_yield();
 
   g_app.css_len = 0u;
   g_app.page_secure = app_page_secure();
   g_app.compatibility_mode =
-      (g_app.navigation.document_truncated || g_app.page.dom.truncated) ? 1 : 0;
-  if (!app_css_append((const uint8_t *)g_app.resources.inline_css,
-                      g_app.resources.inline_css_len))
-    g_app.resources.truncated = 1;
+      (g_app.navigation.document_truncated && g_app.navigation.body_len == 0u)
+          ? 1
+          : 0;
+  if (!app_css_append((const uint8_t *)g_app.resources->inline_css,
+                      g_app.resources->inline_css_len))
+    g_app.resources->truncated = 1;
   {
     struct browser_media_env env = browser_app_media_env();
-    browser_media_fetch_css(&env, &g_app.resources, g_app.css,
-                            sizeof(g_app.css), &g_app.css_len,
+    browser_media_fetch_css(&env, g_app.resources, g_app.css,
+                            BROWSER_RESOURCES_CSS_MAX, &g_app.css_len,
                             g_app.compatibility_mode);
   }
   capy_yield();
@@ -495,26 +398,26 @@ int browser_app_build_page(uint32_t page_width, uint32_t page_height) {
   if (capy_page_render((const char *)g_app.navigation.body,
                        g_app.navigation.body_len, g_app.css, g_app.css_len,
                        g_app.navigation.current_url, viewport,
-                       &g_app.page) != CAPY_PAGE_OK)
+                       g_app.page) != CAPY_PAGE_OK)
     return -1;
 
-  (void)browser_rt_start_page(&g_app.page, &g_app.resources, &g_app.fetch,
+  (void)browser_rt_start_page(g_app.page, g_app.resources, &g_app.fetch,
                               &g_app.http_response,
                               g_app.navigation.current_url, g_app.page_secure,
                               g_app.compatibility_mode, browser_app_now(),
                               page_width, page_height, g_app.pending_redirect,
                               sizeof(g_app.pending_redirect));
 
-  g_app.display_list = &g_app.page.display_list;
+  g_app.display_list = &g_app.page->display_list;
   browser_app_rebuild_dl_px(page_width, page_height);
   g_app.scroll_y = 0;
   app_update_scroll_bounds(page_height);
-  browser_media_reset(g_app.display_list, &g_app.page.dom,
+  browser_media_reset(g_app.display_list, &g_app.page->dom,
                       g_app.compatibility_mode);
 
   if (!browser_pages_is_internal(g_app.navigation.current_url)) {
     char title[BROWSER_HISTORY_TITLE_MAX];
-    size_t tlen = capy_dom_get_title(&g_app.page.dom, title, sizeof(title));
+    size_t tlen = capy_dom_get_title(&g_app.page->dom, title, sizeof(title));
     title[tlen < sizeof(title) ? tlen : sizeof(title) - 1u] = '\0';
     if (browser_history_record(&g_app.history, (int64_t)browser_app_now(),
                                title, g_app.navigation.current_url))
@@ -553,7 +456,7 @@ int browser_app_present(int window, uint32_t *pixels, uint32_t width,
   iopts.focused_input_len = g_app.forms.len;
   iopts.focused_input_cursor = g_app.forms.cursor;
 
-  if (g_app.have_dl_px && layout.page_height > 0u) {
+  if (g_app.have_dl_px && g_app.page && g_app.dl_px && layout.page_height > 0u) {
     struct browser_render_px_opts ropts;
     ropts.resolve_image = browser_media_resolve_image;
     ropts.image_ctx = &g_app.page_secure;
@@ -567,7 +470,7 @@ int browser_app_present(int window, uint32_t *pixels, uint32_t width,
     ropts.focused_input_cursor = g_app.forms.cursor;
     browser_media_get_video_stats(&ropts.video_muted, &ropts.video_elapsed_sec,
                                   &ropts.video_duration_sec);
-    if (browser_render_px(&g_app.page.dom, &g_app.dl_px,
+    if (browser_render_px(&g_app.page->dom, g_app.dl_px,
                           pixels + (size_t)layout.page_y * width, width,
                           layout.page_height, g_app.scroll_y, &ropts) != 0) {
       g_app.have_dl_px = 0;
@@ -621,17 +524,11 @@ int browser_app_present(int window, uint32_t *pixels, uint32_t width,
 
 static int app_prepare_target_url(const char *raw_target, char *out,
                                   size_t out_cap) {
-  char unwrapped[BROWSER_NAVIGATION_URL_MAX];
   char resolved[BROWSER_NAVIGATION_URL_MAX];
-  const char *src = raw_target;
   int stripped;
   if (!raw_target || !out || out_cap == 0u) return -1;
-  if (browser_pages_unwrap_google_redirect(raw_target, unwrapped,
-                                           sizeof(unwrapped))) {
-    src = unwrapped;
-    g_app.fetch.privacy.trackers_blocked++;
-  }
-  if (browser_navigation_omnibox_resolve(src, resolved, sizeof(resolved)) < 0)
+  if (browser_navigation_omnibox_resolve(raw_target, resolved,
+                                         sizeof(resolved)) < 0)
     return -1;
   if (browser_pages_is_internal(resolved)) {
     browser_app_copy_str(out, out_cap, resolved);
@@ -761,6 +658,45 @@ int browser_app_do_navigation(enum capygfx_toolbar_action action,
     g_app.navigation.state = BROWSER_NAVIGATION_RENDER_ERROR;
     g_app.display_list = NULL;
   }
+  if (!browser_pages_is_internal(g_app.navigation.current_url)) {
+    char dbg[192];
+    size_t p = 0u, k;
+    const char *pfx = "[nav] st=";
+    char num[24];
+    int nlen;
+    size_t v;
+    for (k = 0u; pfx[k] && p + 1u < sizeof(dbg); ++k) dbg[p++] = pfx[k];
+    v = (size_t)(g_app.navigation.last_http_status > 0
+                     ? g_app.navigation.last_http_status
+                     : 0);
+    nlen = 0;
+    if (v == 0u) num[nlen++] = '0';
+    else while (v > 0u && nlen < 20) { num[nlen++] = (char)('0' + (v % 10u)); v /= 10u; }
+    while (nlen > 0 && p + 1u < sizeof(dbg)) dbg[p++] = num[--nlen];
+    pfx = " len=";
+    for (k = 0u; pfx[k] && p + 1u < sizeof(dbg); ++k) dbg[p++] = pfx[k];
+    v = g_app.navigation.body_len;
+    nlen = 0;
+    if (v == 0u) num[nlen++] = '0';
+    else while (v > 0u && nlen < 20) { num[nlen++] = (char)('0' + (v % 10u)); v /= 10u; }
+    while (nlen > 0 && p + 1u < sizeof(dbg)) dbg[p++] = num[--nlen];
+    pfx = " nodes=";
+    for (k = 0u; pfx[k] && p + 1u < sizeof(dbg); ++k) dbg[p++] = pfx[k];
+    v = g_app.page ? g_app.page->dom.node_count : 0u;
+    nlen = 0;
+    if (v == 0u) num[nlen++] = '0';
+    else while (v > 0u && nlen < 20) { num[nlen++] = (char)('0' + (v % 10u)); v /= 10u; }
+    while (nlen > 0 && p + 1u < sizeof(dbg)) dbg[p++] = num[--nlen];
+    pfx = " rc=";
+    for (k = 0u; pfx[k] && p + 1u < sizeof(dbg); ++k) dbg[p++] = pfx[k];
+    if (p + 2u < sizeof(dbg)) dbg[p++] = (rc == 0) ? '0' : '1';
+    pfx = " url=";
+    for (k = 0u; pfx[k] && p + 1u < sizeof(dbg); ++k) dbg[p++] = pfx[k];
+    for (k = 0u; g_app.navigation.current_url[k] && p + 2u < sizeof(dbg); ++k)
+      dbg[p++] = g_app.navigation.current_url[k];
+    dbg[p++] = '\n';
+    capy_write(1, dbg, p);
+  }
 
   /* Follow bounded <meta http-equiv="refresh"> or JS location redirect. */
   if (rc == 0 && g_app.navigation.state == BROWSER_NAVIGATION_READY &&
@@ -796,8 +732,11 @@ int capygfx_browser_run(int window, uint32_t *pixels, uint32_t width,
   int startup_rc;
   unsigned int poll_errors = 0u;
   if (window <= 0 || !pixels || width == 0u || height == 0u) return -1;
+  if (browser_app_ensure_arenas() != 0) return -1;
 
   browser_fetch_init(&g_app.fetch);
+  browser_rt_cookies_load_disk(&g_app.fetch.session.jar, browser_app_now());
+  browser_media_set_mse_provider(browser_rt_get_mse_buffer);
   browser_navigation_init(&g_app.navigation);
   capygfx_toolbar_init(&g_app.toolbar);
   browser_history_init(&g_app.history, "/home/admin/.config/capybrowser");
@@ -849,17 +788,25 @@ int capygfx_browser_run(int window, uint32_t *pixels, uint32_t width,
     if (!running) break;
 
     if (g_app.navigation.state == BROWSER_NAVIGATION_READY &&
-        browser_media_has_pending(g_app.display_list)) {
+        browser_media_has_pending_px(g_app.display_list,
+                                     g_app.have_dl_px ? g_app.dl_px : NULL)) {
       struct browser_media_env env = browser_app_media_env();
-      redraw |= browser_media_prefetch_step(&env, g_app.display_list,
-                                            g_app.compatibility_mode);
+      if (browser_media_prefetch_step_px(&env, g_app.display_list,
+                                         g_app.have_dl_px ? g_app.dl_px : NULL,
+                                         g_app.compatibility_mode)) {
+        struct capygfx_toolbar_layout tl;
+        capygfx_toolbar_compute_layout(width, height, &tl);
+        browser_app_rebuild_dl_px(width, tl.page_height);
+        app_update_scroll_bounds(tl.page_height);
+        redraw = 1;
+      }
     }
     redraw |= browser_media_step_playback(browser_app_now_ms());
 
     if (g_app.navigation.state == BROWSER_NAVIGATION_READY &&
         browser_rt_is_active()) {
       char js_redir[BROWSER_NAVIGATION_URL_MAX];
-      int trc = browser_rt_tick(&g_app.page, g_app.navigation.current_url,
+      int trc = browser_rt_tick(g_app.page, g_app.navigation.current_url,
                                 width, browser_app_now_ms(), js_redir,
                                 sizeof(js_redir));
       if (trc == 2 && js_redir[0]) {
@@ -870,8 +817,9 @@ int capygfx_browser_run(int window, uint32_t *pixels, uint32_t width,
       } else if (trc == 1) {
         struct capygfx_toolbar_layout tl;
         capygfx_toolbar_compute_layout(width, height, &tl);
-        g_app.display_list = &g_app.page.display_list;
+        g_app.display_list = &g_app.page->display_list;
         browser_app_rebuild_dl_px(width, tl.page_height);
+        if (browser_rt_take_media_dirty()) browser_media_rescan_px();
         redraw = 1;
       }
     }

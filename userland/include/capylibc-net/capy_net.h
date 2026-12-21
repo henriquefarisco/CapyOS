@@ -173,7 +173,7 @@ int capy_url_parse(const char *url, struct capy_url_parts *out);
 
 #define CAPY_HTTP_MAX_HEADERS         16
 #define CAPY_HTTP_MAX_HEADER_NAME     48
-#define CAPY_HTTP_MAX_HEADER_VALUE    192
+#define CAPY_HTTP_MAX_HEADER_VALUE    512
 #define CAPY_HTTP_MAX_LOCATION        2048
 
 struct capy_http_header {
@@ -216,6 +216,7 @@ struct capy_http_request_opts {
   const char                    *user_agent;    /* NULL => default minimal UA */
   int                            accept_gzip;   /* 1 => Accept-Encoding: gzip, deflate */
   int                            privacy_headers; /* 1 => DNT: 1 + Sec-GPC: 1 */
+  const char                    *cookie_header; /* optional Cookie: header (bypasses CAPY_HTTP_MAX_HEADER_VALUE) */
 };
 
 /* Streaming chunk sink for capy_http_download_stream. Return 0 to continue or

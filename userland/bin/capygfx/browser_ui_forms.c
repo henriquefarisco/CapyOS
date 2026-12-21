@@ -345,7 +345,7 @@ int browser_forms_key(struct browser_form_state *st, struct capy_dom_doc *dom,
 #define MENU_W      220u
 #define MENU_ROW_H  26u
 #define MENU_PAD    6u
-#define MENU_COUNT  8
+#define MENU_COUNT  7
 
 struct menu_entry {
   const char *label;
@@ -354,13 +354,12 @@ struct menu_entry {
 
 static const struct menu_entry g_menu_items[MENU_COUNT] = {
     {"Inicio (Start)",      "capy://start"},
-    {"Google",              "https://www.google.com/"},
-    {"YouTube",             "https://www.youtube.com/"},
     {"Jogos HTML5",         "capy://games"},
     {"Historico",           "capy://history"},
     {"Downloads",           "capy://downloads"},
     {"Favoritos",           "capy://bookmarks"},
     {"Escudo / Seguranca",  "capy://security"},
+    {"Alternar Privado",    "capy://toggle-private"},
 };
 
 static void fm_menu_bounds(uint32_t width, uint32_t height,

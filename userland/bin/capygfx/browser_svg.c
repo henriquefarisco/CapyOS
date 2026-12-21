@@ -5,12 +5,39 @@
  */
 #include "browser_svg.h"
 
+#if defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)
+#include <stdlib.h>
+#define SVG_HOST_BUILD 1
+#else
+#include <capylibc/capylibc.h>
+#define SVG_HOST_BUILD 0
+#endif
+
+#define SVG_RASTER_MAX_DIM 512u
+#define SVG_DATA_URI_RAW_MAX (256u * 1024u)
+
+static struct capy_dom_doc *g_svg_dom;
+static uint32_t *g_svg_raster;
+static uint8_t *g_svg_raw;
+
+static void *svg_lazy_alloc(size_t bytes) {
+#if SVG_HOST_BUILD
+  return calloc(1u, bytes);
+#else
+  void *p = capy_mmap(NULL, bytes, CAPY_PROT_READ | CAPY_PROT_WRITE, 0u);
+  return (p && p != (void *)-1) ? p : NULL;
+#endif
+}
+
 struct svg_state {
   uint32_t *out;
   uint32_t ow, oh;
   int32_t dx, dy, dw, dh;
+  int32_t cx0, cy0, cx1, cy1;
   float vb_x, vb_y, vb_w, vb_h;
   float sx, sy;
+  float tx, ty;
+  float gs_x, gs_y;
 };
 
 struct svg_pt {
@@ -99,6 +126,7 @@ static int svg_parse_color(const char *s, size_t len, uint32_t *argb_out) {
   }
   if (svg_eq_ci_n(s, len, "yellow")) { *argb_out = 0xFFFFFF00u; return 1; }
   if (svg_eq_ci_n(s, len, "orange")) { *argb_out = 0xFFFFA500u; return 1; }
+  if (svg_eq_ci_n(s, len, "currentcolor")) { *argb_out = 0xFF0F172Au; return 1; }
   if (len >= 5u && svg_lower(s[0]) == 'r' && svg_lower(s[1]) == 'g' &&
       svg_lower(s[2]) == 'b') {
     int c[4] = {0, 0, 0, 255};
@@ -148,6 +176,22 @@ static int svg_parse_float(const char *s, size_t len, size_t *pos, float *out) {
     }
   }
   if (!any) { *pos = i; return 0; }
+  if (i < len && (s[i] == 'e' || s[i] == 'E')) {
+    int esign = 1, exp = 0;
+    size_t j = i + 1u;
+    if (j < len && (s[j] == '-' || s[j] == '+')) {
+      esign = (s[j] == '-') ? -1 : 1;
+      j++;
+    }
+    if (j < len && s[j] >= '0' && s[j] <= '9') {
+      while (j < len && s[j] >= '0' && s[j] <= '9') {
+        if (exp < 30) exp = exp * 10 + (s[j] - '0');
+        j++;
+      }
+      while (exp-- > 0) val = (esign < 0) ? (val * 0.1f) : (val * 10.0f);
+      i = j;
+    }
+  }
   if (i + 1u < len && (s[i] == 'p' && s[i + 1u] == 'x')) i += 2u;
   *pos = i;
   *out = sign * val;
@@ -168,6 +212,7 @@ static void svg_blend(const struct svg_state *st, int32_t x, int32_t y,
                       uint32_t argb, uint32_t cov) {
   uint32_t a, d, inv, rb, g;
   if (x < 0 || y < 0 || x >= (int32_t)st->ow || y >= (int32_t)st->oh) return;
+  if (x < st->cx0 || x >= st->cx1 || y < st->cy0 || y >= st->cy1) return;
   if (x < st->dx || x >= st->dx + st->dw || y < st->dy || y >= st->dy + st->dh)
     return;
   a = (((argb >> 24) & 0xFFu) * cov + 127u) / 255u;
@@ -433,23 +478,88 @@ static void svg_draw_path(const struct svg_state *st, const char *d, size_t len,
     svg_draw_poly(st, pts, cnt, closed, has_fill, fill, has_stroke, stroke, sw);
 }
 
+static void svg_apply_transform(const char *s, size_t len,
+                                struct svg_state *st) {
+  size_t i = 0u;
+  while (i < len) {
+    while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == ',' ||
+                       s[i] == '\n' || s[i] == '\r'))
+      i++;
+    if (i + 9u < len && svg_eq_ci_n(s + i, 9u, "translate") && s[i + 9u] == '(') {
+      float dx = 0.0f, dy = 0.0f;
+      size_t p = i + 10u;
+      if (svg_parse_float(s, len, &p, &dx)) {
+        (void)svg_parse_float(s, len, &p, &dy);
+        st->tx += dx * st->gs_x;
+        st->ty += dy * st->gs_y;
+      }
+      while (p < len && s[p] != ')') p++;
+      i = (p < len) ? (p + 1u) : len;
+    } else if (i + 5u < len && svg_eq_ci_n(s + i, 5u, "scale") && s[i + 5u] == '(') {
+      float sx = 1.0f, sy = 1.0f;
+      size_t p = i + 6u;
+      if (svg_parse_float(s, len, &p, &sx)) {
+        if (!svg_parse_float(s, len, &p, &sy)) sy = sx;
+        st->gs_x *= sx;
+        st->gs_y *= sy;
+      }
+      while (p < len && s[p] != ')') p++;
+      i = (p < len) ? (p + 1u) : len;
+    } else {
+      i++;
+    }
+  }
+}
+
 static void svg_walk_children(const struct capy_dom_doc *dom, size_t parent,
-                              const struct svg_state *st, int inh_fill_on,
+                              const struct svg_state *st_in, int inh_fill_on,
                               uint32_t inh_fill, int inh_stroke_on,
                               uint32_t inh_stroke, float inh_sw, int *drawn) {
   size_t c = dom->nodes[parent].first_child;
   while (c != CAPY_DOM_NONE && c < dom->node_count) {
     const struct capy_dom_node *nd = &dom->nodes[c];
     if (nd->type == CAPY_DOM_ELEMENT) {
+      struct svg_state local = *st_in;
+      const struct svg_state *st = &local;
       int has_fill = inh_fill_on, has_stroke = inh_stroke_on;
       uint32_t fill = inh_fill, stroke = inh_stroke;
       float sw = svg_attr_float(dom, nd, "stroke-width", inh_sw);
       size_t off = 0u, len = 0u;
+      if (capy_dom_find_attr(dom, nd, "transform", &off, &len)) {
+        svg_apply_transform(dom->strings + off, len, &local);
+        local.sx = ((float)local.dw / local.vb_w) * local.gs_x;
+        local.sy = ((float)local.dh / local.vb_h) * local.gs_y;
+        local.dx = st_in->dx + (int32_t)(local.tx * ((float)local.dw / local.vb_w));
+        local.dy = st_in->dy + (int32_t)(local.ty * ((float)local.dh / local.vb_h));
+      }
       if (capy_dom_find_attr(dom, nd, "fill", &off, &len)) {
         has_fill = svg_parse_color(dom->strings + off, len, &fill);
       }
       if (capy_dom_find_attr(dom, nd, "stroke", &off, &len)) {
         has_stroke = svg_parse_color(dom->strings + off, len, &stroke);
+      }
+      if (capy_dom_find_attr(dom, nd, "fill-opacity", &off, &len)) {
+        size_t op = 0u;
+        float ov = 1.0f;
+        if (svg_parse_float(dom->strings + off, len, &op, &ov)) {
+          uint32_t a;
+          if (ov < 0.0f) ov = 0.0f;
+          if (ov > 1.0f) ov = 1.0f;
+          a = (uint32_t)(ov * 255.0f);
+          fill = (a << 24) | (fill & 0x00FFFFFFu);
+        }
+      }
+      if (capy_dom_find_attr(dom, nd, "opacity", &off, &len)) {
+        size_t op = 0u;
+        float ov = 1.0f;
+        if (svg_parse_float(dom->strings + off, len, &op, &ov)) {
+          uint32_t a;
+          if (ov < 0.0f) ov = 0.0f;
+          if (ov > 1.0f) ov = 1.0f;
+          a = (uint32_t)(ov * 255.0f);
+          fill = ((((fill >> 24) & 0xFFu) * a / 255u) << 24) | (fill & 0x00FFFFFFu);
+          stroke = ((((stroke >> 24) & 0xFFu) * a / 255u) << 24) | (stroke & 0x00FFFFFFu);
+        }
       }
       if (svg_eq(nd->name, "rect")) {
         float x = svg_attr_float(dom, nd, "x", 0.0f);
@@ -509,9 +619,12 @@ static void svg_walk_children(const struct capy_dom_doc *dom, size_t parent,
   }
 }
 
-int browser_svg_draw_dom_node(const struct capy_dom_doc *dom, size_t svg_node,
-                              uint32_t *out, uint32_t ow, uint32_t oh,
-                              int32_t dx, int32_t dy, int32_t dw, int32_t dh) {
+int browser_svg_draw_dom_node_clipped(const struct capy_dom_doc *dom,
+                                      size_t svg_node, uint32_t *out,
+                                      uint32_t ow, uint32_t oh, int32_t dx,
+                                      int32_t dy, int32_t dw, int32_t dh,
+                                      int32_t cx0, int32_t cy0, int32_t cx1,
+                                      int32_t cy1) {
   struct svg_state st;
   const struct capy_dom_node *nd;
   size_t off = 0u, len = 0u;
@@ -528,6 +641,11 @@ int browser_svg_draw_dom_node(const struct capy_dom_doc *dom, size_t svg_node,
   st.dy = dy;
   st.dw = dw;
   st.dh = dh;
+  st.cx0 = cx0 < 0 ? 0 : cx0;
+  st.cy0 = cy0 < 0 ? 0 : cy0;
+  st.cx1 = cx1 > (int32_t)ow ? (int32_t)ow : cx1;
+  st.cy1 = cy1 > (int32_t)oh ? (int32_t)oh : cy1;
+  if (st.cx1 <= st.cx0 || st.cy1 <= st.cy0) return 0;
   st.vb_x = 0.0f;
   st.vb_y = 0.0f;
   st.vb_w = svg_attr_float(dom, nd, "width", (float)dw);
@@ -550,7 +668,138 @@ int browser_svg_draw_dom_node(const struct capy_dom_doc *dom, size_t svg_node,
   if (st.vb_h <= 0.0f) st.vb_h = (float)dh;
   st.sx = (float)dw / st.vb_w;
   st.sy = (float)dh / st.vb_h;
+  st.tx = 0.0f;
+  st.ty = 0.0f;
+  st.gs_x = 1.0f;
+  st.gs_y = 1.0f;
   svg_walk_children(dom, svg_node, &st, 1, 0xFF000000u, 0, 0xFF000000u, 1.0f,
                     &drawn);
   return drawn;
+}
+
+int browser_svg_draw_dom_node(const struct capy_dom_doc *dom, size_t svg_node,
+                              uint32_t *out, uint32_t ow, uint32_t oh,
+                              int32_t dx, int32_t dy, int32_t dw, int32_t dh) {
+  return browser_svg_draw_dom_node_clipped(dom, svg_node, out, ow, oh, dx, dy,
+                                           dw, dh, 0, 0, (int32_t)ow,
+                                           (int32_t)oh);
+}
+
+static size_t svg_find_root(const struct capy_dom_doc *dom) {
+  size_t i;
+  for (i = 0u; i < dom->node_count; ++i) {
+    if (dom->nodes[i].type == CAPY_DOM_ELEMENT &&
+        svg_eq(dom->nodes[i].name, "svg"))
+      return i;
+  }
+  return CAPY_DOM_NONE;
+}
+
+int browser_svg_decode_bytes(const uint8_t *bytes, size_t len,
+                             const uint32_t **px_out, uint32_t *w_out,
+                             uint32_t *h_out) {
+  size_t svg_idx, off = 0u, alen = 0u, i;
+  float vw = 0.0f, vh = 0.0f;
+  uint32_t w, h;
+  if (!bytes || len == 0u || !px_out || !w_out || !h_out) return 0;
+  if (!g_svg_dom) g_svg_dom = (struct capy_dom_doc *)svg_lazy_alloc(sizeof(*g_svg_dom));
+  if (!g_svg_raster)
+    g_svg_raster = (uint32_t *)svg_lazy_alloc((size_t)SVG_RASTER_MAX_DIM *
+                                              SVG_RASTER_MAX_DIM * sizeof(uint32_t));
+  if (!g_svg_dom || !g_svg_raster) return 0;
+  if (capy_html_parse((const char *)bytes, len, g_svg_dom) != CAPY_DOM_OK) return 0;
+  svg_idx = svg_find_root(g_svg_dom);
+  if (svg_idx == CAPY_DOM_NONE) return 0;
+  vw = svg_attr_float(g_svg_dom, &g_svg_dom->nodes[svg_idx], "width", 0.0f);
+  vh = svg_attr_float(g_svg_dom, &g_svg_dom->nodes[svg_idx], "height", 0.0f);
+  if ((vw <= 0.0f || vh <= 0.0f) &&
+      capy_dom_find_attr(g_svg_dom, &g_svg_dom->nodes[svg_idx], "viewbox",
+                         &off, &alen)) {
+    size_t p = 0u;
+    float vx, vy, vbw, vbh;
+    if (svg_parse_float(g_svg_dom->strings + off, alen, &p, &vx) &&
+        svg_parse_float(g_svg_dom->strings + off, alen, &p, &vy) &&
+        svg_parse_float(g_svg_dom->strings + off, alen, &p, &vbw) &&
+        svg_parse_float(g_svg_dom->strings + off, alen, &p, &vbh) &&
+        vbw > 0.0f && vbh > 0.0f) {
+      if (vw <= 0.0f) vw = vbw;
+      if (vh <= 0.0f) vh = vbh;
+    }
+  }
+  if (vw <= 0.0f) vw = 128.0f;
+  if (vh <= 0.0f) vh = 128.0f;
+  if (vw > (float)SVG_RASTER_MAX_DIM || vh > (float)SVG_RASTER_MAX_DIM) {
+    float sc = (float)SVG_RASTER_MAX_DIM / (vw > vh ? vw : vh);
+    vw *= sc;
+    vh *= sc;
+  }
+  w = (uint32_t)(vw < 1.0f ? 1.0f : vw);
+  h = (uint32_t)(vh < 1.0f ? 1.0f : vh);
+  for (i = 0u; i < (size_t)w * h; ++i) g_svg_raster[i] = 0x00000000u;
+  if (!browser_svg_draw_dom_node(g_svg_dom, svg_idx, g_svg_raster, w, h, 0, 0,
+                                 (int32_t)w, (int32_t)h))
+    return 0;
+  *px_out = g_svg_raster;
+  *w_out = w;
+  *h_out = h;
+  return 1;
+}
+
+static int svg_b64_val(unsigned char c) {
+  if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
+  if (c >= 'a' && c <= 'z') return (int)(c - 'a' + 26);
+  if (c >= '0' && c <= '9') return (int)(c - '0' + 52);
+  if (c == '+') return 62;
+  if (c == '/') return 63;
+  return -1;
+}
+
+int browser_svg_decode_data_uri(const char *uri, size_t uri_len,
+                                const uint32_t **px_out, uint32_t *w_out,
+                                uint32_t *h_out) {
+  size_t comma = 0u, i, raw_len = 0u;
+  int is_b64 = 0;
+  if (!uri || uri_len < 18u || !px_out || !w_out || !h_out) return 0;
+  if (!svg_eq_ci_n(uri, 18u, "data:image/svg+xml")) return 0;
+  if (!g_svg_raw) g_svg_raw = (uint8_t *)svg_lazy_alloc(SVG_DATA_URI_RAW_MAX);
+  if (!g_svg_raw) return 0;
+  while (comma < uri_len && uri[comma] != ',') comma++;
+  if (comma >= uri_len || comma + 1u >= uri_len) return 0;
+  for (i = 18u; i + 7u <= comma; ++i) {
+    if (uri[i] == ';' && svg_eq_ci_n(uri + i + 1u, 6u, "base64")) {
+      is_b64 = 1;
+      break;
+    }
+  }
+  if (is_b64) {
+    uint32_t acc = 0u;
+    unsigned int bits = 0u;
+    for (i = comma + 1u; i < uri_len; ++i) {
+      unsigned char c = (unsigned char)uri[i];
+      int v;
+      if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '=') continue;
+      v = svg_b64_val(c);
+      if (v < 0) return 0;
+      acc = (acc << 6) | (uint32_t)v;
+      bits += 6u;
+      if (bits >= 8u) {
+        bits -= 8u;
+        if (raw_len >= SVG_DATA_URI_RAW_MAX) return 0;
+        g_svg_raw[raw_len++] = (uint8_t)((acc >> bits) & 0xFFu);
+      }
+    }
+  } else {
+    for (i = comma + 1u; i < uri_len && raw_len < SVG_DATA_URI_RAW_MAX; ++i) {
+      if (uri[i] == '%' && i + 2u < uri_len) {
+        int hi = svg_hex(uri[i + 1u]), lo = svg_hex(uri[i + 2u]);
+        if (hi >= 0 && lo >= 0) {
+          g_svg_raw[raw_len++] = (uint8_t)((hi << 4) | lo);
+          i += 2u;
+          continue;
+        }
+      }
+      g_svg_raw[raw_len++] = (uint8_t)uri[i];
+    }
+  }
+  return browser_svg_decode_bytes(g_svg_raw, raw_len, px_out, w_out, h_out);
 }

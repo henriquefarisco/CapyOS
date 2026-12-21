@@ -285,7 +285,7 @@ int elf_load_from_file(struct process *proc, const char *path) {
   if (vfs_stat_path(path, &st) != 0) { vfs_close(f); return -1; }
 
   size_t fsize = st.size;
-  if (fsize < sizeof(struct elf64_header) || fsize > 16 * 1024 * 1024) {
+  if (fsize < sizeof(struct elf64_header) || fsize > 128u * 1024u * 1024u) {
     vfs_close(f);
     return -1;
   }

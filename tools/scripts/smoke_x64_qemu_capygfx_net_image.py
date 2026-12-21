@@ -30,9 +30,10 @@ opt-in, e.g.:
   make iso-uefi manifest64
 
 ``--real-sites-dir`` reuses the same VM/server harness for the browser
-liveness regression. The guest requests ``/real-site`` three times; the host
-serves authenticated captures of YouTube, Wikipedia and Tumblr in that order
-and waits for the browser's second delayed window-present heartbeat.
+liveness regression. The guest requests ``/real-site`` once per fixture in
+``manifest.json`` (default 3 parameterized fixtures); the host serves
+authenticated captures in manifest order and waits for the browser's second
+delayed window-present heartbeat.
 """
 
 from __future__ import annotations
@@ -106,7 +107,7 @@ SITE_HTML = (
 SITE_CSS = b"body { background-color: #ffffff; } h1 { color: #1a4fd0; }"
 NEXT_HTML = b"<html><body><h1>Next page</h1><p>history target</p></body></html>"
 REQUEST_COUNTS: dict[str, int] = {}
-REAL_SITE_ORDER = ("youtube", "wikipedia", "tumblr")
+REAL_SITE_ORDER: list[str] = []
 REAL_SITE_PAYLOADS: list[tuple[str, bytes]] = []
 REAL_SITE_SERVED: list[str] = []
 MAX_REAL_SITE_BYTES = 512 * 1024
@@ -119,8 +120,10 @@ def _resolve_repo_path(value: str) -> Path:
     return path.resolve()
 
 
-def load_real_site_payloads(directory: Path) -> list[tuple[str, bytes]]:
-    """Load and authenticate the capture tool's three bounded fixtures."""
+def load_real_site_payloads(
+    directory: Path, expected_names: list[str] | None = None
+) -> list[tuple[str, bytes]]:
+    """Load and authenticate bounded site fixtures from manifest.json."""
     manifest_path = directory / "manifest.json"
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -132,16 +135,24 @@ def load_real_site_payloads(directory: Path) -> list[tuple[str, bytes]]:
     if manifest.get("schema_version") != 1:
         raise ValueError("real-site manifest schema_version must be 1")
     records = manifest.get("sites")
-    if not isinstance(records, list):
-        raise ValueError("real-site manifest sites must be a list")
+    if not isinstance(records, list) or not records:
+        raise ValueError("real-site manifest sites must be a non-empty list")
     by_name = {
         record.get("name"): record
         for record in records
         if isinstance(record, dict) and isinstance(record.get("name"), str)
     }
 
+    order = expected_names if expected_names else [
+        record["name"]
+        for record in records
+        if isinstance(record, dict) and isinstance(record.get("name"), str)
+    ]
+    if not order:
+        raise ValueError("real-site manifest has no valid fixture names")
+
     payloads: list[tuple[str, bytes]] = []
-    for name in REAL_SITE_ORDER:
+    for name in order:
         record = by_name.get(name)
         if record is None:
             raise ValueError(f"real-site manifest is missing {name!r}")
@@ -281,21 +292,34 @@ def parse_args() -> argparse.Namespace:
     mode.add_argument(
         "--real-sites-dir",
         help=(
-            "Directory containing youtube.html, wikipedia.html, tumblr.html "
-            "and manifest.json from capture_capygfx_real_sites.py"
+            "Directory containing captured *.html fixtures and manifest.json "
+            "from capture_capygfx_real_sites.py"
         ),
+    )
+    parser.add_argument(
+        "--site-names",
+        default=None,
+        help="Optional comma-separated fixture order to verify against manifest.json",
     )
     return parser.parse_args()
 
 
 def main() -> int:
-    global REAL_SITE_PAYLOADS
+    global REAL_SITE_PAYLOADS, REAL_SITE_ORDER
     args = parse_args()
 
     if args.real_sites_dir:
         real_sites_dir = _resolve_repo_path(args.real_sites_dir)
+        expected_names = (
+            [item.strip() for item in args.site_names.split(",") if item.strip()]
+            if args.site_names
+            else None
+        )
         try:
-            REAL_SITE_PAYLOADS = load_real_site_payloads(real_sites_dir)
+            REAL_SITE_PAYLOADS = load_real_site_payloads(
+                real_sites_dir, expected_names
+            )
+            REAL_SITE_ORDER = [name for name, _ in REAL_SITE_PAYLOADS]
         except ValueError as exc:
             print(f"[err] {exc}", file=sys.stderr)
             return 2

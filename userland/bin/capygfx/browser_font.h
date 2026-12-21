@@ -32,6 +32,14 @@ int32_t browser_font_draw(uint32_t *out, uint32_t ow, uint32_t oh, int32_t x,
                           uint32_t font_size, int bold, uint32_t argb,
                           uint8_t alpha, int mask_password);
 
+/* Same as browser_font_draw, additionally clipped to [cx0,cx1) x [cy0,cy1). */
+int32_t browser_font_draw_clipped(uint32_t *out, uint32_t ow, uint32_t oh,
+                                  int32_t x, int32_t y, int32_t cx0,
+                                  int32_t cy0, int32_t cx1, int32_t cy1,
+                                  const char *s, size_t len, uint32_t font_size,
+                                  int bold, uint32_t argb, uint8_t alpha,
+                                  int mask_password);
+
 /* Draw a NUL-terminated UTF-8 string (convenience for toolbar/UI). */
 int32_t browser_font_draw_cstr(uint32_t *out, uint32_t ow, uint32_t oh,
                                int32_t x, int32_t y, int32_t max_x,

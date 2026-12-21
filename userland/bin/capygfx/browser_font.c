@@ -237,12 +237,13 @@ static uint8_t bf_sample_glyph(const uint8_t *bmp, uint16_t ver, uint32_t gw,
 }
 
 static int32_t bf_draw_fallback(uint32_t *out, uint32_t ow, uint32_t oh,
-                                int32_t x, int32_t y, int32_t max_x,
-                                const char *s, size_t len, uint32_t argb,
-                                uint8_t alpha, int mask_password) {
+                                int32_t x, int32_t y, int32_t cx0, int32_t cy0,
+                                int32_t cx1, int32_t cy1, const char *s,
+                                size_t len, uint32_t argb, uint8_t alpha,
+                                int mask_password) {
   size_t pos = 0u;
   int32_t pen = x;
-  while (pos < len && pen < max_x && pen < (int32_t)ow) {
+  while (pos < len && pen < cx1 && pen < (int32_t)ow) {
     uint32_t cp = bf_utf8_next(s, len, &pos);
     uint8_t ch = mask_password ? '*' : ((cp < 128u && cp >= 32u) ? (uint8_t)cp : '?');
     const uint8_t *g = font8x8_basic[ch];
@@ -250,11 +251,11 @@ static int32_t bf_draw_fallback(uint32_t *out, uint32_t ow, uint32_t oh,
     for (r = 0u; r < 8u; ++r) {
       int32_t py = y + (int32_t)r;
       uint32_t *line;
-      if (py < 0 || py >= (int32_t)oh) continue;
+      if (py < cy0 || py >= cy1 || py < 0 || py >= (int32_t)oh) continue;
       line = out + (size_t)py * ow;
       for (c = 0u; c < 8u; ++c) {
         int32_t px = pen + (int32_t)c;
-        if (px < 0 || px >= max_x || px >= (int32_t)ow) continue;
+        if (px < cx0 || px >= cx1 || px < 0 || px >= (int32_t)ow) continue;
         if (g[r] & (uint8_t)(0x80u >> c)) bf_blend_px(line, px, argb, alpha);
       }
     }
@@ -263,10 +264,12 @@ static int32_t bf_draw_fallback(uint32_t *out, uint32_t ow, uint32_t oh,
   return pen - x;
 }
 
-int32_t browser_font_draw(uint32_t *out, uint32_t ow, uint32_t oh, int32_t x,
-                          int32_t y, int32_t max_x, const char *s, size_t len,
-                          uint32_t font_size, int bold, uint32_t argb,
-                          uint8_t alpha, int mask_password) {
+int32_t browser_font_draw_clipped(uint32_t *out, uint32_t ow, uint32_t oh,
+                                  int32_t x, int32_t y, int32_t cx0,
+                                  int32_t cy0, int32_t cx1, int32_t cy1,
+                                  const char *s, size_t len, uint32_t font_size,
+                                  int bold, uint32_t argb, uint8_t alpha,
+                                  int mask_password) {
   const uint8_t *pack = NULL;
   size_t sz = 0u, pos = 0u;
   uint16_t faces = 0u, ver;
@@ -274,9 +277,14 @@ int32_t browser_font_draw(uint32_t *out, uint32_t ow, uint32_t oh, int32_t x,
   int synth = 0;
   int32_t pen = x;
   if (!out || ow == 0u || oh == 0u || !s || len == 0u || alpha == 0u) return 0;
+  if (cx0 < 0) cx0 = 0;
+  if (cy0 < 0) cy0 = 0;
+  if (cx1 > (int32_t)ow) cx1 = (int32_t)ow;
+  if (cy1 > (int32_t)oh) cy1 = (int32_t)oh;
+  if (cx1 <= cx0 || cy1 <= cy0) return 0;
   if (!bf_pack(&pack, &sz, &faces)) {
-    return bf_draw_fallback(out, ow, oh, x, y, max_x, s, len, argb, alpha,
-                            mask_password);
+    return bf_draw_fallback(out, ow, oh, x, y, cx0, cy0, cx1, cy1, s, len, argb,
+                            alpha, mask_password);
   }
   ver = bf_rd16(pack + 4);
   bf_pick_face(font_size, bold, faces, &face, &scale, &synth);
@@ -303,7 +311,7 @@ int32_t browser_font_draw(uint32_t *out, uint32_t ow, uint32_t oh, int32_t x,
       rel = bf_rd32(gm + 8);
       sadv = (scale == 256u) ? adv : ((adv * scale + 128u) >> 8);
       if (adv > 0u && sadv == 0u) sadv = 1u;
-      if (pen >= max_x || pen >= (int32_t)ow) break;
+      if (pen >= cx1) break;
 
       if (gw > 0u && gh > 0u) {
         size_t need = (ver >= 2u) ? ((size_t)gw * gh) : (((size_t)gw * gh + 1u) / 2u);
@@ -317,18 +325,18 @@ int32_t browser_font_draw(uint32_t *out, uint32_t ow, uint32_t oh, int32_t x,
             for (ry = 0u; ry < gh; ++ry) {
               int32_t py = gy0 + (int32_t)ry;
               uint32_t *line;
-              if (py < 0 || py >= (int32_t)oh) continue;
+              if (py < cy0 || py >= cy1) continue;
               line = out + (size_t)py * ow;
               for (rx = 0u; rx < gw; ++rx) {
                 int32_t px = gx0 + (int32_t)rx;
                 uint8_t cov;
                 uint32_t a;
-                if (px < 0 || px >= max_x || px >= (int32_t)ow) continue;
+                if (px < cx0 || px >= cx1) continue;
                 cov = bf_sample_glyph(bmp, ver, gw, gh, rx, ry);
                 if (cov == 0u) continue;
                 a = (alpha == 255u) ? cov : (((uint32_t)alpha * cov + 127u) / 255u);
                 bf_blend_px(line, px, argb, a);
-                if (synth && px + 1 < max_x && px + 1 < (int32_t)ow) {
+                if (synth && px + 1 < cx1) {
                   bf_blend_px(line, px + 1, argb, (a * 3u) / 4u);
                 }
               }
@@ -348,7 +356,7 @@ int32_t browser_font_draw(uint32_t *out, uint32_t ow, uint32_t oh, int32_t x,
               int32_t py = gy0 + (int32_t)dy;
               uint32_t sy_fp, sy0, sy1, fy;
               uint32_t *line;
-              if (py < 0 || py >= (int32_t)oh) continue;
+              if (py < cy0 || py >= cy1) continue;
               line = out + (size_t)py * ow;
               sy_fp = (dy * 256u * 256u) / scale;
               sy0 = sy_fp >> 8;
@@ -358,7 +366,7 @@ int32_t browser_font_draw(uint32_t *out, uint32_t ow, uint32_t oh, int32_t x,
                 int32_t px = gx0 + (int32_t)dx;
                 uint32_t sx_fp, sx0, sx1, fx;
                 uint32_t c00, c10, c01, c11, top, bot, cov, a;
-                if (px < 0 || px >= max_x || px >= (int32_t)ow) continue;
+                if (px < cx0 || px >= cx1) continue;
                 sx_fp = (dx * 256u * 256u) / scale;
                 sx0 = sx_fp >> 8;
                 sx1 = (sx0 + 1u < gw) ? sx0 + 1u : sx0;
@@ -373,7 +381,7 @@ int32_t browser_font_draw(uint32_t *out, uint32_t ow, uint32_t oh, int32_t x,
                 if (cov == 0u) continue;
                 a = (alpha == 255u) ? cov : (((uint32_t)alpha * cov + 127u) / 255u);
                 bf_blend_px(line, px, argb, a);
-                if (synth && px + 1 < max_x && px + 1 < (int32_t)ow) {
+                if (synth && px + 1 < cx1) {
                   bf_blend_px(line, px + 1, argb, (a * 3u) / 4u);
                 }
               }
@@ -385,6 +393,15 @@ int32_t browser_font_draw(uint32_t *out, uint32_t ow, uint32_t oh, int32_t x,
     }
   }
   return pen - x;
+}
+
+int32_t browser_font_draw(uint32_t *out, uint32_t ow, uint32_t oh, int32_t x,
+                          int32_t y, int32_t max_x, const char *s, size_t len,
+                          uint32_t font_size, int bold, uint32_t argb,
+                          uint8_t alpha, int mask_password) {
+  return browser_font_draw_clipped(out, ow, oh, x, y, 0, 0, max_x, (int32_t)oh,
+                                   s, len, font_size, bold, argb, alpha,
+                                   mask_password);
 }
 
 uint32_t browser_font_measure_cstr(const char *utf8, uint32_t font_size,

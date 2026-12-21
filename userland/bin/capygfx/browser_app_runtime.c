@@ -23,36 +23,33 @@
 #define RT_HOST_BUILD 0
 #endif
 
-#define RT_MAX_EXT_SCRIPT_BYTES (512u * 1024u)
-#define RT_ARENA_BYTES (16u * 1024u * 1024u)
-#define RT_STORAGE_ORIGINS 4u
-#define RT_STORAGE_KEYS 32u
-#define RT_STORAGE_KEY_MAX 48u
-#define RT_STORAGE_VAL_MAX 256u
-#define RT_STORAGE_FILE "/home/admin/.config/capybrowser/storage.dat"
+#define RT_MAX_EXT_SCRIPT_BYTES (2u * 1024u * 1024u)
+#define RT_ARENA_BYTES (32u * 1024u * 1024u)
+#define RT_START_BUDGET_MS 1800u
+#define RT_SCRIPT_MAX_STEPS 250000u
 
-struct rt_blk {
-  size_t size; /* payload bytes, 16-byte aligned */
-  uint32_t free;
-  uint32_t magic;
-  struct rt_blk *next;
-  uint64_t pad;
-};
-
-#define RT_BLK_MAGIC 0x434A3242u
-
-struct rt_kv {
-  uint8_t used;
-  char key[RT_STORAGE_KEY_MAX];
-  char val[RT_STORAGE_VAL_MAX];
-};
-
-struct rt_origin_store {
-  uint8_t used;
-  char origin[96];
-  struct rt_kv local[RT_STORAGE_KEYS];
-  struct rt_kv session[RT_STORAGE_KEYS];
-};
+static uint64_t rt_now_ms(void) {
+#if !RT_HOST_BUILD
+  uint64_t us = capy_clock_monotonic_us();
+  if (us > 0u) return us / 1000u;
+  return (uint64_t)(capy_time() > 0 ? capy_time() : 1L) * 10u;
+#else
+  return 0u;
+#endif
+}
+extern void browser_rt_storage_load_disk(void);
+extern int browser_rt_storage_get(const char *origin, int is_session,
+                                  const char *key, char *out_val,
+                                  size_t out_cap);
+extern void browser_rt_storage_set(const char *origin, int is_session,
+                                   int privacy_strict, const char *key,
+                                   const char *val);
+extern void browser_rt_storage_del(const char *origin, int is_session,
+                                   int privacy_strict, const char *key);
+extern void browser_rt_storage_clr(const char *origin, int is_session,
+                                   int privacy_strict);
+extern void browser_rt_cookies_save_disk(const struct http_cookie_jar *jar,
+                                         int privacy_strict, long now);
 
 struct rt_ctx {
   struct browser_fetch_ctx *fetch;
@@ -66,27 +63,27 @@ struct rt_ctx {
 /* Lives in .bss (never on the 64 KiB ring-3 stack). */
 static struct j2_vm g_j2_vm;
 static struct rt_ctx g_rt_ctx;
-static struct rt_origin_store g_stores[RT_STORAGE_ORIGINS];
+static const struct capy_dl_px *g_rt_dl_px;
 static int g_rt_active;
-static int g_stores_loaded;
 
 #if !RT_HOST_BUILD
 static uint8_t *g_arena_base;
 static struct rt_blk *g_arena_head;
 #endif
 
+struct rt_blk {
+  size_t size; /* payload bytes, 16-byte aligned */
+  uint32_t free;
+  uint32_t magic;
+  struct rt_blk *next;
+  uint64_t pad;
+};
+
+#define RT_BLK_MAGIC 0x434A3242u
+
 static char rt_lower(char c) {
   return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
 }
-
-#if !RT_HOST_BUILD
-static size_t rt_strlen(const char *s) {
-  size_t n = 0u;
-  if (!s) return 0u;
-  while (s[n]) n++;
-  return n;
-}
-#endif
 
 static void rt_copy(char *dst, size_t cap, const char *src) {
   size_t i = 0u;
@@ -94,16 +91,6 @@ static void rt_copy(char *dst, size_t cap, const char *src) {
   if (!src) { dst[0] = '\0'; return; }
   while (src[i] && i + 1u < cap) { dst[i] = src[i]; i++; }
   dst[i] = '\0';
-}
-
-static int rt_eq(const char *a, const char *b) {
-  size_t i = 0u;
-  if (!a || !b) return 0;
-  while (a[i] && b[i]) {
-    if (a[i] != b[i]) return 0;
-    i++;
-  }
-  return a[i] == b[i];
 }
 
 static int rt_prefix_ci(const char *s, const char *pfx) {
@@ -222,196 +209,140 @@ static void rt_yield_cb(void *ctx) {
 #endif
 }
 
-/* ---- Origin-scoped localStorage / sessionStorage ------------------------ */
+/* ---- Origin-scoped storage callbacks (backed by browser_app_rt_storage.c) */
 
-static void rt_storage_load_disk(void) {
-  if (g_stores_loaded) return;
-  g_stores_loaded = 1;
-#if !RT_HOST_BUILD
-  {
-    char buf[4096];
-    int fd = capy_open(RT_STORAGE_FILE, CAPY_O_RDONLY);
-    size_t len = 0u, pos = 0u;
-    if (fd < 0) return;
-    while (len + 1u < sizeof(buf)) {
-      long r = capy_read(fd, buf + len, sizeof(buf) - 1u - len);
-      if (r <= 0) break;
-      len += (size_t)r;
-    }
-    (void)capy_close(fd);
-    buf[len] = '\0';
-    while (pos < len) {
-      char origin[96], key[RT_STORAGE_KEY_MAX], val[RT_STORAGE_VAL_MAX];
-      size_t oi = 0u, ki = 0u, vi = 0u, s, k;
-      while (pos < len && buf[pos] != '\t' && buf[pos] != '\n') {
-        if (oi + 1u < sizeof(origin)) origin[oi++] = buf[pos];
-        pos++;
-      }
-      origin[oi] = '\0';
-      if (pos >= len || buf[pos] != '\t') { while (pos < len && buf[pos] != '\n') pos++; pos++; continue; }
-      pos++;
-      while (pos < len && buf[pos] != '\t' && buf[pos] != '\n') {
-        if (ki + 1u < sizeof(key)) key[ki++] = buf[pos];
-        pos++;
-      }
-      key[ki] = '\0';
-      if (pos >= len || buf[pos] != '\t') { while (pos < len && buf[pos] != '\n') pos++; pos++; continue; }
-      pos++;
-      while (pos < len && buf[pos] != '\n') {
-        if (vi + 1u < sizeof(val)) val[vi++] = buf[pos];
-        pos++;
-      }
-      val[vi] = '\0';
-      if (pos < len && buf[pos] == '\n') pos++;
-      if (!origin[0] || !key[0]) continue;
-      for (s = 0u; s < RT_STORAGE_ORIGINS; ++s) {
-        if (g_stores[s].used && rt_eq(g_stores[s].origin, origin)) break;
-        if (!g_stores[s].used) {
-          g_stores[s].used = 1u;
-          rt_copy(g_stores[s].origin, sizeof(g_stores[s].origin), origin);
-          break;
-        }
-      }
-      if (s < RT_STORAGE_ORIGINS) {
-        for (k = 0u; k < RT_STORAGE_KEYS; ++k) {
-          if (!g_stores[s].local[k].used) {
-            g_stores[s].local[k].used = 1u;
-            rt_copy(g_stores[s].local[k].key, RT_STORAGE_KEY_MAX, key);
-            rt_copy(g_stores[s].local[k].val, RT_STORAGE_VAL_MAX, val);
-            break;
-          }
-        }
-      }
-    }
-  }
-#endif
-}
-
-static void rt_storage_save_disk(void) {
-#if !RT_HOST_BUILD
-  char buf[4096];
-  size_t pos = 0u, s, k;
-  int fd;
-  if (g_rt_ctx.fetch && g_rt_ctx.fetch->privacy_mode == HTTP_PRIVACY_STRICT)
-    return;
-  for (s = 0u; s < RT_STORAGE_ORIGINS; ++s) {
-    if (!g_stores[s].used) continue;
-    for (k = 0u; k < RT_STORAGE_KEYS; ++k) {
-      size_t ol, kl, vl;
-      if (!g_stores[s].local[k].used) continue;
-      ol = rt_strlen(g_stores[s].origin);
-      kl = rt_strlen(g_stores[s].local[k].key);
-      vl = rt_strlen(g_stores[s].local[k].val);
-      if (pos + ol + kl + vl + 4u >= sizeof(buf)) break;
-      {
-        size_t i;
-        for (i = 0u; i < ol; ++i) buf[pos++] = g_stores[s].origin[i];
-        buf[pos++] = '\t';
-        for (i = 0u; i < kl; ++i) buf[pos++] = g_stores[s].local[k].key[i];
-        buf[pos++] = '\t';
-        for (i = 0u; i < vl; ++i) {
-          char c = g_stores[s].local[k].val[i];
-          buf[pos++] = (c == '\n' || c == '\t') ? ' ' : c;
-        }
-        buf[pos++] = '\n';
-      }
-    }
-  }
-  fd = capy_open(RT_STORAGE_FILE, CAPY_O_WRONLY | CAPY_O_CREAT | CAPY_O_TRUNC);
-  if (fd >= 0) {
-    if (pos > 0u) (void)capy_write(fd, buf, pos);
-    (void)capy_close(fd);
-  }
-#endif
-}
-
-static struct rt_origin_store *rt_get_store(const char *origin, int create) {
-  size_t i;
-  if (!origin || !origin[0]) return NULL;
-  for (i = 0u; i < RT_STORAGE_ORIGINS; ++i) {
-    if (g_stores[i].used && rt_eq(g_stores[i].origin, origin))
-      return &g_stores[i];
-  }
-  if (!create) return NULL;
-  for (i = 0u; i < RT_STORAGE_ORIGINS; ++i) {
-    if (!g_stores[i].used) {
-      g_stores[i].used = 1u;
-      rt_copy(g_stores[i].origin, sizeof(g_stores[i].origin), origin);
-      return &g_stores[i];
-    }
-  }
-  return &g_stores[0];
+static int rt_is_strict(void) {
+  return g_rt_ctx.fetch && g_rt_ctx.fetch->privacy_mode == HTTP_PRIVACY_STRICT;
 }
 
 static int rt_storage_get_cb(void *ctx, int is_session, const char *key,
                              char *out_val, size_t out_cap) {
   struct rt_ctx *rc = (struct rt_ctx *)ctx;
-  struct rt_origin_store *st = rt_get_store(rc ? rc->origin : NULL, 0);
-  struct rt_kv *tbl;
+  return browser_rt_storage_get(rc ? rc->origin : NULL, is_session, key,
+                                out_val, out_cap);
+}
+
+static void rt_storage_set_cb(void *ctx, int is_session, const char *key,
+                              const char *val) {
+  struct rt_ctx *rc = (struct rt_ctx *)ctx;
+  browser_rt_storage_set(rc ? rc->origin : NULL, is_session, rt_is_strict(),
+                         key, val);
+}
+
+static void rt_storage_del_cb(void *ctx, int is_session, const char *key) {
+  struct rt_ctx *rc = (struct rt_ctx *)ctx;
+  browser_rt_storage_del(rc ? rc->origin : NULL, is_session, rt_is_strict(),
+                         key);
+}
+
+static void rt_storage_clr_cb(void *ctx, int is_session) {
+  struct rt_ctx *rc = (struct rt_ctx *)ctx;
+  browser_rt_storage_clr(rc ? rc->origin : NULL, is_session, rt_is_strict());
+}
+
+static void rt_extract_path(const char *url, char *path, size_t cap) {
+  size_t i = 0u, pos = 0u;
+  if (!path || cap < 2u) return;
+  path[0] = '/';
+  path[1] = '\0';
+  if (!url) return;
+  while (url[i] && !(url[i] == ':' && url[i + 1u] == '/' && url[i + 2u] == '/'))
+    i++;
+  if (!url[i]) return;
+  i += 3u;
+  while (url[i] && url[i] != '/' && url[i] != '?' && url[i] != '#') i++;
+  if (url[i] != '/') return;
+  while (url[i] && url[i] != '?' && url[i] != '#' && pos + 1u < cap)
+    path[pos++] = url[i++];
+  path[pos] = '\0';
+}
+
+static int rt_cookie_get_cb(void *ctx, char *out, size_t cap) {
+  struct rt_ctx *rc = (struct rt_ctx *)ctx;
+  char path[HTTP_COOKIE_PATH_MAX];
+  if (!rc || !rc->fetch || !rc->origin[0] || !out || cap == 0u) return 0;
+  rt_extract_path(rc->page_url, path, sizeof(path));
+  return (int)http_cookie_jar_header_ex(&rc->fetch->session.jar, rc->origin,
+                                        path, rc->page_secure, 1, 0, 1,
+                                        rc->now_ticks, out, cap);
+}
+
+static void rt_cookie_set_cb(void *ctx, const char *hdr_line) {
+  struct rt_ctx *rc = (struct rt_ctx *)ctx;
+  char path[HTTP_COOKIE_PATH_MAX];
+  if (!rc || !rc->fetch || !rc->origin[0] || !hdr_line) return;
+  rt_extract_path(rc->page_url, path, sizeof(path));
+  if (http_cookie_jar_set_from_script(&rc->fetch->session.jar, rc->origin, path,
+                                      rc->page_secure, hdr_line,
+                                      rc->now_ticks)) {
+    browser_rt_cookies_save_disk(&rc->fetch->session.jar, rt_is_strict(),
+                                 rc->now_ticks);
+  }
+}
+
+static int rt_get_rect_cb(void *ctx, size_t dom_node, int32_t *x, int32_t *y,
+                          int32_t *w, int32_t *h) {
   size_t i;
-  if (!st || !key || !out_val || out_cap == 0u) return 0;
-  tbl = is_session ? st->session : st->local;
-  for (i = 0u; i < RT_STORAGE_KEYS; ++i) {
-    if (tbl[i].used && rt_eq(tbl[i].key, key)) {
-      rt_copy(out_val, out_cap, tbl[i].val);
+  (void)ctx;
+  if (!g_rt_dl_px || dom_node == CAPY_DOM_NONE) return 0;
+  for (i = 0u; i < g_rt_dl_px->node_count; ++i) {
+    const struct capy_dl_px_node *nd = &g_rt_dl_px->nodes[i];
+    if (nd->dom_node == dom_node && nd->w > 0 && nd->h > 0) {
+      if (x) *x = nd->x;
+      if (y) *y = nd->y;
+      if (w) *w = nd->w;
+      if (h) *h = nd->h;
       return 1;
     }
   }
   return 0;
 }
 
-static void rt_storage_set_cb(void *ctx, int is_session, const char *key,
-                              const char *val) {
-  struct rt_ctx *rc = (struct rt_ctx *)ctx;
-  struct rt_origin_store *st = rt_get_store(rc ? rc->origin : NULL, 1);
-  struct rt_kv *tbl;
-  size_t i, empty = RT_STORAGE_KEYS;
-  if (!st || !key || !val) return;
-  tbl = is_session ? st->session : st->local;
-  for (i = 0u; i < RT_STORAGE_KEYS; ++i) {
-    if (tbl[i].used && rt_eq(tbl[i].key, key)) {
-      rt_copy(tbl[i].val, RT_STORAGE_VAL_MAX, val);
-      if (!is_session) rt_storage_save_disk();
-      return;
-    }
-    if (!tbl[i].used && empty == RT_STORAGE_KEYS) empty = i;
-  }
-  if (empty < RT_STORAGE_KEYS) {
-    tbl[empty].used = 1u;
-    rt_copy(tbl[empty].key, RT_STORAGE_KEY_MAX, key);
-    rt_copy(tbl[empty].val, RT_STORAGE_VAL_MAX, val);
-    if (!is_session) rt_storage_save_disk();
-  }
-}
-
-static void rt_storage_del_cb(void *ctx, int is_session, const char *key) {
-  struct rt_ctx *rc = (struct rt_ctx *)ctx;
-  struct rt_origin_store *st = rt_get_store(rc ? rc->origin : NULL, 0);
-  struct rt_kv *tbl;
-  size_t i;
-  if (!st || !key) return;
-  tbl = is_session ? st->session : st->local;
-  for (i = 0u; i < RT_STORAGE_KEYS; ++i) {
-    if (tbl[i].used && rt_eq(tbl[i].key, key)) {
-      tbl[i].used = 0u;
-      if (!is_session) rt_storage_save_disk();
-      return;
-    }
-  }
-}
-
-static void rt_storage_clr_cb(void *ctx, int is_session) {
-  struct rt_ctx *rc = (struct rt_ctx *)ctx;
-  struct rt_origin_store *st = rt_get_store(rc ? rc->origin : NULL, 0);
-  struct rt_kv *tbl;
-  size_t i;
-  if (!st) return;
-  tbl = is_session ? st->session : st->local;
-  for (i = 0u; i < RT_STORAGE_KEYS; ++i) tbl[i].used = 0u;
-  if (!is_session) rt_storage_save_disk();
-}
-
 /* ---- CSP/SSRF/anti-tracking gated fetch() hook -------------------------- */
+
+static int rt_fetch_follow_get(struct browser_fetch_ctx *fetch,
+                               int page_secure, long now_ticks,
+                               enum http_csp_directive directive,
+                               const char *url,
+                               struct http_response *scratch_resp) {
+  char cur[BROWSER_NAVIGATION_URL_MAX];
+  char next[BROWSER_NAVIGATION_URL_MAX];
+  int hop;
+  if (!fetch || !scratch_resp || !url || !url[0]) return -1;
+  rt_copy(cur, sizeof(cur), url);
+  for (hop = 0; hop <= 5; ++hop) {
+    int res, st;
+    if (!browser_fetch_subresource_allowed_ex(fetch, page_secure, directive,
+                                              cur))
+      return -1;
+    res = browser_fetch_get(fetch, cur, scratch_resp, now_ticks);
+    if (res < 0) return -1;
+    st = scratch_resp->status_code;
+    if (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) {
+      const char *loc = scratch_resp->location;
+      if ((!loc || !loc[0]) && hop < 5) {
+        uint32_t hi;
+        for (hi = 0u; hi < scratch_resp->header_count && hi < HTTP_MAX_HEADERS;
+             ++hi) {
+          if (rt_prefix_ci(scratch_resp->headers[hi].name, "location") &&
+              scratch_resp->headers[hi].name[8] == '\0') {
+            loc = scratch_resp->headers[hi].value;
+            break;
+          }
+        }
+      }
+      if (!loc || !loc[0] || hop == 5) return -1;
+      if (browser_navigation_resolve_redirect(cur, loc, next, sizeof(next)) < 0)
+        return -1;
+      if (rt_prefix_ci(cur, "https://") && !rt_prefix_ci(next, "https://"))
+        return -1;
+      rt_copy(cur, sizeof(cur), next);
+      continue;
+    }
+    return res;
+  }
+  return -1;
+}
 
 static int rt_fetch_cb(void *ctx, const char *method, const char *url,
                        const char *content_type, const char *req_body,
@@ -443,9 +374,12 @@ static int rt_fetch_cb(void *ctx, const char *method, const char *url,
         (const uint8_t *)req_body, req_body_len, NULL, 0, NULL,
         rc->scratch_resp, rc->now_ticks);
   } else {
-    res = browser_fetch_get(rc->fetch, target, rc->scratch_resp, rc->now_ticks);
+    res = rt_fetch_follow_get(rc->fetch, rc->page_secure, rc->now_ticks,
+                              HTTP_CSP_DEFAULT_SRC, target, rc->scratch_resp);
   }
   if (res < 0 || rc->scratch_resp->status_code <= 0) return -1;
+  if (!browser_fetch_cors_allowed(rc->fetch, target, rc->scratch_resp))
+    return -1;
   *out_body = (char *)rc->scratch_resp->body;
   *out_len = rc->scratch_resp->body_len;
   *out_status = rc->scratch_resp->status_code;
@@ -524,11 +458,72 @@ static int rt_check_js_redirect(const char *page_url, char *out_redirect,
 
 /* ---- Public runtime entry points ---------------------------------------- */
 
+static void rt_drain_dynamic_scripts(void) {
+  char surl[BROWSER_NAVIGATION_URL_MAX];
+  char resolved[BROWSER_NAVIGATION_URL_MAX];
+  size_t node = CAPY_DOM_NONE;
+  uint64_t start_ms = rt_now_ms();
+  int guard = 0;
+  if (!g_rt_active || !g_rt_ctx.fetch || !g_rt_ctx.scratch_resp) return;
+  while (guard++ < 8 &&
+         j2_take_pending_script(&g_j2_vm, surl, sizeof(surl), &node)) {
+    const char *target = surl;
+    struct j2_val rv;
+    uint64_t cur_ms = rt_now_ms();
+    int rc;
+    if (start_ms > 0u && cur_ms >= start_ms && (cur_ms - start_ms) >= 1000u)
+      break;
+    rt_yield_cb(NULL);
+    if (g_rt_ctx.page_url[0] &&
+        browser_navigation_resolve_redirect(g_rt_ctx.page_url, surl, resolved,
+                                            sizeof(resolved)) >= 0 &&
+        resolved[0]) {
+      target = resolved;
+    }
+    rc = rt_fetch_follow_get(g_rt_ctx.fetch, g_rt_ctx.page_secure,
+                             g_rt_ctx.now_ticks, HTTP_CSP_SCRIPT_SRC, target,
+                             g_rt_ctx.scratch_resp);
+    if (rc >= 0 && g_rt_ctx.scratch_resp->status_code >= 200 &&
+        g_rt_ctx.scratch_resp->status_code < 300 &&
+        g_rt_ctx.scratch_resp->body && g_rt_ctx.scratch_resp->body_len > 0u &&
+        g_rt_ctx.scratch_resp->body_len <= RT_MAX_EXT_SCRIPT_BYTES) {
+      (void)j2_eval(&g_j2_vm, (const char *)g_rt_ctx.scratch_resp->body,
+                    g_rt_ctx.scratch_resp->body_len, &rv);
+      j2_drain_microtasks(&g_j2_vm);
+      (void)j2_dispatch_simple(&g_j2_vm, "load", node);
+    } else {
+      (void)j2_dispatch_simple(&g_j2_vm, "error", node);
+    }
+  }
+}
+
+void browser_rt_set_dl_px(const struct capy_dl_px *dl_px) {
+  g_rt_dl_px = dl_px;
+}
+
+int browser_rt_take_media_dirty(void) {
+  return g_rt_active ? j2_take_media_dirty(&g_j2_vm) : 0;
+}
+
+int browser_rt_get_mse_buffer(const char *blob_url, const uint8_t **out_bytes,
+                              size_t *out_len, char *mime_out,
+                              size_t mime_cap) {
+  const struct j2_mse_slot *ms;
+  if (!g_rt_active || !blob_url || !out_bytes || !out_len) return 0;
+  ms = j2_get_mse_slot(&g_j2_vm, blob_url);
+  if (!ms || !ms->bytes || ms->len == 0u) return 0;
+  *out_bytes = ms->bytes;
+  *out_len = ms->len;
+  if (mime_out && mime_cap > 0u) rt_copy(mime_out, mime_cap, ms->mime);
+  return 1;
+}
+
 void browser_rt_reset(void) {
   if (g_rt_active) {
     j2_destroy(&g_j2_vm);
     g_rt_active = 0;
   }
+  g_rt_dl_px = NULL;
   rt_arena_reset();
 }
 
@@ -561,7 +556,7 @@ int browser_rt_start_page(struct capy_page *page,
   }
 
   /* 2. Prepare CapyJS 2.0 hooks & context. */
-  rt_storage_load_disk();
+  browser_rt_storage_load_disk();
   g_rt_ctx.fetch = fetch;
   g_rt_ctx.scratch_resp = scratch_resp;
   g_rt_ctx.page_secure = page_secure;
@@ -578,9 +573,13 @@ int browser_rt_start_page(struct capy_page *page,
   hooks.storage_del = rt_storage_del_cb;
   hooks.storage_clr = rt_storage_clr_cb;
   hooks.query_all = rt_query_cb;
+  hooks.get_rect = rt_get_rect_cb;
+  hooks.cookie_get = rt_cookie_get_cb;
+  hooks.cookie_set = rt_cookie_set_cb;
   hooks.user_ctx = &g_rt_ctx;
 
   if (j2_init(&g_j2_vm, &page->dom, page_url, &hooks) != 0) return 0;
+  g_j2_vm.max_steps = RT_SCRIPT_MAX_STEPS;
   g_j2_vm.vp_w = page_width;
   g_j2_vm.vp_h = page_height;
   g_j2_vm.now_ms = (uint64_t)(now_ticks > 0 ? now_ticks : 1L) * 10u;
@@ -588,38 +587,46 @@ int browser_rt_start_page(struct capy_page *page,
   if (g_j2_vm.prng == 0u) g_j2_vm.prng = 0x13579BDFu;
   g_rt_active = 1;
 
-  /* 3. Execute inline <script> blocks when CSP permits them. */
-  if (!fetch || http_csp_allow_inline_script(&fetch->csp)) {
-    (void)j2_run_page_scripts(&g_j2_vm);
-    j2_drain_microtasks(&g_j2_vm);
-  } else {
-    fetch->privacy.csp_blocked++;
-  }
+  {
+    uint64_t start_ms = rt_now_ms();
+    /* 3. Execute inline <script> blocks when CSP permits them. */
+    if (!fetch || http_csp_allow_inline_script(&fetch->csp)) {
+      (void)j2_run_page_scripts(&g_j2_vm);
+      j2_drain_microtasks(&g_j2_vm);
+    } else {
+      fetch->privacy.csp_blocked++;
+    }
 
-  /* 4. Fetch & run allowed external <script src="..."> in document order. */
-  if (res && fetch && scratch_resp && !compatibility_mode) {
-    size_t i;
-    for (i = 0u; i < res->script_count && i < BROWSER_RESOURCES_MAX_SCRIPTS;
-         ++i) {
-      const char *surl = res->script_urls[i];
-      int rc;
-      if (!browser_fetch_subresource_allowed_ex(fetch, page_secure,
-                                                HTTP_CSP_SCRIPT_SRC, surl))
-        continue;
-      rc = browser_fetch_get(fetch, surl, scratch_resp, now_ticks);
-      if (rc >= 0 && scratch_resp->status_code >= 200 &&
-          scratch_resp->status_code < 300 && scratch_resp->body &&
-          scratch_resp->body_len > 0u &&
-          scratch_resp->body_len <= RT_MAX_EXT_SCRIPT_BYTES) {
-        (void)j2_eval(&g_j2_vm, (const char *)scratch_resp->body,
-                      scratch_resp->body_len, &rv);
-        j2_drain_microtasks(&g_j2_vm);
+    /* 4. Fetch & run allowed external <script src="..."> within wall-clock budget. */
+    if (res && fetch && scratch_resp && !compatibility_mode) {
+      size_t i;
+      for (i = 0u; i < res->script_count && i < BROWSER_RESOURCES_MAX_SCRIPTS;
+           ++i) {
+        const char *surl = res->script_urls[i];
+        int rc;
+        uint64_t cur_ms = rt_now_ms();
+        if (start_ms > 0u && cur_ms >= start_ms &&
+            (cur_ms - start_ms) >= RT_START_BUDGET_MS)
+          break;
+        rt_yield_cb(NULL);
+        rc = rt_fetch_follow_get(fetch, page_secure, now_ticks,
+                                 HTTP_CSP_SCRIPT_SRC, surl, scratch_resp);
+        if (rc >= 0 && scratch_resp->status_code >= 200 &&
+            scratch_resp->status_code < 300 && scratch_resp->body &&
+            scratch_resp->body_len > 0u &&
+            scratch_resp->body_len <= RT_MAX_EXT_SCRIPT_BYTES) {
+          (void)j2_eval(&g_j2_vm, (const char *)scratch_resp->body,
+                        scratch_resp->body_len, &rv);
+          j2_drain_microtasks(&g_j2_vm);
+        }
+        rt_yield_cb(NULL);
       }
     }
   }
 
   (void)j2_dispatch_simple(&g_j2_vm, "DOMContentLoaded", CAPY_DOM_NONE);
   (void)j2_dispatch_simple(&g_j2_vm, "load", CAPY_DOM_NONE);
+  rt_drain_dynamic_scripts();
   j2_drain_microtasks(&g_j2_vm);
   (void)rt_relayout_if_dirty(page, page_url, page_width);
   if (rt_check_js_redirect(page_url, out_redirect, out_redirect_cap)) return 1;
@@ -632,6 +639,7 @@ int browser_rt_tick(struct capy_page *page, const char *page_url,
   int redraw = 0;
   if (!g_rt_active || !page) return 0;
   (void)j2_tick(&g_j2_vm, now_ms);
+  rt_drain_dynamic_scripts();
   j2_drain_microtasks(&g_j2_vm);
   if (rt_relayout_if_dirty(page, page_url, page_width)) redraw = 1;
   if (g_j2_vm.canvas_dirty) {
@@ -674,6 +682,65 @@ int browser_rt_dispatch_key(struct capy_page *page, const char *page_url,
   rt_map_keycode(keycode, key_name, sizeof(key_name), &js_code);
   if (key_name[0] == '\0') return 0;
   (void)j2_dispatch_key(&g_j2_vm, event_type, key_name, js_code);
+  rt_drain_dynamic_scripts();
+  j2_drain_microtasks(&g_j2_vm);
+  if (rt_relayout_if_dirty(page, page_url, page_width)) redraw = 1;
+  if (g_j2_vm.canvas_dirty) { g_j2_vm.canvas_dirty = 0; redraw = 1; }
+  if (rt_check_js_redirect(page_url, out_redirect, out_redirect_cap)) return 2;
+  return redraw;
+}
+
+int browser_rt_dispatch_mouse_px(struct capy_page *page, const char *page_url,
+                                 uint32_t page_width, const char *event_type,
+                                 int32_t mouse_x, int32_t mouse_y,
+                                 uint32_t page_y, int32_t scroll_y,
+                                 uint32_t cell_w, uint32_t cell_h, int button,
+                                 const struct capy_dl_px *dl_px,
+                                 char *out_redirect, size_t out_redirect_cap) {
+  size_t i, target = CAPY_DOM_NONE;
+  int rel_x = (int)mouse_x;
+  int rel_y = (int)(mouse_y - (int32_t)page_y + scroll_y);
+  int redraw = 0;
+  if (!g_rt_active || !page || !event_type || mouse_y < (int32_t)page_y)
+    return 0;
+  if (dl_px && dl_px->node_count > 0u) {
+    int32_t py = mouse_y - (int32_t)page_y;
+    for (i = dl_px->node_count; i > 0u; --i) {
+      const struct capy_dl_px_node *nd = &dl_px->nodes[i - 1u];
+      int32_t ny = nd->is_fixed ? nd->y : (nd->y - scroll_y);
+      if (nd->dom_node == CAPY_DOM_NONE) continue;
+      if (mouse_x >= nd->x && mouse_x < nd->x + nd->w &&
+          py >= ny && py < ny + nd->h) {
+        target = nd->dom_node;
+        rel_x = (int)(mouse_x - nd->x);
+        rel_y = (int)(py - ny);
+        if (nd->kind == CAPY_DL_PX_CANVAS) break;
+        if (nd->kind == CAPY_DL_PX_BUTTON || nd->kind == CAPY_DL_PX_INPUT ||
+            nd->kind == CAPY_DL_PX_LINK || nd->kind == CAPY_DL_PX_VIDEO)
+          break;
+      }
+    }
+  } else {
+    for (i = page->display_list.node_count; i > 0u; --i) {
+      const struct capy_dl_node *nd = &page->display_list.nodes[i - 1u];
+      int64_t x0 = (int64_t)nd->x * (int64_t)cell_w;
+      int64_t y0 = (int64_t)page_y + (int64_t)nd->y * (int64_t)cell_h - (int64_t)scroll_y;
+      int64_t w = (int64_t)(nd->width > 0 ? nd->width : 1) * (int64_t)cell_w;
+      int64_t h = (int64_t)(nd->height > 0 ? nd->height : 1) * (int64_t)cell_h;
+      if (nd->dom_node == CAPY_DOM_NONE) continue;
+      if ((int64_t)mouse_x >= x0 && (int64_t)mouse_x < x0 + w &&
+          (int64_t)mouse_y >= y0 && (int64_t)mouse_y < y0 + h) {
+        target = nd->dom_node;
+        if (nd->kind == CAPY_DL_CANVAS) {
+          rel_x = (int)((int64_t)mouse_x - x0);
+          rel_y = (int)((int64_t)mouse_y - y0);
+          break;
+        }
+      }
+    }
+  }
+  (void)j2_dispatch_mouse(&g_j2_vm, event_type, rel_x, rel_y, button, target);
+  rt_drain_dynamic_scripts();
   j2_drain_microtasks(&g_j2_vm);
   if (rt_relayout_if_dirty(page, page_url, page_width)) redraw = 1;
   if (g_j2_vm.canvas_dirty) { g_j2_vm.canvas_dirty = 0; redraw = 1; }
@@ -687,35 +754,10 @@ int browser_rt_dispatch_mouse(struct capy_page *page, const char *page_url,
                               uint32_t page_y, int32_t scroll_y,
                               uint32_t cell_w, uint32_t cell_h, int button,
                               char *out_redirect, size_t out_redirect_cap) {
-  size_t i, target = CAPY_DOM_NONE;
-  int rel_x = (int)mouse_x;
-  int rel_y = (int)(mouse_y - (int32_t)page_y + scroll_y);
-  int redraw = 0;
-  if (!g_rt_active || !page || !event_type || mouse_y < (int32_t)page_y)
-    return 0;
-  for (i = page->display_list.node_count; i > 0u; --i) {
-    const struct capy_dl_node *nd = &page->display_list.nodes[i - 1u];
-    int64_t x0 = (int64_t)nd->x * (int64_t)cell_w;
-    int64_t y0 = (int64_t)page_y + (int64_t)nd->y * (int64_t)cell_h - (int64_t)scroll_y;
-    int64_t w = (int64_t)(nd->width > 0 ? nd->width : 1) * (int64_t)cell_w;
-    int64_t h = (int64_t)(nd->height > 0 ? nd->height : 1) * (int64_t)cell_h;
-    if (nd->dom_node == CAPY_DOM_NONE) continue;
-    if ((int64_t)mouse_x >= x0 && (int64_t)mouse_x < x0 + w &&
-        (int64_t)mouse_y >= y0 && (int64_t)mouse_y < y0 + h) {
-      target = nd->dom_node;
-      if (nd->kind == CAPY_DL_CANVAS) {
-        rel_x = (int)((int64_t)mouse_x - x0);
-        rel_y = (int)((int64_t)mouse_y - y0);
-        break;
-      }
-    }
-  }
-  (void)j2_dispatch_mouse(&g_j2_vm, event_type, rel_x, rel_y, button, target);
-  j2_drain_microtasks(&g_j2_vm);
-  if (rt_relayout_if_dirty(page, page_url, page_width)) redraw = 1;
-  if (g_j2_vm.canvas_dirty) { g_j2_vm.canvas_dirty = 0; redraw = 1; }
-  if (rt_check_js_redirect(page_url, out_redirect, out_redirect_cap)) return 2;
-  return redraw;
+  return browser_rt_dispatch_mouse_px(page, page_url, page_width, event_type,
+                                      mouse_x, mouse_y, page_y, scroll_y,
+                                      cell_w, cell_h, button, NULL,
+                                      out_redirect, out_redirect_cap);
 }
 
 int browser_rt_resolve_canvas(void *ctx, size_t dom_node,

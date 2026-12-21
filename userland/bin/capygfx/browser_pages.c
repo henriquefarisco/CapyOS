@@ -1,8 +1,11 @@
 /*
- * userland/bin/capygfx/browser_pages.c — Internal capy:// pages & Google
- * click-tracker unwrapper for Navegador Capy. Pure freestanding C (no libc).
+ * userland/bin/capygfx/browser_pages.c — Internal capy:// pages for
+ * Navegador Capy. Pure freestanding C (no libc).
  */
 #include "browser_pages.h"
+
+static char g_search_label[64] = BROWSER_PAGES_DEFAULT_SEARCH_LABEL;
+static char g_search_action[256] = BROWSER_PAGES_DEFAULT_SEARCH_ACTION;
 
 static char bp_lower(char c) {
   return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
@@ -103,9 +106,11 @@ static size_t bp_head(char *buf, size_t cap, const char *title) {
 }
 
 static size_t bp_render_start(char *buf, size_t cap,
+                              const struct browser_history_store *history,
                               const struct http_privacy_stats *priv,
                               int private_mode) {
   size_t p = bp_head(buf, cap, "Navegador Capy");
+  size_t bm_shown = 0u;
   p = bp_puts(buf, cap, p,
               "<div class=\"wrap\"><div class=\"hero\"><div class=\"brand\">"
               "<svg width=\"40\" height=\"40\" viewBox=\"0 0 40 40\">"
@@ -123,16 +128,38 @@ static size_t bp_render_start(char *buf, size_t cap,
   }
   p = bp_puts(buf, cap, p,
               "</p></div></div><span class=\"pill\">v1.0</span></div>"
-              "<form class=\"search\" action=\"https://www.google.com/search\" method=\"get\">"
-              "<input type=\"hidden\" name=\"hl\" value=\"pt-BR\">"
+              "<form class=\"search\" action=\"");
+  p = bp_puts_html(buf, cap, p, g_search_action);
+  p = bp_puts(buf, cap, p,
+              "\" method=\"get\">"
               "<input type=\"search\" name=\"q\" "
-              "placeholder=\"Pesquisar no Google ou digitar endereço...\">"
+              "placeholder=\"Pesquisar na web ou digitar endereço...\">"
               "<button type=\"submit\">Pesquisar</button></form>"
-              "<h2>Acesso Rápido</h2><div class=\"grid\">"
-              "<a class=\"card\" href=\"https://www.google.com/?hl=pt-BR\">"
-              "<b>Google</b><p class=\"sub\">Busca rápida na web</p></a>"
-              "<a class=\"card\" href=\"https://www.youtube.com/\">"
-              "<b>YouTube</b><p class=\"sub\">Vídeos e canais</p></a>"
+              "<h2>Acesso Rápido</h2><div class=\"grid\">");
+  if (history && history->bookmark_count > 0u) {
+    size_t i;
+    for (i = 0u; i < history->bookmark_count && bm_shown < 2u; ++i) {
+      p = bp_puts(buf, cap, p, "<a class=\"card\" href=\"");
+      p = bp_puts_html(buf, cap, p, history->bookmarks[i].url);
+      p = bp_puts(buf, cap, p, "\"><b>");
+      p = bp_puts_html(buf, cap, p,
+                       history->bookmarks[i].title[0]
+                           ? history->bookmarks[i].title
+                           : history->bookmarks[i].url);
+      p = bp_puts(buf, cap, p, "</b><p class=\"sub\">Favorito salvo</p></a>");
+      bm_shown++;
+    }
+  }
+  if (bm_shown == 0u) {
+    p = bp_puts(buf, cap, p, "<a class=\"card\" href=\"");
+    p = bp_puts_html(buf, cap, p, g_search_action);
+    p = bp_puts(buf, cap, p, "\"><b>");
+    p = bp_puts_html(buf, cap, p, g_search_label);
+    p = bp_puts(buf, cap, p, "</b><p class=\"sub\">Buscador configurável</p></a>");
+  }
+  p = bp_puts(buf, cap, p,
+              "<a class=\"card\" href=\"capy://bookmarks\">"
+              "<b>Favoritos</b><p class=\"sub\">Sites salvos</p></a>"
               "<a class=\"card\" href=\"capy://games\">"
               "<b>Jogos HTML5</b><p class=\"sub\">Canvas 2D e JS nativo</p></a>"
               "<a class=\"card\" href=\"capy://history\">"
@@ -335,6 +362,27 @@ static size_t bp_render_games(char *buf, size_t cap) {
   return p;
 }
 
+void browser_pages_set_search_engine(const char *label, const char *action_url) {
+  if (!label || !label[0]) {
+    (void)bp_puts(g_search_label, sizeof(g_search_label), 0u,
+                  BROWSER_PAGES_DEFAULT_SEARCH_LABEL);
+  } else {
+    (void)bp_puts(g_search_label, sizeof(g_search_label), 0u, label);
+  }
+  if (!action_url || !action_url[0] ||
+      (!bp_prefix_ci(action_url, "https://") &&
+       !bp_prefix_ci(action_url, "http://"))) {
+    (void)bp_puts(g_search_action, sizeof(g_search_action), 0u,
+                  BROWSER_PAGES_DEFAULT_SEARCH_ACTION);
+  } else {
+    (void)bp_puts(g_search_action, sizeof(g_search_action), 0u, action_url);
+  }
+}
+
+const char *browser_pages_get_search_label(void) { return g_search_label; }
+
+const char *browser_pages_get_search_action(void) { return g_search_action; }
+
 int browser_pages_is_internal(const char *url) {
   if (!url) return 0;
   return bp_eq_ci(url, "http://start.capyos/") ||
@@ -352,7 +400,7 @@ size_t browser_pages_render(const char *url,
   if (bp_eq_ci(url, "http://start.capyos/") ||
       bp_eq_ci(url, "https://start.capyos/") ||
       bp_eq_ci(url, "capy://start")) {
-    return bp_render_start(out_html, out_cap, privacy, private_mode);
+    return bp_render_start(out_html, out_cap, history, privacy, private_mode);
   }
   if (bp_eq_ci(url, "capy://history") || bp_eq_ci(url, "capy://history-clear"))
     return bp_render_history(out_html, out_cap, history);
@@ -365,49 +413,4 @@ size_t browser_pages_render(const char *url,
   if (bp_eq_ci(url, "capy://games"))
     return bp_render_games(out_html, out_cap);
   return 0u;
-}
-
-static int bp_hex_val(char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-  if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-  return -1;
-}
-
-int browser_pages_unwrap_google_redirect(const char *url, char *out_url,
-                                         size_t out_cap) {
-  const char *q = NULL;
-  size_t i = 0u, o = 0u;
-  if (!url || !out_url || out_cap < 16u) return 0;
-  if (!bp_prefix_ci(url, "https://www.google.com/url?") &&
-      !bp_prefix_ci(url, "https://google.com/url?") &&
-      !bp_prefix_ci(url, "http://www.google.com/url?"))
-    return 0;
-  while (url[i]) {
-    if ((url[i] == '?' || url[i] == '&') &&
-        bp_prefix_ci(url + i + 1u, "q=")) {
-      q = url + i + 3u;
-      break;
-    }
-    if ((url[i] == '?' || url[i] == '&') &&
-        bp_prefix_ci(url + i + 1u, "url=")) {
-      q = url + i + 5u;
-      break;
-    }
-    i++;
-  }
-  if (!q) return 0;
-  while (*q && *q != '&' && o + 1u < out_cap) {
-    if (*q == '%' && q[1] && q[2]) {
-      int h0 = bp_hex_val(q[1]), h1 = bp_hex_val(q[2]);
-      if (h0 >= 0 && h1 >= 0) {
-        out_url[o++] = (char)((h0 << 4) | h1);
-        q += 3;
-        continue;
-      }
-    }
-    out_url[o++] = *q++;
-  }
-  out_url[o] = '\0';
-  return bp_prefix_ci(out_url, "https://") || bp_prefix_ci(out_url, "http://");
 }

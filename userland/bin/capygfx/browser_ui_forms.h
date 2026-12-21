@@ -1,6 +1,6 @@
 /*
  * userland/bin/capygfx/browser_ui_forms.h — Interactive HTML form input
- * editing/submission (Google/YouTube/Web forms) and Navegador Capy overflow
+ * editing/submission (HTML5/Web forms) and Navegador Capy overflow
  * menu popover. Pure freestanding C (no libc, no heap).
  */
 #ifndef CAPYOS_CAPYGFX_BROWSER_UI_FORMS_H
