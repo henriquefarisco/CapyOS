@@ -68,13 +68,35 @@ static size_t bp_putu(char *buf, size_t cap, size_t pos, uint64_t v) {
 
 static size_t bp_head(char *buf, size_t cap, const char *title) {
   size_t p = 0u;
-  p = bp_puts(buf, cap, p, "<!doctype html><html><head><title>");
+  p = bp_puts(buf, cap, p, "<!doctype html><html><head><meta charset=\"utf-8\"><title>");
   p = bp_puts_html(buf, cap, p, title);
   p = bp_puts(buf, cap, p,
               "</title><style>"
-              "body{background:#f5f8fa;color:#14232c;}"
-              "h1{color:#0f766e;}h2{color:#155e75;}"
-              "a{color:#0b6bcb;}.card{background:#ffffff;}"
+              "body{margin:0;padding:24px;font-family:sans-serif;"
+              "background:linear-gradient(135deg,#e8f4f8,#f7fafc,#fef7ec);"
+              "color:#0f172a;}"
+              ".wrap{max-width:960px;margin:0 auto;}"
+              ".hero{display:flex;align-items:center;justify-content:space-between;"
+              "background:rgba(255,255,255,0.92);border:1px solid #cbd5e1;"
+              "border-radius:16px;padding:18px 22px;"
+              "box-shadow:0 6px 18px rgba(15,23,42,0.07);margin-bottom:16px;}"
+              ".brand{display:flex;align-items:center;gap:12px;}"
+              "h1{color:#0f766e;font-size:24px;margin:0 0 2px 0;}"
+              "h2{color:#0f172a;font-size:16px;margin:12px 0 8px 0;}"
+              "a{color:#0b6bcb;text-decoration:none;}"
+              ".search{display:flex;gap:8px;margin:14px 0;}"
+              ".search input{flex:1;background:#ffffff;border:1px solid #cbd5e1;"
+              "border-radius:18px;padding:8px 16px;}"
+              ".search button{background:#0f766e;color:#ffffff;"
+              "border-radius:18px;padding:8px 18px;font-weight:bold;}"
+              ".grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;}"
+              ".card{background:rgba(255,255,255,0.92);border:1px solid #e2e8f0;"
+              "border-radius:14px;padding:14px 16px;"
+              "box-shadow:0 3px 10px rgba(15,23,42,0.05);}"
+              ".card b{color:#0f172a;font-size:14px;}"
+              ".sub{color:#64748b;font-size:12px;margin:4px 0 0 0;}"
+              ".pill{display:inline-block;background:#e0f2fe;color:#0369a1;"
+              "border-radius:12px;padding:4px 10px;font-size:12px;}"
               ".ok{color:#15803d;}.warn{color:#b45309;}"
               "</style></head><body>");
   return p;
@@ -84,41 +106,52 @@ static size_t bp_render_start(char *buf, size_t cap,
                               const struct http_privacy_stats *priv,
                               int private_mode) {
   size_t p = bp_head(buf, cap, "Navegador Capy");
-  p = bp_puts(buf, cap, p, "<h1>CapyBrowser</h1>");
+  p = bp_puts(buf, cap, p,
+              "<div class=\"wrap\"><div class=\"hero\"><div class=\"brand\">"
+              "<svg width=\"40\" height=\"40\" viewBox=\"0 0 40 40\">"
+              "<rect x=\"2\" y=\"2\" width=\"36\" height=\"36\" rx=\"10\" fill=\"#0f766e\"/>"
+              "<circle cx=\"20\" cy=\"18\" r=\"9\" fill=\"#5eead4\"/>"
+              "<path d=\"M12 28 Q20 22 28 28\" stroke=\"#ffffff\" stroke-width=\"3\" fill=\"none\"/>"
+              "</svg><div><h1>Navegador Capy</h1>"
+              "<p class=\"sub\">");
   if (private_mode) {
     p = bp_puts(buf, cap, p,
-                "<p class=\"warn\">Modo Privado ativo: historico e cookies "
-                "persistentes suspensos.</p>");
+                "Modo Privado ativo — histórico e cookies persistentes suspensos.");
   } else {
     p = bp_puts(buf, cap, p,
-                "<p>Digite um endereco na barra acima para acessar um site. "
-                "O navegador esta pronto.</p>");
+                "Motor nativo CapyOS · HTTPS/TLS 1.2 · CapyJS 2.0 · Proteção ativa");
   }
   p = bp_puts(buf, cap, p,
-              "<form action=\"https://www.google.com/search\" method=\"get\">"
-              "<input type=\"hidden\" name=\"gbv\" value=\"1\">"
+              "</p></div></div><span class=\"pill\">v1.0</span></div>"
+              "<form class=\"search\" action=\"https://www.google.com/search\" method=\"get\">"
+              "<input type=\"hidden\" name=\"hl\" value=\"pt-BR\">"
               "<input type=\"search\" name=\"q\" "
-              "placeholder=\"Pesquisar no Google...\">"
-              "<button type=\"submit\">Pesquisar no Google</button>"
-              "</form><hr>");
-  p = bp_puts(buf, cap, p, "<h2>Acesso Rapido</h2>");
-  p = bp_puts(buf, cap, p,
-              "<p><a href=\"https://www.google.com/\">Google</a></p>"
-              "<p><a href=\"https://www.youtube.com/\">YouTube (Videos)</a></p>"
-              "<p><a href=\"capy://games\">Jogos HTML5 / Canvas (Online e Nativo)</a></p>"
-              "<p><a href=\"capy://history\">Historico de Navegacao</a></p>"
-              "<p><a href=\"capy://downloads\">Downloads (/home/admin/Downloads)</a></p>"
-              "<p><a href=\"capy://bookmarks\">Favoritos</a></p>"
-              "<p><a href=\"capy://security\">Escudo Anti-Rastreamento e Seguranca</a></p>");
+              "placeholder=\"Pesquisar no Google ou digitar endereço...\">"
+              "<button type=\"submit\">Pesquisar</button></form>"
+              "<h2>Acesso Rápido</h2><div class=\"grid\">"
+              "<a class=\"card\" href=\"https://www.google.com/?hl=pt-BR\">"
+              "<b>Google</b><p class=\"sub\">Busca rápida na web</p></a>"
+              "<a class=\"card\" href=\"https://www.youtube.com/\">"
+              "<b>YouTube</b><p class=\"sub\">Vídeos e canais</p></a>"
+              "<a class=\"card\" href=\"capy://games\">"
+              "<b>Jogos HTML5</b><p class=\"sub\">Canvas 2D e JS nativo</p></a>"
+              "<a class=\"card\" href=\"capy://history\">"
+              "<b>Histórico</b><p class=\"sub\">Páginas visitadas</p></a>"
+              "<a class=\"card\" href=\"capy://downloads\">"
+              "<b>Downloads</b><p class=\"sub\">/home/admin/Downloads</p></a>"
+              "<a class=\"card\" href=\"capy://security\">"
+              "<b>Escudo de Segurança</b><p class=\"sub\">Anti-rastreio e CSP</p></a>"
+              "</div>");
   if (priv) {
-    p = bp_puts(buf, cap, p, "<hr><p class=\"ok\">Protecao ativa: ");
+    p = bp_puts(buf, cap, p, "<div class=\"card\" style=\"margin-top:14px;\"><p class=\"ok\" style=\"margin:0;\">Proteção ativa: ");
     p = bp_putu(buf, cap, p, priv->trackers_blocked);
-    p = bp_puts(buf, cap, p, " rastreadores bloqueados, ");
+    p = bp_puts(buf, cap, p, " rastreadores bloqueados · ");
     p = bp_putu(buf, cap, p, priv->params_stripped);
-    p = bp_puts(buf, cap, p, " parametros de rastreio removidos, ");
+    p = bp_puts(buf, cap, p, " parâmetros removidos · ");
     p = bp_putu(buf, cap, p, priv->ssrf_blocked + priv->csp_blocked);
-    p = bp_puts(buf, cap, p, " ameacas mitigadas.</p>");
+    p = bp_puts(buf, cap, p, " ameaças mitigadas.</p></div>");
   }
+  p = bp_puts(buf, cap, p, "</div>");
   p = bp_puts(buf, cap, p, "</body></html>");
   return p;
 }

@@ -83,6 +83,8 @@ struct fake_call_log {
     int dns_should_miss;
     int send_to_return;
     int recv_to_return;
+    int last_send_flags;
+    int last_recv_flags;
     char last_send_payload[64];
     size_t last_send_len;
     char recv_canned[64];
@@ -136,9 +138,9 @@ static int fake_sock_connect(int fd, const struct sockaddr_in *addr) {
 }
 
 static int fake_sock_send(int fd, const void *buf, size_t len, int flags) {
-    (void)flags;
     g_log.send_calls++;
     g_log.last_kernel_fd_seen = fd;
+    g_log.last_send_flags = flags;
     if (buf && len > 0) {
         size_t copy = len < sizeof(g_log.last_send_payload) - 1 ?
                        len : sizeof(g_log.last_send_payload) - 1;
@@ -150,9 +152,9 @@ static int fake_sock_send(int fd, const void *buf, size_t len, int flags) {
 }
 
 static int fake_sock_recv(int fd, void *buf, size_t len, int flags) {
-    (void)flags;
     g_log.recv_calls++;
     g_log.last_kernel_fd_seen = fd;
+    g_log.last_recv_flags = flags;
     if (g_log.recv_canned_len > 0 && buf && len > 0) {
         size_t copy = g_log.recv_canned_len < len ? g_log.recv_canned_len : len;
         memcpy(buf, g_log.recv_canned, copy);
@@ -226,9 +228,11 @@ static struct syscall_frame make_frame3(uint64_t rdi, uint64_t rsi,
 }
 
 static struct syscall_frame make_frame4(uint64_t rdi, uint64_t rsi,
-                                          uint64_t rdx, uint64_t rcx) {
+                                          uint64_t rdx, uint64_t r10) {
     struct syscall_frame f = make_frame3(rdi, rsi, rdx);
-    f.rcx = rcx;
+    f.r10 = r10;
+    /* Simulate a user return RIP in rcx with MSG_DONTWAIT (0x40) bit set. */
+    f.rcx = 0x401255ULL;
     return f;
 }
 
@@ -401,10 +405,20 @@ static void test_connect_send_recv_round_trip(void) {
                                              (uint64_t)(sizeof(payload) - 1),
                                              /*flags*/ 0u);
     int64_t srx = sys_send(&snd);
-    TEST("sys_send forwards bytes to backend");
+    TEST("sys_send forwards bytes to backend and reads flags from r10");
     if (srx == (int64_t)(sizeof(payload) - 1) &&
-        strcmp(g_log.last_send_payload, "hello-net") == 0) PASS();
-    else FAIL("send payload mismatch");
+        strcmp(g_log.last_send_payload, "hello-net") == 0 &&
+        g_log.last_send_flags == 0) PASS();
+    else FAIL("send payload or flags mismatch");
+
+    struct syscall_frame snd_nb = make_frame4((uint64_t)fd,
+                                                (uint64_t)(uintptr_t)payload,
+                                                (uint64_t)(sizeof(payload) - 1),
+                                                /*flags*/ (uint64_t)MSG_DONTWAIT);
+    (void)sys_send(&snd_nb);
+    TEST("sys_send forwards MSG_DONTWAIT from r10");
+    if (g_log.last_send_flags == MSG_DONTWAIT) PASS();
+    else FAIL("send did not forward r10 flags");
 
     /* Pre-seed the recv canned buffer. */
     const char canned[] = "echo-back";
@@ -421,10 +435,21 @@ static void test_connect_send_recv_round_trip(void) {
     else FAIL("recv reached backend before validating destination");
     reject_destination = 0;
     int64_t rrx = sys_recv(&rcv);
-    TEST("sys_recv copies canned bytes from backend");
+    TEST("sys_recv copies canned bytes and ignores rcx return RIP");
     if (rrx == (int64_t)(sizeof(canned) - 1) &&
-        strncmp(buf, canned, sizeof(canned) - 1) == 0) PASS();
-    else FAIL("recv content mismatch");
+        strncmp(buf, canned, sizeof(canned) - 1) == 0 &&
+        g_log.last_recv_flags == 0) PASS();
+    else FAIL("recv content or flags mismatch");
+
+    g_log.recv_canned_len = 0;
+    struct syscall_frame rcv_nb = make_frame4((uint64_t)fd,
+                                                (uint64_t)(uintptr_t)buf,
+                                                (uint64_t)sizeof(buf),
+                                                /*flags*/ (uint64_t)MSG_DONTWAIT);
+    (void)sys_recv(&rcv_nb);
+    TEST("sys_recv forwards MSG_DONTWAIT from r10");
+    if (g_log.last_recv_flags == MSG_DONTWAIT) PASS();
+    else FAIL("recv did not forward r10 flags");
 
     teardown_world();
 }

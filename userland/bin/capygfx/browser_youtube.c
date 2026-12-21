@@ -3,6 +3,7 @@
  * metadata/stream/storyboard parser, and clean CapyBrowser HTML synthesizer.
  */
 #include "browser_youtube.h"
+#include "browser_youtube_internal.h"
 
 static char yt_lower(char c) {
   return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
@@ -20,12 +21,7 @@ static size_t yt_strlen(const char *s) {
   return n;
 }
 
-static int yt_eq(const char *a, const char *b) {
-  size_t i = 0u;
-  if (!a || !b) return 0;
-  while (a[i] && b[i] && a[i] == b[i]) i++;
-  return a[i] == '\0' && b[i] == '\0';
-}
+static int yt_eq(const char *a, const char *b) { return yt_eq_str(a, b); }
 
 static int yt_eq_ci_n(const char *a, size_t len, const char *lit) {
   size_t i = 0u;
@@ -174,75 +170,94 @@ int browser_youtube_extract_video_id(const char *url, char *out_id,
   return 0;
 }
 
-struct yt_buf {
-  char *dst;
-  size_t cap;
-  size_t len;
-};
+static size_t yt_skip_ws(const char *src, size_t len, size_t pos);
+static int yt_read_json_str(const char *src, size_t len, size_t pos,
+                            char *out, size_t cap, size_t *end_pos);
 
-static void yb_init(struct yt_buf *b, char *dst, size_t cap) {
-  b->dst = dst;
-  b->cap = cap;
-  b->len = 0u;
-  if (dst && cap > 0u) dst[0] = '\0';
-}
-
-static void yb_ch(struct yt_buf *b, char c) {
-  if (!b->dst || b->len + 1u >= b->cap) return;
-  b->dst[b->len++] = c;
-  b->dst[b->len] = '\0';
-}
-
-static void yb_str(struct yt_buf *b, const char *s) {
-  size_t i = 0u;
-  if (!s) return;
-  while (s[i]) yb_ch(b, s[i++]);
-}
-
-static void yb_u32(struct yt_buf *b, uint32_t v) {
-  char tmp[16];
-  size_t n = 0u;
-  if (v == 0u) {
-    yb_ch(b, '0');
-    return;
+int browser_youtube_extract_api_key(const char *html, size_t html_len,
+                                    char *out_key, size_t key_cap) {
+  size_t pos;
+  if (!html || html_len == 0u || !out_key || key_cap < 16u) return 0;
+  out_key[0] = '\0';
+  pos = yt_find(html, html_len, 0u, "\"INNERTUBE_API_KEY\"");
+  if (pos >= html_len) return 0;
+  pos = yt_skip_ws(html, html_len, pos + 19u);
+  if (pos >= html_len || html[pos] != ':') return 0;
+  pos = yt_skip_ws(html, html_len, pos + 1u);
+  if (pos >= html_len || html[pos] != '"') return 0;
+  {
+    char tmp[128];
+    size_t i, n;
+    if (!yt_read_json_str(html, html_len, pos, tmp, sizeof(tmp), 0)) return 0;
+    n = yt_strlen(tmp);
+    if (n < 16u || n + 1u > key_cap) return 0;
+    for (i = 0u; i < n; ++i) {
+      if (!yt_is_id_char(tmp[i])) return 0;
+    }
+    yt_copy(out_key, key_cap, tmp, n);
+    return 1;
   }
-  while (v > 0u && n < sizeof(tmp)) {
-    tmp[n++] = (char)('0' + (v % 10u));
-    v /= 10u;
-  }
-  while (n > 0u) yb_ch(b, tmp[--n]);
 }
 
-static void yb_html_esc(struct yt_buf *b, const char *s) {
-  size_t i = 0u;
-  if (!s) return;
-  while (s[i]) {
-    char c = s[i++];
-    if (c == '&') yb_str(b, "&amp;");
-    else if (c == '<') yb_str(b, "&lt;");
-    else if (c == '>') yb_str(b, "&gt;");
-    else if (c == '"') yb_str(b, "&quot;");
-    else if (c == '\'') yb_str(b, "&#39;");
-    else if ((unsigned char)c >= 0x20u) yb_ch(b, c);
+int browser_youtube_build_innertube_request_ex(
+    const char *video_id, const char *api_key,
+    enum browser_youtube_client client,
+    struct browser_youtube_innertube_req *out) {
+  struct yt_buf ub, bb;
+  if (!yt_valid_id(video_id) || !out) return -1;
+  yt_zero(out, sizeof(*out));
+  yb_init(&ub, out->url, sizeof(out->url));
+  yb_str(&ub, "https://www.youtube.com/youtubei/v1/player?");
+  if (api_key && api_key[0]) {
+    yb_str(&ub, "key=");
+    yb_str(&ub, api_key);
+    yb_ch(&ub, '&');
   }
+  yb_str(&ub, "prettyPrint=false");
+
+  yb_init(&bb, out->body, sizeof(out->body));
+  if (client == BROWSER_YT_CLIENT_IOS) {
+    yt_copy(out->user_agent, sizeof(out->user_agent),
+            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 "
+            "like Mac OS X;)",
+            77u);
+    yt_copy(out->client_name_hdr, sizeof(out->client_name_hdr), "5", 1u);
+    yt_copy(out->client_version_hdr, sizeof(out->client_version_hdr),
+            "20.10.4", 7u);
+    yb_str(&bb, "{\"context\":{\"client\":{\"clientName\":\"IOS\","
+                "\"clientVersion\":\"20.10.4\",\"deviceMake\":\"Apple\","
+                "\"deviceModel\":\"iPhone16,2\",\"hl\":\"pt\",\"gl\":\"BR\"}},"
+                "\"videoId\":\"");
+  } else {
+    yt_copy(out->user_agent, sizeof(out->user_agent),
+            "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+            63u);
+    yt_copy(out->client_name_hdr, sizeof(out->client_name_hdr), "3", 1u);
+    yt_copy(out->client_version_hdr, sizeof(out->client_version_hdr),
+            "20.10.38", 8u);
+    yb_str(&bb, "{\"context\":{\"client\":{\"clientName\":\"ANDROID\","
+                "\"clientVersion\":\"20.10.38\",\"androidSdkVersion\":34,"
+                "\"hl\":\"pt\",\"gl\":\"BR\"}},\"videoId\":\"");
+  }
+  yb_str(&bb, video_id);
+  yb_str(&bb, "\",\"contentCheckOk\":true,\"racyCheckOk\":true}");
+  return (ub.len + 1u < ub.cap && bb.len + 1u < bb.cap) ? 0 : -1;
 }
 
 int browser_youtube_build_innertube_request(const char *video_id, char *url_out,
                                             size_t url_cap, char *body_out,
                                             size_t body_cap) {
-  static const char k_url[] =
-      "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
-  struct yt_buf b;
-  if (!yt_valid_id(video_id) || !url_out || !body_out) return -1;
-  if (url_cap < sizeof(k_url) || body_cap < 180u) return -1;
-  yt_copy(url_out, url_cap, k_url, sizeof(k_url) - 1u);
-  yb_init(&b, body_out, body_cap);
-  yb_str(&b, "{\"context\":{\"client\":{\"clientName\":\"ANDROID\","
-             "\"clientVersion\":\"19.09.37\",\"hl\":\"pt\",\"gl\":\"BR\"}},"
-             "\"videoId\":\"");
-  yb_str(&b, video_id);
-  yb_str(&b, "\",\"contentCheckOk\":true,\"racyCheckOk\":true}");
-  return (b.len + 1u < b.cap) ? 0 : -1;
+  struct browser_youtube_innertube_req req;
+  if (!url_out || !body_out) return -1;
+  if (browser_youtube_build_innertube_request_ex(
+          video_id, 0, BROWSER_YT_CLIENT_ANDROID, &req) != 0)
+    return -1;
+  if (yt_strlen(req.url) + 1u > url_cap ||
+      yt_strlen(req.body) + 1u > body_cap)
+    return -1;
+  yt_copy(url_out, url_cap, req.url, yt_strlen(req.url));
+  yt_copy(body_out, body_cap, req.body, yt_strlen(req.body));
+  return 0;
 }
 
 /* Decode JSON string starting at quote src[pos]=='"'; advances *end_pos past closing '"'. */
@@ -479,14 +494,18 @@ static void yt_parse_storyboard_spec(const char *spec,
 }
 
 static void yt_parse_formats_array(const char *src, size_t start, size_t end,
+                                   int is_adaptive,
                                    struct browser_youtube_video *out) {
   size_t pos = start;
-  int have_itag18 = 0;
+  int have_progressive = out->has_direct_mp4 && !out->video_is_adaptive;
+  int have_itag18 = (out->video_itag == 18u);
+  int have_itag140 = (out->audio_itag == 140u);
   while (pos < end) {
     size_t obj_start = yt_find(src, end, pos, "{");
     size_t obj_end;
-    uint32_t itag = 0u;
-    char mime[96], url[BROWSER_YT_URL_MAX];
+    uint32_t itag = 0u, width = 0u, height = 0u;
+    char mime[128], url[BROWSER_YT_URL_MAX];
+    size_t mlen;
     if (obj_start >= end) break;
     obj_end = yt_match_container(src, end, obj_start);
     if (obj_end <= obj_start) break;
@@ -494,15 +513,52 @@ static void yt_parse_formats_array(const char *src, size_t start, size_t end,
     mime[0] = '\0';
     url[0] = '\0';
     (void)yt_find_json_u32_field(src, obj_start, obj_end, "itag", &itag);
-    (void)yt_find_json_str_field(src, obj_start, obj_end, "mimeType", mime, sizeof(mime));
-    if (yt_find_json_str_field(src, obj_start, obj_end, "url", url, sizeof(url)) &&
+    (void)yt_find_json_u32_field(src, obj_start, obj_end, "width", &width);
+    (void)yt_find_json_u32_field(src, obj_start, obj_end, "height", &height);
+    (void)yt_find_json_str_field(src, obj_start, obj_end, "mimeType", mime,
+                                 sizeof(mime));
+    mlen = yt_strlen(mime);
+    if (yt_find_json_str_field(src, obj_start, obj_end, "url", url,
+                               sizeof(url)) &&
         yt_prefix_ci(url, "https://")) {
-      int is_mp4 = (itag == 18u || itag == 22u ||
-                    yt_find(mime, yt_strlen(mime), 0u, "video/mp4") < yt_strlen(mime));
-      if (is_mp4 && (!out->has_direct_mp4 || (itag == 18u && !have_itag18))) {
-        yt_copy(out->mp4_url, sizeof(out->mp4_url), url, yt_strlen(url));
-        out->has_direct_mp4 = 1;
-        if (itag == 18u) have_itag18 = 1;
+      int is_video_mp4 = (itag == 18u || itag == 22u ||
+                          yt_find(mime, mlen, 0u, "video/mp4") < mlen);
+      int is_avc = (itag == 18u || itag == 22u ||
+                    yt_find(mime, mlen, 0u, "avc1") < mlen);
+      int is_audio_mp4 = (itag == 140u || itag == 139u ||
+                          yt_find(mime, mlen, 0u, "audio/mp4") < mlen);
+      if (is_video_mp4 && is_avc) {
+        int take = 0;
+        if (!is_adaptive) {
+          if (!have_progressive || (itag == 18u && !have_itag18)) take = 1;
+        } else if (!have_progressive) {
+          if (!out->has_direct_mp4) {
+            take = 1;
+          } else if (width > 0u && width <= 640u &&
+                     (out->video_width == 0u || out->video_width > 640u ||
+                      width > out->video_width)) {
+            take = 1;
+          } else if (width > 0u && out->video_width > 640u &&
+                     width < out->video_width) {
+            take = 1;
+          }
+        }
+        if (take) {
+          yt_copy(out->mp4_url, sizeof(out->mp4_url), url, yt_strlen(url));
+          out->video_width = width;
+          out->video_height = height;
+          out->video_itag = itag;
+          out->video_is_adaptive = is_adaptive;
+          out->has_direct_mp4 = 1;
+          if (!is_adaptive) have_progressive = 1;
+          if (itag == 18u) have_itag18 = 1;
+        }
+      } else if (is_audio_mp4 &&
+                 (!out->has_audio || (itag == 140u && !have_itag140))) {
+        yt_copy(out->audio_url, sizeof(out->audio_url), url, yt_strlen(url));
+        out->audio_itag = itag;
+        out->has_audio = 1;
+        if (itag == 140u) have_itag140 = 1;
       }
     } else if (yt_find(src, obj_end, obj_start, "\"signatureCipher\"") < obj_end ||
                yt_find(src, obj_end, obj_start, "\"cipher\"") < obj_end) {
@@ -576,14 +632,14 @@ int browser_youtube_parse_player_json(const char *src, size_t src_len,
     if (fmts < sd_e) {
       size_t ab = yt_find(src, sd_e, fmts, "[");
       size_t ae = yt_match_container(src, sd_e, ab);
-      if (ab < sd_e) yt_parse_formats_array(src, ab + 1u, ae, out);
+      if (ab < sd_e) yt_parse_formats_array(src, ab + 1u, ae, 0, out);
     }
-    if (!out->has_direct_mp4) {
+    if (!out->has_direct_mp4 || !out->has_audio) {
       size_t afmts = yt_find(src, sd_e, sd_b, "\"adaptiveFormats\"");
       if (afmts < sd_e) {
         size_t ab = yt_find(src, sd_e, afmts, "[");
         size_t ae = yt_match_container(src, sd_e, ab);
-        if (ab < sd_e) yt_parse_formats_array(src, ab + 1u, ae, out);
+        if (ab < sd_e) yt_parse_formats_array(src, ab + 1u, ae, 1, out);
       }
     }
   }
@@ -687,159 +743,4 @@ int browser_youtube_parse_search_html(const char *html, size_t html_len,
   }
   *out_count = cnt;
   return 0;
-}
-
-static void yb_render_header(struct yt_buf *b, const char *query) {
-  yb_str(b, "<!doctype html><html><head><title>YouTube - CapyBrowser</title>"
-            "<style>body{background:#0f0f0f;color:#f1f1f1;}a{color:#3ea6ff;}"
-            "h1{color:#ffffff;}.bar{background:#1c1c1c;}.badge{color:#34d399;}"
-            ".meta{color:#aaaaaa;}</style></head><body>"
-            "<div class=\"bar\"><a href=\"https://www.youtube.com/\"><b>YouTube</b></a> "
-            "<form action=\"https://www.youtube.com/results\" method=\"get\">"
-            "<input type=\"search\" name=\"search_query\" placeholder=\"Pesquisar no YouTube\" value=\"");
-  if (query) yb_html_esc(b, query);
-  yb_str(b, "\"><button type=\"submit\">Buscar</button></form></div><hr>");
-}
-
-static void yb_format_dur(struct yt_buf *b, uint32_t sec) {
-  uint32_t h = sec / 3600u;
-  uint32_t m = (sec % 3600u) / 60u;
-  uint32_t s = sec % 60u;
-  if (h > 0u) {
-    yb_u32(b, h);
-    yb_ch(b, ':');
-    if (m < 10u) yb_ch(b, '0');
-  }
-  yb_u32(b, m);
-  yb_ch(b, ':');
-  if (s < 10u) yb_ch(b, '0');
-  yb_u32(b, s);
-}
-
-static void yb_render_cards(struct yt_buf *b,
-                            const struct browser_youtube_item *items,
-                            size_t count) {
-  size_t i;
-  for (i = 0u; i < count; ++i) {
-    yb_str(b, "<div><a href=\"https://www.youtube.com/watch?v=");
-    yb_html_esc(b, items[i].video_id);
-    yb_str(b, "\"><img width=\"160\" height=\"90\" alt=\"");
-    yb_html_esc(b, items[i].title);
-    yb_str(b, "\" src=\"");
-    yb_html_esc(b, items[i].thumbnail_url);
-    yb_str(b, "\"> <b>");
-    yb_html_esc(b, items[i].title);
-    yb_str(b, "</b></a><p class=\"meta\">");
-    if (items[i].channel[0]) yb_html_esc(b, items[i].channel);
-    if (items[i].duration[0]) {
-      yb_str(b, " | ");
-      yb_html_esc(b, items[i].duration);
-    }
-    yb_str(b, "</p></div>");
-  }
-}
-
-size_t browser_youtube_render_watch_html(const struct browser_youtube_video *v,
-                                         const struct browser_youtube_item *related,
-                                         size_t related_count, char *out_html,
-                                         size_t out_cap) {
-  struct yt_buf b;
-  if (!v || !out_html || out_cap == 0u) return 0u;
-  yb_init(&b, out_html, out_cap);
-  yb_render_header(&b, 0);
-
-  yb_str(&b, "<video controls autoplay width=\"640\" height=\"360\"");
-  if (v->poster_url[0]) {
-    yb_str(&b, " poster=\"");
-    yb_html_esc(&b, v->poster_url);
-    yb_ch(&b, '"');
-  }
-  if (v->has_direct_mp4 && v->mp4_url[0]) {
-    yb_str(&b, " src=\"");
-    yb_html_esc(&b, v->mp4_url);
-    yb_ch(&b, '"');
-  } else if (v->has_storyboard && v->storyboard_url[0]) {
-    yb_str(&b, " src=\"data:capy-storyboard;cols=");
-    yb_u32(&b, v->sb_cols);
-    yb_str(&b, ";rows=");
-    yb_u32(&b, v->sb_rows);
-    yb_str(&b, ";count=");
-    yb_u32(&b, v->sb_count);
-    yb_str(&b, ";ms=");
-    yb_u32(&b, v->sb_interval_ms);
-    yb_str(&b, ";url=");
-    yb_html_esc(&b, v->storyboard_url);
-    yb_ch(&b, '"');
-  }
-  yb_str(&b, "></video>");
-
-  yb_str(&b, "<h1>");
-  yb_html_esc(&b, v->title[0] ? v->title : "Video do YouTube");
-  yb_str(&b, "</h1><p class=\"meta\">");
-  if (v->author[0]) {
-    yb_str(&b, "Canal: ");
-    yb_html_esc(&b, v->author);
-    yb_str(&b, " | ");
-  }
-  if (v->length_seconds > 0u) {
-    yb_str(&b, "Duracao: ");
-    yb_format_dur(&b, v->length_seconds);
-    yb_str(&b, " | ");
-  }
-  if (v->view_count[0]) {
-    yb_html_esc(&b, v->view_count);
-    yb_str(&b, " views | ");
-  }
-  yb_str(&b, "<span class=\"badge\">Modo: ");
-  if (v->has_direct_mp4) {
-    yb_str(&b, "MP4/H.264");
-  } else if (v->has_storyboard) {
-    yb_str(&b, "Storyboard Preview");
-  } else {
-    yb_str(&b, "Stream cifrado/protegido");
-    if (v->playability_status[0] && !yt_eq(v->playability_status, "OK")) {
-      yb_str(&b, " (");
-      yb_html_esc(&b, v->playability_status);
-      yb_ch(&b, ')');
-    }
-  }
-  yb_str(&b, "</span></p>");
-
-  if (v->has_direct_mp4 && v->mp4_url[0]) {
-    yb_str(&b, "<p><a href=\"");
-    yb_html_esc(&b, v->mp4_url);
-    yb_str(&b, "\" download=\"");
-    yb_html_esc(&b, v->video_id[0] ? v->video_id : "video");
-    yb_str(&b, ".mp4\">Baixar video MP4</a></p>");
-  }
-  if (related && related_count > 0u) {
-    yb_str(&b, "<hr><h2>Videos relacionados</h2>");
-    yb_render_cards(&b, related, related_count);
-  }
-  yb_str(&b, "</body></html>");
-  return b.len;
-}
-
-size_t browser_youtube_render_feed_html(const char *query,
-                                        const struct browser_youtube_item *items,
-                                        size_t count, char *out_html,
-                                        size_t out_cap) {
-  struct yt_buf b;
-  if (!out_html || out_cap == 0u) return 0u;
-  yb_init(&b, out_html, out_cap);
-  yb_render_header(&b, query);
-  if (query && query[0]) {
-    yb_str(&b, "<h1>Resultados para: ");
-    yb_html_esc(&b, query);
-    yb_str(&b, "</h1>");
-  } else {
-    yb_str(&b, "<h1>YouTube</h1>");
-  }
-  if (items && count > 0u) {
-    yb_render_cards(&b, items, count);
-  } else {
-    yb_str(&b, "<p class=\"meta\">Nenhum video encontrado. Use a busca acima.</p>");
-  }
-  yb_str(&b, "</body></html>");
-  return b.len;
 }

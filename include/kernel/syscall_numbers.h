@@ -117,7 +117,8 @@
 #define SYS_AUDIO_TONE         52
 #define SYS_AUDIO_STATUS       53
 #define SYS_CONTAINER_SELF     54
-#define SYSCALL_COUNT   55
+#define SYS_AUDIO_PCM_PLAY     55
+#define SYSCALL_COUNT   56
 
 /* Stable return codes for SYS_GET_SESSION_LANG (additive ABI). PT_BR is the
  * no-session default, matching app_current_language() and the locked

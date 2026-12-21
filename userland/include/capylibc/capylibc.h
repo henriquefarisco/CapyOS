@@ -206,6 +206,7 @@ int capy_audio_tone(uint32_t freq_hz, uint32_t duration_ms, uint32_t gain_q15,
                     uint32_t app_id);
 int capy_audio_status(struct capy_audio_status_abi *out);
 int capy_container_self(struct capy_container_info_abi *out);
+int capy_audio_play_wav(const void *wav_data, size_t wav_len, uint32_t app_id);
 
 #ifdef __cplusplus
 }

@@ -532,5 +532,13 @@ capy_container_self:
     ret
 .size capy_container_self, .-capy_container_self
 
+# int capy_audio_play_wav(const void *wav_data, size_t wav_len, uint32_t app_id);
+.global capy_audio_play_wav
+capy_audio_play_wav:
+    movq $SYS_AUDIO_PCM_PLAY, %rax
+    syscall
+    ret
+.size capy_audio_play_wav, .-capy_audio_play_wav
+
 # Mark stack as non-executable to satisfy modern binutils hardening.
 .section .note.GNU-stack,"",@progbits

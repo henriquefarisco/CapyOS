@@ -12,6 +12,7 @@
 
 #include "browser_app_runtime.h"
 #include "browser_pages.h"
+#include "browser_render_px.h"
 #include "browser_youtube.h"
 #include "net/http_privacy.h"
 
@@ -146,7 +147,7 @@ long browser_app_now(void) {
   return now >= 0 ? now : capy_time();
 }
 
-static uint64_t app_now_ms(void) {
+uint64_t browser_app_now_ms(void) {
   uint64_t us = capy_clock_monotonic_us();
   if (us > 0u) return us / 1000u;
   return (uint64_t)(capy_time() > 0 ? capy_time() : 1L) * 10u;
@@ -163,6 +164,7 @@ struct browser_media_env browser_app_media_env(void) {
   env.scratch_resp = &g_app.http_response;
   env.page_secure = app_page_secure();
   env.now_ticks = browser_app_now();
+  env.now_ms = browser_app_now_ms();
   return env;
 }
 
@@ -221,15 +223,29 @@ static void app_transform_youtube_document(
                    (const char *)g_app.document, out->body_len, &g_yt_video) ==
                0);
     if (!got || (!g_yt_video.has_direct_mp4 && !g_yt_video.has_storyboard)) {
-      char it_url[256];
-      char it_body[512];
-      if (browser_youtube_build_innertube_request(vid, it_url, sizeof(it_url),
-                                                  it_body, sizeof(it_body)) ==
-          0) {
-        if (browser_fetch_post(&g_app.fetch, it_url, "application/json",
-                               (const uint8_t *)it_body,
-                               browser_app_len(it_body), &g_app.http_response,
-                               browser_app_now()) >= 0 &&
+      static struct browser_youtube_innertube_req it_req;
+      char api_key[96];
+      static const enum browser_youtube_client k_clients[2] = {
+          BROWSER_YT_CLIENT_ANDROID, BROWSER_YT_CLIENT_IOS};
+      int ci;
+      api_key[0] = '\0';
+      (void)browser_youtube_extract_api_key((const char *)g_app.document,
+                                            out->body_len, api_key,
+                                            sizeof(api_key));
+      for (ci = 0; ci < 2; ++ci) {
+        struct browser_fetch_header hdrs[2];
+        if (browser_youtube_build_innertube_request_ex(
+                vid, api_key, k_clients[ci], &it_req) != 0)
+          continue;
+        hdrs[0].name = "X-YouTube-Client-Name";
+        hdrs[0].value = it_req.client_name_hdr;
+        hdrs[1].name = "X-YouTube-Client-Version";
+        hdrs[1].value = it_req.client_version_hdr;
+        if (browser_fetch_post_ex(
+                &g_app.fetch, it_req.url, "application/json",
+                (const uint8_t *)it_req.body, browser_app_len(it_req.body),
+                hdrs, 2, it_req.user_agent, &g_app.http_response,
+                browser_app_now()) >= 0 &&
             g_app.http_response.status_code >= 200 &&
             g_app.http_response.status_code < 300 &&
             g_app.http_response.body && g_app.http_response.body_len > 0u) {
@@ -240,6 +256,7 @@ static void app_transform_youtube_document(
                (!g_yt_video.has_storyboard && g_yt_alt.has_storyboard))) {
             g_yt_video = g_yt_alt;
             got = 1;
+            if (g_yt_video.has_direct_mp4) break;
           }
         }
       }
@@ -412,6 +429,12 @@ static int app_css_append(const uint8_t *bytes, size_t len) {
 }
 
 static void app_update_scroll_bounds(uint32_t page_height) {
+  if (g_app.have_dl_px) {
+    g_app.max_scroll_y = g_app.dl_px.content_height - (int32_t)page_height;
+    if (g_app.max_scroll_y < 0) g_app.max_scroll_y = 0;
+    if (g_app.scroll_y > g_app.max_scroll_y) g_app.scroll_y = g_app.max_scroll_y;
+    return;
+  }
   if (!g_app.display_list) {
     g_app.max_scroll_y = 0;
     return;
@@ -483,6 +506,7 @@ int browser_app_build_page(uint32_t page_width, uint32_t page_height) {
                               sizeof(g_app.pending_redirect));
 
   g_app.display_list = &g_app.page.display_list;
+  browser_app_rebuild_dl_px(page_width, page_height);
   g_app.scroll_y = 0;
   app_update_scroll_bounds(page_height);
   browser_media_reset(g_app.display_list, &g_app.page.dom,
@@ -529,7 +553,26 @@ int browser_app_present(int window, uint32_t *pixels, uint32_t width,
   iopts.focused_input_len = g_app.forms.len;
   iopts.focused_input_cursor = g_app.forms.cursor;
 
-  if (g_app.display_list && layout.page_height > 0u) {
+  if (g_app.have_dl_px && layout.page_height > 0u) {
+    struct browser_render_px_opts ropts;
+    ropts.resolve_image = browser_media_resolve_image;
+    ropts.image_ctx = &g_app.page_secure;
+    ropts.resolve_video = browser_media_resolve_video;
+    ropts.video_ctx = NULL;
+    ropts.resolve_canvas = browser_rt_resolve_canvas;
+    ropts.canvas_ctx = NULL;
+    ropts.focused_input_dom_node = g_app.forms.focused_dom_node;
+    ropts.focused_input_text = g_app.forms.text;
+    ropts.focused_input_len = g_app.forms.len;
+    ropts.focused_input_cursor = g_app.forms.cursor;
+    browser_media_get_video_stats(&ropts.video_muted, &ropts.video_elapsed_sec,
+                                  &ropts.video_duration_sec);
+    if (browser_render_px(&g_app.page.dom, &g_app.dl_px,
+                          pixels + (size_t)layout.page_y * width, width,
+                          layout.page_height, g_app.scroll_y, &ropts) != 0) {
+      g_app.have_dl_px = 0;
+    }
+  } else if (g_app.display_list && layout.page_height > 0u) {
     if (capyos_browser_render_pixels_ex(
             g_app.display_list, pixels + (size_t)layout.page_y * width, width,
             layout.page_height, &g_app.pixel_opts, &iopts, 0, g_app.scroll_y,
@@ -811,13 +854,13 @@ int capygfx_browser_run(int window, uint32_t *pixels, uint32_t width,
       redraw |= browser_media_prefetch_step(&env, g_app.display_list,
                                             g_app.compatibility_mode);
     }
-    redraw |= browser_media_step_playback(browser_app_now());
+    redraw |= browser_media_step_playback(browser_app_now_ms());
 
     if (g_app.navigation.state == BROWSER_NAVIGATION_READY &&
         browser_rt_is_active()) {
       char js_redir[BROWSER_NAVIGATION_URL_MAX];
       int trc = browser_rt_tick(&g_app.page, g_app.navigation.current_url,
-                                width, app_now_ms(), js_redir,
+                                width, browser_app_now_ms(), js_redir,
                                 sizeof(js_redir));
       if (trc == 2 && js_redir[0]) {
         if (browser_app_do_navigation(CAPYGFX_TOOLBAR_ACTION_GO, js_redir,
@@ -825,7 +868,10 @@ int capygfx_browser_run(int window, uint32_t *pixels, uint32_t width,
           return -1;
         redraw = 0;
       } else if (trc == 1) {
+        struct capygfx_toolbar_layout tl;
+        capygfx_toolbar_compute_layout(width, height, &tl);
         g_app.display_list = &g_app.page.display_list;
+        browser_app_rebuild_dl_px(width, tl.page_height);
         redraw = 1;
       }
     }

@@ -29,7 +29,7 @@ extern capy_net_err_t capy_net_internal_tls_error_to_net(capy_tls_err_t err);
 #define HTTP_CLIENT_HEAD_CAP      (24u * 1024u)
 #define HTTP_CLIENT_REQ_CAP       (4096u)
 #define HTTP_CLIENT_STREAM_CHUNK  (4096u)
-#define HTTP_CLIENT_INFLATE_MAX   (2u * 1024u * 1024u)
+#define HTTP_CLIENT_INFLATE_MAX   (3u * 1024u * 1024u)
 
 /* Static .bss scratch buffers (single-threaded ring-3 client). */
 static char g_client_req_buf[HTTP_CLIENT_REQ_CAP];
@@ -232,9 +232,10 @@ static int cl_build_request(const struct capy_url_parts *u,
       goto overflow;
   }
   if (privacy) {
-    if (cl_buf_puts(buf, cap, &pos,
-                    "DNT: 1\r\nSec-GPC: 1\r\n"
-                    "Upgrade-Insecure-Requests: 1\r\n") != 0)
+    if (cl_buf_puts(buf, cap, &pos, "DNT: 1\r\nSec-GPC: 1\r\n") != 0)
+      goto overflow;
+    if (http_streq_ci(method, "GET") &&
+        cl_buf_puts(buf, cap, &pos, "Upgrade-Insecure-Requests: 1\r\n") != 0)
       goto overflow;
   }
   if (opts && opts->headers) {

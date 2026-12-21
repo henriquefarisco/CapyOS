@@ -24,15 +24,35 @@ struct browser_youtube_video {
   uint32_t length_seconds;
   char poster_url[256];
   char mp4_url[BROWSER_YT_URL_MAX];
+  char audio_url[BROWSER_YT_URL_MAX];
   char storyboard_spec[512];
   char storyboard_url[BROWSER_YT_URL_MAX];
+  uint32_t video_width;
+  uint32_t video_height;
+  uint32_t video_itag;
+  uint32_t audio_itag;
   uint32_t sb_cols;
   uint32_t sb_rows;
   uint32_t sb_count;
   uint32_t sb_interval_ms;
   int has_direct_mp4;
+  int has_audio;
+  int video_is_adaptive;
   int has_cipher_only;
   int has_storyboard;
+};
+
+enum browser_youtube_client {
+  BROWSER_YT_CLIENT_ANDROID = 0,
+  BROWSER_YT_CLIENT_IOS = 1
+};
+
+struct browser_youtube_innertube_req {
+  char url[320];
+  char body[512];
+  char user_agent[160];
+  char client_name_hdr[8];
+  char client_version_hdr[32];
 };
 
 struct browser_youtube_item {
@@ -56,6 +76,17 @@ int browser_youtube_extract_video_id(const char *url, char *out_id, size_t cap);
 int browser_youtube_build_innertube_request(const char *video_id, char *url_out,
                                             size_t url_cap, char *body_out,
                                             size_t body_cap);
+
+/* Extract INNERTUBE_API_KEY from YouTube watch HTML. Returns 1 if found. */
+int browser_youtube_extract_api_key(const char *html, size_t html_len,
+                                    char *out_key, size_t key_cap);
+
+/* Build an authenticated InnerTube player request for ANDROID (20.10.38) or
+ * IOS (20.10.4) with matching User-Agent and X-YouTube-Client-* headers. */
+int browser_youtube_build_innertube_request_ex(
+    const char *video_id, const char *api_key,
+    enum browser_youtube_client client,
+    struct browser_youtube_innertube_req *out);
 
 /* Parse YouTube watch HTML (locating ytInitialPlayerResponse) OR raw Innertube
  * player JSON directly into `out`. Unescapes \u0026 -> &, extracts progressive

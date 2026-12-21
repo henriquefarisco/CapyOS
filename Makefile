@@ -1085,7 +1085,7 @@ USERLAND_CFLAGS = -ffreestanding -O2 -Wall -Wextra -m64 -march=x86-64 -mtune=gen
                   -fcf-protection=none -fno-pic -fno-pie -fno-plt \
                   -fno-omit-frame-pointer -fno-strict-aliasing \
                   -fno-stack-protector -msse2 -mfpmath=sse -mno-mmx \
-                  -mno-80387 \
+                  -mno-80387 -ffunction-sections -fdata-sections \
                   -Iinclude -Iuserland/include -Ithird_party/bearssl/inc
 
 $(CAPYLIBC_BUILD_DIR)/%.o: $(USERLAND_DIR)/%.S
@@ -1258,8 +1258,10 @@ CAPYBROWSER_PIPELINE_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/dom.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/html_parse.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_parse.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_style.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/cascade.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/layout.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/layout_px.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/display_list.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_lexer.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_bridge.o \
@@ -1269,6 +1271,11 @@ CAPYBROWSER_PIPELINE_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_canvas.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_expr.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_runtime.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_heap.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_regex.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_stdlib.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_dom.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_eval.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/page_render.o
 
 # One rule per sibling source dir feeding the shared output dir; Make selects the
@@ -1349,7 +1356,8 @@ CAPYCODECS_IMAGE_SRCS := \
 	$(CAPYCODECS_DIR)/src/image/jpeg_decode.c \
 	$(CAPYCODECS_DIR)/src/image/qoi_decode.c \
 	$(CAPYCODECS_DIR)/src/image/ico_decode.c \
-	$(CAPYCODECS_DIR)/src/image/gif_decode.c
+	$(CAPYCODECS_DIR)/src/image/gif_decode.c \
+	$(CAPYCODECS_DIR)/src/image/webp_decode.c
 
 CAPYCODECS_VIDEO_AVAILABLE :=
 CAPYCODECS_VIDEO_CFLAGS :=
@@ -1433,14 +1441,15 @@ CAPYCODECS_IMAGE_GFX_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/jpeg_decode.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/qoi_decode.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/ico_decode.o \
-	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/gif_decode.o
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/gif_decode.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/webp_decode.o
 
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_image.o: $(USERLAND_DIR)/bin/capybrowse/browser_image.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse $(CAPYCODECS_IMAGE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: $(CAPYCODECS_DIR)/src/image/%.c
 	@mkdir -p $(dir $@)
-	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYCODECS_IMAGE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Os $(CAPYCODECS_IMAGE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 endif
 
 ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
@@ -1450,10 +1459,25 @@ CAPYCODECS_VIDEO_GFX_OBJS := \
 
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_video.o: $(USERLAND_DIR)/bin/capybrowse/browser_video.c
 	@mkdir -p $(dir $@)
-	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Os -Iuserland/bin/capybrowse $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: $(CAPYCODECS_DIR)/src/video/%.c
 	@mkdir -p $(dir $@)
-	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Os $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+endif
+
+# Browser/userland-only AAC-LC decoder (NEVER linked into kernel capyos64.bin).
+CAPYCODECS_AAC_AVAILABLE :=
+CAPYCODECS_AAC_CFLAGS :=
+CAPYCODECS_AAC_GFX_OBJ :=
+ifneq ($(strip $(CAPYCODECS_DIR)),)
+  ifneq ($(wildcard $(CAPYCODECS_DIR)/src/audio/aac_decode.h),)
+    CAPYCODECS_AAC_AVAILABLE := 1
+    CAPYCODECS_AAC_CFLAGS := -DCAPYOS_HAVE_CAPYCODECS_AAC -I$(CAPYCODECS_DIR)/src/audio
+    CAPYCODECS_AAC_GFX_OBJ := $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/aac_decode.o
+$(CAPYCODECS_AAC_GFX_OBJ): $(CAPYCODECS_DIR)/src/audio/aac_decode.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Os $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(CAPYCODECS_AAC_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+  endif
 endif
 
 # Cross-repo compile rules: build the CapyBrowser text-core TUs as ring-3
@@ -2011,16 +2035,22 @@ CAPYGFX_OBJS = \
 # longer collides and capygfx also links the multi-fetch runtime (below).
 CAPYGFX_EXTRA_CFLAGS :=
 ifneq ($(strip $(CAPYBROWSER_CORE_AVAILABLE)),)
-CAPYGFX_EXTRA_CFLAGS := $(CAPYBROWSER_PIPELINE_CFLAGS) -Iuserland/bin/capybrowse
+CAPYGFX_EXTRA_CFLAGS := $(CAPYBROWSER_PIPELINE_CFLAGS) -Iuserland/bin/capybrowse -DCAPYOS_HAVE_BROWSER_FONT_BLOB
 CAPYGFX_OBJS += \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_input.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_runtime.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_smoke.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_font.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_font_blob.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_svg.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_render_px.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_media.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_media_stream.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_pages.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_ui_forms.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_youtube.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_youtube_render.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_pipeline.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_navigation.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_downloads.o \
@@ -2041,6 +2071,10 @@ endif
 ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
 CAPYGFX_EXTRA_CFLAGS += $(CAPYCODECS_VIDEO_CFLAGS)
 CAPYGFX_OBJS += $(CAPYCODECS_VIDEO_GFX_OBJS)
+endif
+ifneq ($(strip $(CAPYCODECS_AAC_AVAILABLE)),)
+CAPYGFX_EXTRA_CFLAGS += $(CAPYCODECS_AAC_CFLAGS)
+CAPYGFX_OBJS += $(CAPYCODECS_AAC_GFX_OBJ)
 endif
 # Etapa 7 / Slice 7.5 (alpha.303): now that the graphical core's own
 # `capy_url_parse` is renamed (CAPYBROWSER_GFX_RENAME, above), capygfx can also
@@ -2083,9 +2117,13 @@ $(CAPYLIBC_BUILD_DIR)/bin/capygfx/%.o: $(USERLAND_DIR)/bin/capygfx/%.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYGFX_EXTRA_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 
+$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_font_blob.o: $(USERLAND_DIR)/bin/capygfx/browser_font_blob.S assets/display/font_noto_pack.bin
+	@mkdir -p $(dir $@)
+	$(CC64) -m64 -c $< -o $@
+
 $(CAPYGFX_ELF): $(CAPYGFX_OBJS)
 	@mkdir -p $(dir $@)
-	$(LD64) -nostdlib -static -z noexecstack -e _start -o $@ $(CAPYGFX_OBJS)
+	$(LD64) -nostdlib -static -z noexecstack --gc-sections -e _start -o $@ $(CAPYGFX_OBJS)
 
 .PHONY: capygfx-elf
 capygfx-elf: $(CAPYGFX_ELF)
@@ -2096,13 +2134,14 @@ capygfx-elf: $(CAPYGFX_ELF)
 CAPYGFX_BLOB_OBJ = $(CAPYLIBC_BUILD_DIR)/bin/capygfx/capygfx_elf_blob.o
 
 $(CAPYGFX_BLOB_OBJ): $(CAPYGFX_ELF)
-	@mkdir -p '$(dir $@)'
-	cd '$(dir $<)' && $(OBJCOPY64) -I binary -O elf64-x86-64 \
+	@mkdir -p '$(dir $@)/stripped'
+	$(OBJCOPY64) --strip-all '$<' '$(dir $@)/stripped/capygfx.elf'
+	cd '$(dir $@)/stripped' && $(OBJCOPY64) -I binary -O elf64-x86-64 \
 		-B i386:x86-64 \
 		--rename-section .data=.rodata,alloc,load,readonly,data,contents \
 		--add-section .note.GNU-stack=/dev/null \
 		--set-section-flags .note.GNU-stack=noload,readonly \
-		'$(notdir $<)' '$(abspath $@)'
+		'capygfx.elf' '$(abspath $@)'
 
 .PHONY: capygfx-blob
 capygfx-blob: $(CAPYGFX_BLOB_OBJ)
@@ -3633,8 +3672,10 @@ TEST_PIPELINE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/html/dom.c \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
@@ -3644,6 +3685,11 @@ TEST_PIPELINE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_expr.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_runtime.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_heap.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 TEST_PIPELINE_MAIN := $(BUILD)/tests/browser_pipeline_main.c
 TEST_PIPELINE_INCLUDES := \
@@ -3685,8 +3731,10 @@ TEST_BROWSER_JS_DOM_SRCS := \
 	$(CAPYBROWSER_DIR)/src/html/dom.c \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
@@ -3696,6 +3744,11 @@ TEST_BROWSER_JS_DOM_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_expr.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_runtime.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_heap.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 
 .PHONY: test-browser-js-dom
@@ -3728,8 +3781,10 @@ TEST_BROWSER_MEDIA_SRCS := \
 	$(CAPYBROWSER_DIR)/src/html/dom.c \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
@@ -3739,16 +3794,25 @@ TEST_BROWSER_MEDIA_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_expr.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_runtime.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_heap.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
+
+ifneq ($(strip $(CAPYCODECS_AAC_AVAILABLE)),)
+TEST_BROWSER_MEDIA_SRCS += $(CAPYCODECS_DIR)/src/audio/aac_decode.c
+endif
 
 .PHONY: test-browser-media
 test-browser-media: $(TEST_BROWSER_MEDIA_BIN)
-	@echo "Executando testes rich media (GIF, data:image, video Y4M/GIF, CAPY_DL_VIDEO)..."
+	@echo "Executando testes rich media (GIF, WebP, data:image, video Y4M/GIF/session, AAC)..."
 	$(TEST_BROWSER_MEDIA_BIN)
 
 $(TEST_BROWSER_MEDIA_BIN): $(TEST_BROWSER_MEDIA_SRCS) | $(BUILD)
 	@mkdir -p $(BUILD)/tests
-	$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) $(CAPYCODECS_VIDEO_CFLAGS) -o $@ $(TEST_BROWSER_MEDIA_SRCS)
+	$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) $(CAPYCODECS_VIDEO_CFLAGS) $(CAPYCODECS_AAC_CFLAGS) -o $@ $(TEST_BROWSER_MEDIA_SRCS)
 endif
 endif
 endif
@@ -3836,6 +3900,7 @@ TEST_BROWSER_E2E_CORE_SRCS := \
 	userland/bin/capygfx/browser_ui_forms.c \
 	userland/bin/capygfx/browser_app_runtime.c \
 	userland/bin/capygfx/browser_youtube.c \
+	userland/bin/capygfx/browser_youtube_render.c \
 	userland/bin/capybrowse/browser_render_pixel.c \
 	userland/bin/capybrowse/browser_resources.c \
 	userland/bin/capybrowse/browser_navigation.c \
@@ -3848,8 +3913,10 @@ TEST_BROWSER_E2E_CORE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/html/dom.c \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
@@ -3859,6 +3926,11 @@ TEST_BROWSER_E2E_CORE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_expr.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_runtime.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_heap.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 TEST_BROWSER_E2E_NET_SRCS := \
 	userland/bin/capybrowse/browser_fetch.c \
@@ -5682,7 +5754,7 @@ clean:
 	fi
 .PHONY: all all64 iso-uefi manifest64 release-checksums verify-release-checksums disk-gpt provision-vhd legacy-disabled clean test layout-audit layout-audit-report version-audit boot-perf-baseline boot-perf-baseline-selftest check-toolchain release-check smoke-x64-cli smoke-x64-boot-perf smoke-x64-vmware-dhcp smoke-x64-vmware-gui-session smoke-x64-vmware-mouse-events smoke-x64-vmware-usb-hid-keyboard smoke-x64-vmware-storage-resilience smoke-x64-vmware-scheduler-fairness smoke-x64-vmware-compositor-damage-track smoke-x64-vmware-thread-crash-survives smoke-x64-vmware-etapa-4 smoke-x64-cli-nvme smoke-x64-hello-user smoke-x64-hello-segfault smoke-x64-preemptive smoke-x64-preemptive-demo smoke-x64-preemptive-user smoke-x64-preemptive-user-2task smoke-x64-preemptive-all smoke-x64-fork-cow smoke-x64-exec smoke-x64-fork-wait smoke-x64-pipe smoke-x64-fork-crash smoke-x64-capysh smoke-x64-capyai smoke-x64-qemu-capyai-gui-async smoke-x64-qemu-installer-no-uart smoke-x64-iso inspect-disk capylibc hello-elf hello-blob exectarget-elf exectarget-blob capysh-elf capysh-blob
 
--include $(CAPYOS64_DEPS) $(UEFI_LOADER_DEPS)
+-include $(CAPYOS64_DEPS) $(UEFI_LOADER_DEPS) $(CAPYGFX_OBJS:.o=.d)
 
 .PHONY: test-acpi-power test-wifi smoke-x64-qemu-acpi-power smoke-x64-qemu-acpi-battery smoke-x64-vmware-acpi-power smoke-x64-vmware-acpi-battery-readout smoke-x64-vmware-wifi-dhcp-roundtrip
 test-acpi-power:

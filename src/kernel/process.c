@@ -138,7 +138,7 @@ static struct process *process_create_with_parent(const char *name,
       p->state = PROC_STATE_EMBRYO;
       p->uid = uid;
       p->gid = gid;
-      p->mmap_next = 0x0000000010000000ULL;
+      p->mmap_next = VMM_USER_MMAP_BASE;
       p->address_space = vmm_create_address_space();
       if (!p->address_space) {
         process_dbgcon_putc('P');

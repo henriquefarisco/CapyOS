@@ -436,10 +436,10 @@ static int64_t sys_mmap(struct syscall_frame *f) {
     return -1;
   }
 
-  uint64_t base = (addr_hint >= VMM_USER_BASE && addr_hint < VMM_USER_TOP)
+  uint64_t base = (addr_hint >= VMM_USER_MMAP_BASE && addr_hint < VMM_USER_TOP)
                       ? (addr_hint & ~((uint64_t)VMM_PAGE_SIZE - 1u))
                       : proc->mmap_next;
-  if (base < 0x0000000010000000ULL) base = 0x0000000010000000ULL;
+  if (base < VMM_USER_MMAP_BASE) base = VMM_USER_MMAP_BASE;
   uint64_t span = (uint64_t)pages * (uint64_t)VMM_PAGE_SIZE;
   if (base + span <= base || base + span > VMM_USER_TOP) return -1;
 

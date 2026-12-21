@@ -86,11 +86,22 @@ static int native_backend_container_self(uint32_t pid, uint32_t container_id,
   return 0;
 }
 
+static int native_backend_audio_pcm_play(uint32_t app_id,
+                                         const uint8_t *wav_data,
+                                         size_t wav_len) {
+  uint32_t target_app = app_id ? app_id : NATIVE_AUDIO_DEFAULT_APP;
+  if (!wav_data || wav_len == 0u) {
+    return audio_service_stop_app(target_app);
+  }
+  return audio_service_play_wav_memory(target_app, wav_data, wav_len);
+}
+
 static const struct syscall_native_ops g_default_native_ops = {
     native_backend_clock_monotonic_us,
     native_backend_audio_tone,
     native_backend_audio_status,
     native_backend_container_self,
+    native_backend_audio_pcm_play,
 };
 
 void syscall_native_install_default_ops(void) {

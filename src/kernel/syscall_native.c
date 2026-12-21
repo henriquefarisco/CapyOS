@@ -13,8 +13,10 @@
 #define NATIVE_AUDIO_FREQ_MAX 20000u
 #define NATIVE_AUDIO_DUR_MAX_MS 10000u
 #define NATIVE_AUDIO_GAIN_MAX 32768u
+#define NATIVE_AUDIO_PCM_MAX (2u * 1024u * 1024u)
 
 static const struct syscall_native_ops *g_native_ops = NULL;
+static uint8_t g_native_audio_pcm_buf[NATIVE_AUDIO_PCM_MAX];
 
 static int copy_user_path(const char *user_path, char *out, size_t out_cap) {
   size_t i;
@@ -179,6 +181,28 @@ int64_t sys_container_self(struct syscall_frame *f) {
   return g_native_ops->container_self(proc->pid, proc->container_id, out);
 }
 
+int64_t sys_audio_pcm_play(struct syscall_frame *f) {
+  const uint8_t *user_wav = f ? (const uint8_t *)f->rdi : NULL;
+  size_t wav_len = f ? (size_t)f->rsi : 0u;
+  uint32_t app_id = f ? (uint32_t)f->rdx : 0u;
+  size_t i;
+  uint64_t addr;
+  if (!f || !g_native_ops || !g_native_ops->audio_pcm_play) return -1;
+  if (wav_len == 0u) {
+    return g_native_ops->audio_pcm_play(app_id, NULL, 0u);
+  }
+  if (!user_wav || wav_len < 44u || wav_len > NATIVE_AUDIO_PCM_MAX) return -1;
+  addr = (uint64_t)(uintptr_t)user_wav;
+  if (addr >= 0x0000800000000000ULL ||
+      wav_len > (size_t)(0x0000800000000000ULL - addr)) {
+    return -1;
+  }
+  for (i = 0u; i < wav_len; ++i) {
+    g_native_audio_pcm_buf[i] = user_wav[i];
+  }
+  return g_native_ops->audio_pcm_play(app_id, g_native_audio_pcm_buf, wav_len);
+}
+
 void syscall_native_register_handlers(void) {
   syscall_register(SYS_STAT, sys_native_stat);
   syscall_register(SYS_FSTAT, sys_native_fstat);
@@ -187,4 +211,5 @@ void syscall_native_register_handlers(void) {
   syscall_register(SYS_AUDIO_TONE, sys_audio_tone);
   syscall_register(SYS_AUDIO_STATUS, sys_audio_status);
   syscall_register(SYS_CONTAINER_SELF, sys_container_self);
+  syscall_register(SYS_AUDIO_PCM_PLAY, sys_audio_pcm_play);
 }

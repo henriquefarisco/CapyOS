@@ -34,9 +34,18 @@
  * (<=HTTP_MAX_PATH). */
 #define BROWSER_FETCH_URL_MAX (HTTP_MAX_HOST + HTTP_MAX_PATH + 16u)
 
-/* Per-fetch response body scratch (1 MiB in .bss covers modern Google/YouTube
- * documents while remaining strictly bounded). */
-#define BROWSER_FETCH_BODY_MAX (1024u * 1024u)
+/* Per-fetch response body scratch (2.5 MiB in .bss covers modern Google and
+ * full YouTube watch documents while staying well inside container limits). */
+#define BROWSER_FETCH_BODY_MAX (2560u * 1024u)
+
+struct browser_fetch_header {
+  const char *name;
+  const char *value;
+};
+
+typedef int (*browser_fetch_stream_fn)(const uint8_t *chunk, size_t len,
+                                       size_t total_received,
+                                       size_t content_length, void *ctx);
 
 struct browser_fetch_ctx {
   struct http_session session;        /* persistent cache + cookie jar */
@@ -133,5 +142,25 @@ int browser_fetch_subresource_allowed_ex(struct browser_fetch_ctx *ctx,
 int browser_fetch_post(struct browser_fetch_ctx *ctx, const char *url,
                        const char *content_type, const uint8_t *body,
                        size_t body_len, struct http_response *resp, long now);
+
+/* Extended POST/GET/stream helpers allowing caller-supplied headers (such as
+ * X-YouTube-Client-Name/Version or Range) and custom User-Agent. */
+int browser_fetch_post_ex(struct browser_fetch_ctx *ctx, const char *url,
+                          const char *content_type, const uint8_t *body,
+                          size_t body_len,
+                          const struct browser_fetch_header *extra_headers,
+                          int extra_header_count, const char *user_agent,
+                          struct http_response *resp, long now);
+
+int browser_fetch_get_ex(struct browser_fetch_ctx *ctx, const char *url,
+                         const struct browser_fetch_header *extra_headers,
+                         int extra_header_count, const char *user_agent,
+                         struct http_response *resp, long now);
+
+int browser_fetch_stream(struct browser_fetch_ctx *ctx, const char *url,
+                         const struct browser_fetch_header *extra_headers,
+                         int extra_header_count, const char *user_agent,
+                         browser_fetch_stream_fn on_chunk, void *chunk_ctx,
+                         struct http_response *resp);
 
 #endif /* CAPYOS_BROWSER_FETCH_H */

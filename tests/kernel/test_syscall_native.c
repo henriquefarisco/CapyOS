@@ -50,6 +50,18 @@ static int fake_container_self(uint32_t pid, uint32_t container_id,
   return 0;
 }
 
+static int g_pcm_calls = 0;
+static size_t g_pcm_last_len = 0u;
+static uint32_t g_pcm_last_app = 0u;
+
+static int fake_audio_pcm_play(uint32_t app_id, const uint8_t *wav_data,
+                               size_t wav_len) {
+  g_pcm_calls++;
+  g_pcm_last_app = app_id;
+  g_pcm_last_len = wav_data ? wav_len : 0u;
+  return 0;
+}
+
 int test_syscall_native_run(void) {
   int failures = 0;
   struct process proc;
@@ -57,7 +69,8 @@ int test_syscall_native_run(void) {
   struct capy_audio_status_abi ast;
   struct capy_container_info_abi cinfo;
   struct syscall_native_ops ops = {
-      fake_clock_us, fake_audio_tone, fake_audio_status, fake_container_self};
+      fake_clock_us, fake_audio_tone, fake_audio_status, fake_container_self,
+      fake_audio_pcm_play};
   const struct syscall_native_ops *prev_ops = syscall_native_get_ops();
 
   printf("[test_syscall_native]\n");
@@ -102,6 +115,40 @@ int test_syscall_native_run(void) {
       cinfo.tier != CAPY_TIER_APP_CONTAINER) {
     printf("  FAIL: container_self mismatch\n");
     failures++;
+  }
+
+  {
+    static uint8_t fake_wav[64];
+    memset(fake_wav, 0x5Au, sizeof(fake_wav));
+    memcpy(fake_wav, "RIFF", 4u);
+    g_pcm_calls = 0;
+    f.rdi = (uint64_t)(uintptr_t)fake_wav;
+    f.rsi = sizeof(fake_wav);
+    f.rdx = 0x42524F57u;
+    if (sys_audio_pcm_play(&f) != 0 || g_pcm_calls != 1 ||
+        g_pcm_last_len != sizeof(fake_wav) ||
+        g_pcm_last_app != 0x42524F57u) {
+      printf("  FAIL: audio_pcm_play valid call failed\n");
+      failures++;
+    }
+    f.rdi = 0u;
+    f.rsi = 0u;
+    if (sys_audio_pcm_play(&f) != 0 || g_pcm_calls != 2 || g_pcm_last_len != 0u) {
+      printf("  FAIL: audio_pcm_play stop call failed\n");
+      failures++;
+    }
+    f.rdi = 0u;
+    f.rsi = 64u;
+    if (sys_audio_pcm_play(&f) != -1) {
+      printf("  FAIL: audio_pcm_play NULL ptr accepted\n");
+      failures++;
+    }
+    f.rdi = (uint64_t)(uintptr_t)fake_wav;
+    f.rsi = (2u * 1024u * 1024u) + 1u;
+    if (sys_audio_pcm_play(&f) != -1) {
+      printf("  FAIL: audio_pcm_play >2 MiB accepted\n");
+      failures++;
+    }
   }
 
   syscall_native_install_ops(NULL);

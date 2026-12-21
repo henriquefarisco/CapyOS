@@ -6,7 +6,35 @@
 #include "browser_app_internal.h"
 
 #include "browser_app_runtime.h"
+#include "browser_font.h"
+#include "browser_render_px.h"
 #include "drivers/input/keyboard_layout.h"
+
+static uint32_t app_measure_text_px(const char *text, size_t len,
+                                    uint32_t font_size, int bold, void *ctx) {
+  (void)ctx;
+  return browser_font_measure(text, len, font_size, bold);
+}
+
+void browser_app_rebuild_dl_px(uint32_t page_width, uint32_t page_height) {
+  if (page_width == 0u || page_height == 0u) {
+    g_app.have_dl_px = 0;
+    return;
+  }
+  capy_style_sheet_init(&g_app.style_sheet, page_width, page_height, 0);
+  if (g_app.css_len > 0u)
+    (void)capy_style_parse(&g_app.style_sheet, g_app.css, g_app.css_len);
+  if (capy_style_compute(&g_app.page.dom, &g_app.style_sheet,
+                         &g_app.style_tree) == 0 &&
+      capy_layout_px(&g_app.page.dom, &g_app.style_tree,
+                     g_app.navigation.current_url, (int32_t)page_width,
+                     (int32_t)page_height, app_measure_text_px, NULL,
+                     &g_app.dl_px) == 0) {
+    g_app.have_dl_px = 1;
+  } else {
+    g_app.have_dl_px = 0;
+  }
+}
 
 static int link_is_download(const struct capy_dl *dl, int32_t mx, int32_t my,
                             uint32_t page_y) {
@@ -64,7 +92,10 @@ static enum capygfx_toolbar_action handle_key_down(
                                 nav_cap);
   if (jrc == 2 && nav_target[0]) return CAPYGFX_TOOLBAR_ACTION_GO;
   if (jrc == 1) {
+    struct capygfx_toolbar_layout tl;
+    capygfx_toolbar_compute_layout(width, height, &tl);
     g_app.display_list = &g_app.page.display_list;
+    browser_app_rebuild_dl_px(width, tl.page_height);
     *redraw_io = 1;
     return action;
   }
@@ -125,6 +156,98 @@ static enum capygfx_toolbar_action handle_mouse_down(
     return CAPYGFX_TOOLBAR_ACTION_NONE;
   }
 
+  if (action == CAPYGFX_TOOLBAR_ACTION_NONE && g_app.have_dl_px &&
+      event->y >= (int32_t)layout.page_y) {
+    int32_t py = event->y - (int32_t)layout.page_y;
+    const struct capy_dl_px_node *ctrl =
+        browser_dl_px_hit_control(&g_app.dl_px, event->x, py, g_app.scroll_y);
+    const struct capy_dl_px_node *lnk =
+        browser_dl_px_hit_link(&g_app.dl_px, event->x, py, g_app.scroll_y);
+    if (ctrl && ctrl->kind == CAPY_DL_PX_INPUT) {
+      g_app.forms.focused_dom_node = ctrl->dom_node;
+      g_app.forms.len = 0u;
+      g_app.forms.cursor = 0u;
+      g_app.forms.text[0] = '\0';
+      if (ctrl->text_len > 0u) {
+        size_t n = ctrl->text_len < sizeof(g_app.forms.text) - 1u
+                       ? ctrl->text_len
+                       : sizeof(g_app.forms.text) - 1u;
+        size_t k;
+        for (k = 0u; k < n; ++k)
+          g_app.forms.text[k] = g_app.dl_px.strings[ctrl->text_off + k];
+        g_app.forms.text[n] = '\0';
+        g_app.forms.len = n;
+        g_app.forms.cursor = n;
+      }
+      g_app.toolbar.address_focused = 0;
+      *redraw_io = 1;
+      return CAPYGFX_TOOLBAR_ACTION_NONE;
+    }
+    if (ctrl && ctrl->kind == CAPY_DL_PX_VIDEO) {
+      if (browser_media_click_video_px(&g_app.dl_px, ctrl, event->x,
+                                       py + g_app.scroll_y,
+                                       browser_app_now_ms())) {
+        *redraw_io = 1;
+        return CAPYGFX_TOOLBAR_ACTION_NONE;
+      }
+    }
+    if (ctrl && ctrl->kind == CAPY_DL_PX_BUTTON) {
+      int is_post = 0;
+      struct capy_dom_form_info fi;
+      if (capy_dom_collect_form_fields(&g_app.page.dom, ctrl->dom_node,
+                                       ctrl->dom_node, &fi) &&
+          fi.action[0] != '\0') {
+        size_t k;
+        char qbuf[BROWSER_FORM_POST_MAX];
+        size_t qlen = 0u;
+        for (k = 0u; k < fi.field_count && qlen + 2u < sizeof(qbuf); ++k) {
+          const char *fn = fi.fields[k].name;
+          const char *fv = (fi.fields[k].dom_node == g_app.forms.focused_dom_node)
+                               ? g_app.forms.text
+                               : fi.fields[k].value;
+          size_t j = 0u;
+          if (!fn[0]) continue;
+          if (qlen > 0u) qbuf[qlen++] = '&';
+          while (fn[j] && qlen + 2u < sizeof(qbuf)) qbuf[qlen++] = fn[j++];
+          qbuf[qlen++] = '=';
+          j = 0u;
+          while (fv[j] && qlen + 4u < sizeof(qbuf)) {
+            char ch = fv[j++];
+            if (ch == ' ') qbuf[qlen++] = '+';
+            else qbuf[qlen++] = ch;
+          }
+        }
+        qbuf[qlen] = '\0';
+        is_post = fi.is_post;
+        g_app.pending_post = is_post;
+        if (is_post) {
+          browser_app_copy_str(g_app.pending_post_body,
+                               sizeof(g_app.pending_post_body), qbuf);
+          browser_app_copy_str(nav_target, nav_cap, fi.action);
+        } else {
+          size_t pos = 0u, j = 0u;
+          while (fi.action[j] && pos + 1u < nav_cap) nav_target[pos++] = fi.action[j++];
+          if (pos + 1u < nav_cap && qlen > 0u) {
+            nav_target[pos++] = '?';
+            j = 0u;
+            while (qbuf[j] && pos + 1u < nav_cap) nav_target[pos++] = qbuf[j++];
+          }
+          nav_target[pos] = '\0';
+        }
+        (void)capygfx_toolbar_set_address(&g_app.toolbar, nav_target);
+        return CAPYGFX_TOOLBAR_ACTION_GO;
+      }
+    }
+    if (lnk && lnk->url_len > 0u) {
+      size_t n = lnk->url_len < nav_cap - 1u ? lnk->url_len : nav_cap - 1u;
+      size_t k;
+      for (k = 0u; k < n; ++k)
+        nav_target[k] = g_app.dl_px.strings[lnk->url_off + k];
+      nav_target[n] = '\0';
+      (void)capygfx_toolbar_set_address(&g_app.toolbar, nav_target);
+      return CAPYGFX_TOOLBAR_ACTION_GO;
+    }
+  }
   if (action == CAPYGFX_TOOLBAR_ACTION_NONE && g_app.display_list) {
     int is_post = 0;
     int frc = browser_forms_mouse_down(
@@ -177,6 +300,7 @@ static enum capygfx_toolbar_action handle_mouse_down(
       if (jrc == 2 && nav_target[0]) return CAPYGFX_TOOLBAR_ACTION_GO;
       if (jrc == 1) {
         g_app.display_list = &g_app.page.display_list;
+        browser_app_rebuild_dl_px(width, layout.page_height);
         *redraw_io = 1;
       }
     }
@@ -247,8 +371,10 @@ int browser_app_handle_event(const struct capy_gfx_event *event, int window,
         if (browser_rt_dispatch_mouse(
                 &g_app.page, g_app.navigation.current_url, *width_io,
                 "mousemove", event->x, event->y, layout.page_y, g_app.scroll_y,
-                APP_CELL_W, APP_CELL_H, 0, redir, sizeof(redir)) == 1)
+                APP_CELL_W, APP_CELL_H, 0, redir, sizeof(redir)) == 1) {
+          browser_app_rebuild_dl_px(*width_io, layout.page_height);
           *redraw_io = 1;
+        }
       }
     }
     return 0;
@@ -264,7 +390,9 @@ int browser_app_handle_event(const struct capy_gfx_event *event, int window,
     if (browser_rt_dispatch_key(&g_app.page, g_app.navigation.current_url,
                                 *width_io, "keyup", event->code, redir,
                                 sizeof(redir)) == 1) {
+      capygfx_toolbar_compute_layout(*width_io, *height_io, &layout);
       g_app.display_list = &g_app.page.display_list;
+      browser_app_rebuild_dl_px(*width_io, layout.page_height);
       *redraw_io = 1;
     }
   } else if (event->kind == CAPY_GFX_EV_MOUSE_DOWN) {

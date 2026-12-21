@@ -8,6 +8,9 @@
 #include "browser_pipeline.h"
 #include "browser_render_pixel.h"
 #include "browser_video.h"
+#ifdef CAPYOS_HAVE_CAPYCODECS_AAC
+#include "aac_decode.h"
+#endif
 
 static int g_runs = 0;
 static int g_passes = 0;
@@ -35,6 +38,14 @@ static const uint8_t k_gif_1x1[35] = {
 /* Base64 of k_gif_1x1 (35 bytes) */
 static const char k_data_gif_uri[] =
     "data:image/gif;base64,R0lGODlhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs=";
+
+/* Valid 8x8 opaque blue lossless WebP (VP8L). */
+static const uint8_t k_webp_blue_8x8[36] = {
+    0x52u, 0x49u, 0x46u, 0x46u, 0x1cu, 0x00u, 0x00u, 0x00u, 0x57u, 0x45u, 0x42u,
+    0x50u, 0x56u, 0x50u, 0x38u, 0x4cu, 0x0fu, 0x00u, 0x00u, 0x00u, 0x2fu, 0x07u,
+    0xc0u, 0x01u, 0x00u, 0x07u, 0x10u, 0xd1u, 0xffu, 0xfeu, 0x07u, 0x22u, 0xa2u,
+    0xffu, 0x01u, 0x00u
+};
 
 /* Valid 2x2 2-frame Y4M (YUV420p) */
 static const uint8_t k_y4m_2f[] = {
@@ -127,8 +138,13 @@ int main(void) {
         "data:image/gif;base64 decodes cleanly");
   CHECK(capyos_image_decode_data_uri("data:text/html;base64,PGI+", 24u, &img) == -1,
         "non-image data URI rejected fail-closed");
+  CHECK(capyos_image_decode(k_webp_blue_8x8, sizeof(k_webp_blue_8x8), &img) == 0 &&
+            img.width == 8u && img.height == 8u &&
+            (img.pixels[0] & 0x000000FFu) > 0xC0u &&
+            ((img.pixels[0] >> 16) & 0xFFu) < 0x40u,
+        "8x8 lossless WebP decodes to blue");
 
-  /* 2. Video probe & multi-frame decode */
+  /* 2. Video probe, multi-frame decode, and persistent streaming session */
   CHECK(capyos_video_probe(k_y4m_2f, sizeof(k_y4m_2f), &vi) == 0 &&
             vi.width == 2u && vi.height == 2u && vi.frame_count == 2u,
         "Y4M 2-frame video probe succeeds");
@@ -138,6 +154,38 @@ int main(void) {
   CHECK(capyos_video_decode_frame(k_y4m_2f, sizeof(k_y4m_2f), 1u, &vf1) == 0 &&
             vf1.pixels[0] == 0xFFFFFFFFu,
         "Y4M frame 1 decodes to white");
+  {
+    struct capyos_video_session *vs = NULL;
+    struct capyos_video_info si;
+    struct capyos_video_frame sf;
+    int ok = 0;
+    if (capyos_video_session_open(k_y4m_2f, sizeof(k_y4m_2f), &si, &vs) == 0 &&
+        vs != NULL && si.frame_count == 2u &&
+        capyos_video_session_next_frame(vs, &sf) == 0 &&
+        (sf.pixels[0] & 0x00FFFFFFu) == 0x000000u &&
+        capyos_video_session_next_frame(vs, &sf) == 0 &&
+        sf.pixels[0] == 0xFFFFFFFFu &&
+        capyos_video_session_seek(vs, 0u) == 0 &&
+        capyos_video_session_next_frame(vs, &sf) == 0 &&
+        (sf.pixels[0] & 0x00FFFFFFu) == 0x000000u) {
+      ok = 1;
+    }
+    capyos_video_session_close(vs);
+    CHECK(ok, "video streaming session open/next/seek/close succeeds");
+  }
+#ifdef CAPYOS_HAVE_CAPYCODECS_AAC
+  {
+    static struct capy_aac_dec aac_dec;
+    static uint8_t aac_wav[1024];
+    size_t aac_wav_len = 0u;
+    CHECK(capy_aac_init(&aac_dec, 44100u, 1u) == CAPY_AAC_OK &&
+              capy_aac_init(&aac_dec, 12345u, 1u) != CAPY_AAC_OK &&
+              capy_aac_decode_mp4_to_wav(&aac_dec, k_y4m_2f, sizeof(k_y4m_2f),
+                                         aac_wav, sizeof(aac_wav),
+                                         &aac_wav_len, 1u) != CAPY_AAC_OK,
+          "AAC-LC decoder linked and fails closed on non-MP4 input");
+  }
+#endif
 
   /* 3. End-to-end HTML + CSS background + JS + data:image + video rasterize */
   capyos_browser_default_js_policy(&pol);

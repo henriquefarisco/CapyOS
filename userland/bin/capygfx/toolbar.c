@@ -8,6 +8,9 @@
  * on <= 320x240 unit-test surfaces. Pure freestanding C (<= 850 lines).
  */
 #include "toolbar.h"
+#ifdef CAPYOS_HAVE_BROWSER_FONT_BLOB
+#include "browser_font.h"
+#endif
 
 #include "drivers/input/keyboard_layout.h"
 
@@ -463,6 +466,15 @@ static void tb_text(uint32_t *pixels, uint32_t width, uint32_t height,
                     uint32_t color) {
   size_t i = 0u;
   if (!text) return;
+#ifdef CAPYOS_HAVE_BROWSER_FONT_BLOB
+  if (browser_font_available()) {
+    size_t len = 0u;
+    while (text[len] && len < max_chars) len++;
+    (void)browser_font_draw(pixels, width, height, x, y - 3, (int32_t)width,
+                            text, len, 12u, 0, color, 255u, 0);
+    return;
+  }
+#endif
   while (text[i] && i < max_chars) {
     tb_glyph(pixels, width, height, x + (int32_t)(i * 8u), y,
              (unsigned char)text[i], color);
@@ -765,10 +777,14 @@ int capygfx_toolbar_draw(const struct capygfx_toolbar *toolbar,
     shown = toolbar->address_len > start ? toolbar->address_len - start : 0u;
     if (shown > columns) shown = columns;
     if (toolbar->select_all && shown > 0u) {
+#ifdef CAPYOS_HAVE_BROWSER_FONT_BLOB
+      uint32_t sw = browser_font_measure(toolbar->address + start, shown, 11u, 0);
+#else
+      uint32_t sw = (uint32_t)(shown * CAPYGFX_TOOLBAR_GLYPH_W);
+#endif
       struct capygfx_toolbar_rect sel =
           tb_rect(layout.address.x + layout.address_text_pad,
-                  layout.address.y + 6u, (uint32_t)(shown * 8u), 18u, width,
-                  height);
+                  layout.address.y + 6u, sw, 18u, width, height);
       tb_fill(pixels, width, height, &sel, 0xFFBAE6FDu);
     }
     if (shown > 0u)
@@ -778,8 +794,12 @@ int capygfx_toolbar_draw(const struct capygfx_toolbar *toolbar,
               fg);
     if (toolbar->address_focused && !toolbar->select_all && columns > 0u &&
         toolbar->cursor >= start && toolbar->cursor - start <= columns) {
-      int32_t cx = (int32_t)(layout.address.x + layout.address_text_pad) +
-                   (int32_t)((toolbar->cursor - start) * 8u);
+#ifdef CAPYOS_HAVE_BROWSER_FONT_BLOB
+      int32_t cw = (int32_t)browser_font_measure(toolbar->address + start, toolbar->cursor - start, 11u, 0);
+#else
+      int32_t cw = (int32_t)((toolbar->cursor - start) * CAPYGFX_TOOLBAR_GLYPH_W);
+#endif
+      int32_t cx = (int32_t)(layout.address.x + layout.address_text_pad) + cw;
       int32_t cy;
       for (cy = (int32_t)layout.address.y + 7;
            cy < (int32_t)(layout.address.y + layout.address.height - 7u); ++cy)

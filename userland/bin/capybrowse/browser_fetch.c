@@ -431,9 +431,12 @@ int browser_fetch_subresource_allowed_ex(struct browser_fetch_ctx *ctx,
   return 1;
 }
 
-int browser_fetch_post(struct browser_fetch_ctx *ctx, const char *url,
-                       const char *content_type, const uint8_t *body,
-                       size_t body_len, struct http_response *resp, long now) {
+int browser_fetch_post_ex(struct browser_fetch_ctx *ctx, const char *url,
+                          const char *content_type, const uint8_t *body,
+                          size_t body_len,
+                          const struct browser_fetch_header *extra_headers,
+                          int extra_header_count, const char *user_agent,
+                          struct http_response *resp, long now) {
   struct capy_url_parts u;
   struct capy_http_response cr;
   (void)now;
@@ -447,14 +450,30 @@ int browser_fetch_post(struct browser_fetch_ctx *ctx, const char *url,
   ctx->transport_calls++;
 #ifdef CAPYOS_HTTP_CLIENT_EX
   {
+    struct capy_http_header chs[CAPY_HTTP_MAX_HEADERS];
     struct capy_http_request_opts opts;
+    int i, n = 0;
+    if (extra_headers && extra_header_count > 0) {
+      for (i = 0; i < extra_header_count && n < CAPY_HTTP_MAX_HEADERS; ++i) {
+        if (!extra_headers[i].name || !extra_headers[i].value) continue;
+        if (!bf_copy_field(chs[n].name, sizeof(chs[n].name),
+                           extra_headers[i].name))
+          continue;
+        if (!bf_copy_field(chs[n].value, sizeof(chs[n].value),
+                           extra_headers[i].value))
+          continue;
+        n++;
+      }
+    }
     opts.method = "POST";
-    opts.headers = NULL;
-    opts.header_count = 0;
+    opts.headers = n > 0 ? chs : NULL;
+    opts.header_count = n;
     opts.body = body;
     opts.body_len = body_len;
     opts.content_type = content_type;
-    opts.user_agent = "Mozilla/5.0 (X11; CapyOS) CapyBrowser/1.0";
+    opts.user_agent = (user_agent && user_agent[0])
+                          ? user_agent
+                          : "Mozilla/5.0 (X11; CapyOS) CapyBrowser/1.0";
     opts.accept_gzip = 1;
     opts.privacy_headers = 1;
     if (capy_http_exchange(url, &opts, ctx->fetch_body,
@@ -471,6 +490,146 @@ int browser_fetch_post(struct browser_fetch_ctx *ctx, const char *url,
   (void)content_type;
   (void)body;
   (void)body_len;
+  (void)extra_headers;
+  (void)extra_header_count;
+  (void)user_agent;
+  (void)cr;
+  return HTTP_CACHE_RESULT_ERROR;
+#endif
+}
+
+int browser_fetch_post(struct browser_fetch_ctx *ctx, const char *url,
+                       const char *content_type, const uint8_t *body,
+                       size_t body_len, struct http_response *resp, long now) {
+  return browser_fetch_post_ex(ctx, url, content_type, body, body_len, NULL, 0,
+                               NULL, resp, now);
+}
+
+#ifdef CAPYOS_HTTP_CLIENT_EX
+static int bf_build_extra_headers(
+    const struct browser_fetch_header *extra_headers, int extra_header_count,
+    struct capy_http_header *chs, int cap) {
+  int i, n = 0;
+  if (!extra_headers || extra_header_count <= 0) return 0;
+  for (i = 0; i < extra_header_count && n < cap; ++i) {
+    if (!extra_headers[i].name || !extra_headers[i].value) continue;
+    if (!bf_copy_field(chs[n].name, sizeof(chs[n].name), extra_headers[i].name))
+      continue;
+    if (!bf_copy_field(chs[n].value, sizeof(chs[n].value),
+                       extra_headers[i].value))
+      continue;
+    n++;
+  }
+  return n;
+}
+#endif
+
+int browser_fetch_get_ex(struct browser_fetch_ctx *ctx, const char *url,
+                         const struct browser_fetch_header *extra_headers,
+                         int extra_header_count, const char *user_agent,
+                         struct http_response *resp, long now) {
+  struct capy_url_parts u;
+  struct capy_http_response cr;
+  (void)now;
+  if (!ctx || !url || !resp) return HTTP_CACHE_RESULT_ERROR;
+  if (capy_url_parse(url, &u) != 0) return HTTP_CACHE_RESULT_ERROR;
+  if (ctx->page_origin_host[0] != '\0' &&
+      !http_privacy_ssrf_allowed(ctx->page_origin_host, u.host)) {
+    ctx->privacy.ssrf_blocked++;
+    return HTTP_CACHE_RESULT_ERROR;
+  }
+  ctx->transport_calls++;
+#ifdef CAPYOS_HTTP_CLIENT_EX
+  {
+    struct capy_http_header chs[CAPY_HTTP_MAX_HEADERS];
+    struct capy_http_request_opts opts;
+    int n = bf_build_extra_headers(extra_headers, extra_header_count, chs,
+                                   CAPY_HTTP_MAX_HEADERS);
+    opts.method = "GET";
+    opts.headers = n > 0 ? chs : NULL;
+    opts.header_count = n;
+    opts.body = NULL;
+    opts.body_len = 0u;
+    opts.content_type = NULL;
+    opts.user_agent = (user_agent && user_agent[0])
+                          ? user_agent
+                          : "Mozilla/5.0 (X11; CapyOS) CapyBrowser/1.0";
+    opts.accept_gzip = 0;
+    opts.privacy_headers = 1;
+    if (capy_http_exchange(url, &opts, ctx->fetch_body,
+                           sizeof(ctx->fetch_body), &cr) != 0)
+      return HTTP_CACHE_RESULT_ERROR;
+  }
+  (void)bf_copy_field(ctx->last_content_disposition,
+                      sizeof(ctx->last_content_disposition),
+                      cr.content_disposition);
+  if (browser_fetch_map_wire_response(&cr, ctx->fetch_body, resp) != 0)
+    return HTTP_CACHE_RESULT_ERROR;
+  return HTTP_CACHE_RESULT_MISS_FETCHED;
+#else
+  (void)extra_headers;
+  (void)extra_header_count;
+  (void)user_agent;
+  (void)cr;
+  return HTTP_CACHE_RESULT_ERROR;
+#endif
+}
+
+int browser_fetch_stream(struct browser_fetch_ctx *ctx, const char *url,
+                         const struct browser_fetch_header *extra_headers,
+                         int extra_header_count, const char *user_agent,
+                         browser_fetch_stream_fn on_chunk, void *chunk_ctx,
+                         struct http_response *resp) {
+  struct capy_url_parts u;
+  struct capy_http_response cr;
+  if (!ctx || !url || !on_chunk || !resp) return HTTP_CACHE_RESULT_ERROR;
+  if (capy_url_parse(url, &u) != 0) return HTTP_CACHE_RESULT_ERROR;
+  if (ctx->page_origin_host[0] != '\0' &&
+      !http_privacy_ssrf_allowed(ctx->page_origin_host, u.host)) {
+    ctx->privacy.ssrf_blocked++;
+    return HTTP_CACHE_RESULT_ERROR;
+  }
+  ctx->transport_calls++;
+#ifdef CAPYOS_HTTP_CLIENT_EX
+  {
+    struct capy_http_header chs[CAPY_HTTP_MAX_HEADERS];
+    struct capy_http_request_opts opts;
+    int n = bf_build_extra_headers(extra_headers, extra_header_count, chs,
+                                   CAPY_HTTP_MAX_HEADERS);
+    opts.method = "GET";
+    opts.headers = n > 0 ? chs : NULL;
+    opts.header_count = n;
+    opts.body = NULL;
+    opts.body_len = 0u;
+    opts.content_type = NULL;
+    opts.user_agent = (user_agent && user_agent[0])
+                          ? user_agent
+                          : "Mozilla/5.0 (X11; CapyOS) CapyBrowser/1.0";
+    opts.accept_gzip = 0;
+    opts.privacy_headers = 1;
+    if (capy_http_download_stream(url, &opts, on_chunk, chunk_ctx, &cr) != 0)
+      return HTTP_CACHE_RESULT_ERROR;
+  }
+  (void)bf_copy_field(ctx->last_content_disposition,
+                      sizeof(ctx->last_content_disposition),
+                      cr.content_disposition);
+  if (browser_fetch_map_wire_response(&cr, NULL, resp) != 0) {
+    /* For stream responses, wire body_len may be non-zero with NULL buffer. */
+    resp->status_code = cr.status_code;
+    resp->body = NULL;
+    resp->body_len = cr.body_len;
+    resp->content_length = cr.content_length;
+    resp->truncated = cr.truncated ? 1 : 0;
+    if (cr.location[0])
+      (void)bf_copy_field(resp->location, sizeof(resp->location), cr.location);
+  }
+  return HTTP_CACHE_RESULT_MISS_FETCHED;
+#else
+  (void)extra_headers;
+  (void)extra_header_count;
+  (void)user_agent;
+  (void)on_chunk;
+  (void)chunk_ctx;
   (void)cr;
   return HTTP_CACHE_RESULT_ERROR;
 #endif
