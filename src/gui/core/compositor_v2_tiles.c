@@ -812,12 +812,12 @@ uint32_t comp2_tiles_blit_glass_body(
     uint32_t win_w, uint32_t total_h, uint32_t title_h, uint32_t corner_r,
     uint32_t primary_bg, uint32_t c_card, uint32_t c_side, uint32_t c_panel,
     uint32_t bg_alpha, int use_glass, int is_dark) {
+  if (!dst || !area || !src || area->width == 0u || area->height == 0u)
+    return 0u;
   struct glass_body_job_args base = {
       dst,     dst_stride_px, *area, src,      src_stride_px, win_x,
       win_y,   win_w,         total_h, title_h,  corner_r,      primary_bg,
       c_card,  c_side,        c_panel, bg_alpha, use_glass,     is_dark};
-  if (!dst || !area || !src || area->width == 0u || area->height == 0u)
-    return 0u;
 #ifndef UNIT_TEST
   uint32_t cpus = smp_online_count();
   if (cpus > 1u &&

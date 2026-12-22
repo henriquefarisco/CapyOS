@@ -2218,7 +2218,7 @@ SYSTEM_PKG_MANIFEST := $(SYSTEM_PKG_DIR)/BRWMAN.CFG
 system-browser-pkg: $(CAPYGFX_ELF) assets/display/font_noto_pack.bin
 	@mkdir -p "$(SYSTEM_PKG_DIR)/stripped"
 	$(OBJCOPY64) --strip-all "$(CAPYGFX_ELF)" "$(SYSTEM_PKG_DIR)/stripped/capybrowser.elf"
-	@ver=$$(cat "$(CAPYBROWSER_DIR)/VERSION" 2>/dev/null || echo "0.8.1"); \
+	@ver=$$(cat "$(CAPYBROWSER_DIR)/VERSION" 2>/dev/null || echo "0.8.2"); \
 	python3 tools/scripts/gen_browser_manifest.py \
 		--elf "$(SYSTEM_PKG_DIR)/stripped/capybrowser.elf" \
 		--font "assets/display/font_noto_pack.bin" \

@@ -10,8 +10,8 @@ A build `0.16.1+20261221` consolida as Etapas 15 (CapyDisplay 2.0 e tema **Água
 ### Pins coordenados
 
 - `CapyUI`: `v0.29.0-alpha` (ABIs `capy-ui-widget v2.22` e `capy-ui-desktop-session v1`)
-- `CapyBrowser`: `v0.8.1` (`0.8.1-alpha`, genérico por padrões web, sem lógica específica por domínio)
-- `CapyCodecs`: `v0.2.1` (imagem, áudio WAV/Ogg-Vorbis e trilha vídeo H.264/AAC/VP8/fMP4)
+- `CapyBrowser`: `v0.8.2` (`0.8.2-alpha`, genérico por padrões web, sem lógica específica por domínio)
+- `CapyCodecs`: `v0.2.2` (imagem, áudio WAV/Ogg-Vorbis e trilha vídeo H.264/AAC/VP8/fMP4)
 - `CapyLang`: `v0.2.0` (`capy-lang-host v1`)
 - `CapyBenchmark`: `v0.0.13` (`capy-benchmark-report v1`)
 - `CapyAgent`: `v0.1.0` (`capy-agent-component-index v2`)

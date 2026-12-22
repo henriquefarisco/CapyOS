@@ -743,9 +743,11 @@ static int nvme_controller_reset(struct nvme_device *dev) {
          "[nvme] controller reset: unknown admin action from planner");
     return -1;
   }
-  for (uint16_t q = 2u; q <= dev->io_queue_count; ++q) {
-    if (nvme_create_io_cq(dev, q) != 0 || nvme_create_io_sq(dev, q, q) != 0) {
-      dev->io_queue_count = (uint32_t)(q - 1u);
+  for (uint32_t q = 2u; q <= dev->io_queue_count && q <= NVME_MAX_IO_QUEUES;
+       ++q) {
+    if (nvme_create_io_cq(dev, (uint16_t)q) != 0 ||
+        nvme_create_io_sq(dev, (uint16_t)q, (uint16_t)q) != 0) {
+      dev->io_queue_count = q - 1u;
       break;
     }
   }
@@ -848,10 +850,11 @@ int nvme_init(void) {
     klog(KLOG_ERROR, "[nvme] failed to create primary I/O queue");
     return -1;
   }
-  for (uint16_t q = 2u; q <= g_nvme_dev.io_queue_count; ++q) {
-    if (nvme_create_io_cq(&g_nvme_dev, q) != 0 ||
-        nvme_create_io_sq(&g_nvme_dev, q, q) != 0) {
-      g_nvme_dev.io_queue_count = (uint32_t)(q - 1u);
+  for (uint32_t q = 2u;
+       q <= g_nvme_dev.io_queue_count && q <= NVME_MAX_IO_QUEUES; ++q) {
+    if (nvme_create_io_cq(&g_nvme_dev, (uint16_t)q) != 0 ||
+        nvme_create_io_sq(&g_nvme_dev, (uint16_t)q, (uint16_t)q) != 0) {
+      g_nvme_dev.io_queue_count = q - 1u;
       break;
     }
   }
