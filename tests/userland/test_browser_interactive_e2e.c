@@ -417,6 +417,68 @@ static void test_meta_and_js_redirects(void) {
         "JS location.href triggers redirect");
   CHECK(strcmp(redir, "https://example.com/next") == 0,
         "JS location.href resolves target URL");
+
+  /* P15b-2a: DOMContentLoaded and load fire exactly once per page start. */
+  {
+    const char *once_html =
+        "<!doctype html><html><body><p id=\"cnt\"></p><script>"
+        "var dcl = 0, ld = 0;"
+        "document.addEventListener('DOMContentLoaded', function() { dcl++; "
+        "  document.getElementById('cnt').textContent = dcl + ':' + ld; });"
+        "window.addEventListener('load', function() { ld++; "
+        "  document.getElementById('cnt').textContent = dcl + ':' + ld; });"
+        "</script></body></html>";
+    char cbuf[16];
+    size_t cid, n;
+    browser_rt_reset();
+    CHECK(capy_page_render(once_html, strlen(once_html), NULL, 0u,
+                           "https://example.com/once", 80, &g_page) == CAPY_PAGE_OK,
+          "lifecycle once page parses");
+    (void)browser_resources_discover(&g_page.dom, "https://example.com/once", &g_res);
+    CHECK(browser_rt_start_page(&g_page, &g_res, &g_fetch, &g_resp,
+                                "https://example.com/once", 1, 0, 100L, 640u,
+                                400u, redir, sizeof(redir)) == 0,
+          "lifecycle once page starts");
+    cid = capy_dom_find_by_id(&g_page.dom, "cnt", 3u);
+    n = capy_dom_get_text(&g_page.dom, cid, cbuf, sizeof(cbuf));
+    cbuf[n < sizeof(cbuf) ? n : sizeof(cbuf) - 1u] = '\0';
+    CHECK(strcmp(cbuf, "1:1") == 0,
+          "DOMContentLoaded and load each fire exactly once");
+  }
+  /* P15b-2b: <script type="module"> runs deferred (after classic, before DCL)
+   * with strict module scope isolation. */
+  {
+    const char *mod_html =
+        "<!doctype html><html><body><p id=\"mod\"></p>"
+        "<script type=\"module\">"
+        "const modScoped = 42;"
+        "window.__order = (window.__order || '') + 'M';"
+        "document.getElementById('mod').textContent = window.__order + ':' + (typeof window.modScoped);"
+        "</script>"
+        "<script>"
+        "window.__order = (window.__order || '') + 'C';"
+        "document.addEventListener('DOMContentLoaded', function() {"
+        "  window.__order += 'D';"
+        "  document.getElementById('mod').textContent = window.__order + ':' + (typeof window.modScoped);"
+        "});"
+        "</script></body></html>";
+    char mbuf[32];
+    size_t mid, n;
+    browser_rt_reset();
+    CHECK(capy_page_render(mod_html, strlen(mod_html), NULL, 0u,
+                           "https://example.com/mod.html", 80, &g_page) == CAPY_PAGE_OK,
+          "module order page parses");
+    (void)browser_resources_discover(&g_page.dom, "https://example.com/mod.html", &g_res);
+    CHECK(browser_rt_start_page(&g_page, &g_res, &g_fetch, &g_resp,
+                                "https://example.com/mod.html", 1, 0, 100L, 640u,
+                                400u, redir, sizeof(redir)) == 0,
+          "module order page starts");
+    mid = capy_dom_find_by_id(&g_page.dom, "mod", 3u);
+    n = capy_dom_get_text(&g_page.dom, mid, mbuf, sizeof(mbuf));
+    mbuf[n < sizeof(mbuf) ? n : sizeof(mbuf) - 1u] = '\0';
+    CHECK(strcmp(mbuf, "CMD:undefined") == 0,
+          "module runs C->M->DCL without leaking module const to window");
+  }
 }
 
 static void test_video_element_and_capy_link_security(void) {

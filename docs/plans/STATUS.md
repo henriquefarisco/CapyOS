@@ -24,6 +24,9 @@
 
 ## Progresso global
 
+- **Checkpoint de Estabilização Pré-Commit (2026-12-21 — 7 correções sem stage/commit):**
+  Corrigidos e verificados em host (`CapyUI validate`/`lint-desktop-session`, `CapyOS test`/`layout-audit --strict` sem warnings/`version-audit`/`all64`/`iso-uefi`), QEMU 2 GiB/4 vCPUs/UEFI/E1000/HDA e boot descartável VMware 2 GiB (`boot_ok=True`, `7.59 s`, `0` falhas em `vmware.log`): fallback nativo do `CapyAI` (`capyai_model_route.c`), estabilidade DHCP/TCP/`E1000` (`stack.c`, `stack_services.c`, `tcp.c`, `e1000.c`, `kernel_services.c`, `network_config.c`), desligamento ACPI S5 + `smp_halt_other_cpus()` sem `0x604`/`0xB004` no VMware (`acpi.c`, `smp.c`; `shutdown-off` `rc=0` validado ao vivo no QEMU), menu de contexto **Águas do Brasil** (`context_menu.c`), áudio multi-app (`audio_service.c`, `audio_runtime.c`, `audio_stream_client.c`; `hda.wav` `352341` frames / `48 kHz`), resize sem tela escura (`compositor.c`, `browser_app_input.c`) e hover contínuo no vão do Dock (`CapyUI/src/desktop/dock.c`, `DOCK_GAP=12`). Artefatos locais: `capyos64.bin` (`00f2fb01704e...`), `CAPYBRW.ELF` (`d25928b89955...`, `LOAD RW` fim `0x014eed10 < 0x04000000`), `CapyOS-Installer-UEFI.iso` (`c404fface8d9...`, `37251` setores). Capturas oficiais em [`docs/screenshots/CapyUI/aguas-2.0/`](../screenshots/CapyUI/aguas-2.0/).
+
 - **Etapa 16B (Ativa — 2026-12-21): Navegador Web Autônomo 1.0 & Remoção de Tetos Monolíticos.**
   Plano mestre e contratos cross-repo atualizados para o ciclo até o **CapyOS 1.0** com quatro diretrizes estruturais:
   1. **Separação estrita OS vs. Browser genérico:** `CapyOS` entrega exclusivamente primitivas genéricas de SO (`capy-container-v1`, VMM/PMM/`capy_mmap`, `CapyFS v3` cifrado, TCP/UDP/DNS/TLS/HTTP, compositor/input/clipboard/IME UTF-8, ring-buffer de áudio PCM e carga ELF em disco); `CapyBrowser` + `CapyCodecs` implementam padrões web genéricos sem qualquer código, script, UA ou heurística específica de site e sem bypass de CAPTCHA.
@@ -485,7 +488,7 @@ Extensões posteriores:
   chamavam, então o usuário de instalação ficava com home vazio e nada
   aparecia no desktop nem no file manager). Compliance cross-repo: CapyUI
   `2.13.1` → `2.19.0` (ABI `capy-ui-widget` v2.13 → v2.19; display-list schema
-  7 inalterado) propagado na matriz/STATUS/pins/.windsurf; pins do core nos 6
+  7 inalterado) propagado na matriz/STATUS/pins/governança; pins do core nos 6
   sisters movidos para `alpha.261`. Bundla o trabalho in-tree de alpha.259/260.
 - `alpha.262` — **release histórica; lote coordenado de 7 repos**:
   fecha a Etapa 4 via Fase F (validação externa em VMware + UEFI + E1000) +

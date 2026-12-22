@@ -64,7 +64,7 @@ passando**.
   desta sessão.
 - **Governança cross-repo pendente**: esta mudança altera o comportamento do
   dispatcher do CapyUI (`capy-ui-desktop-session` v1), uma ABI cuja evolução
-  é regida pelo próprio repo `CapyUI` (`.windsurf/rules/20-abi-compatibility.md`).
+  é regida pelo próprio repo `CapyUI` (regras de compatibilidade ABI do repositório).
   A mudança É aditiva (campo no final da struct; nenhum comportamento
   existente muda, provado pelo teste de regressão), mas o bump formal de
   versão do CapyUI (`VERSION`: `2.22.6` → próximo patch), a atualização de

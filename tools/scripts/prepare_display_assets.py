@@ -550,14 +550,32 @@ def build_cursors_pack(hd_cursor_dir: Path, fallback_dir: Path, out_bin: Path):
             f.write(buf)
 
 
+def _pick_glyph_font(ch: str, primary, fallbacks, primary_notdef: bytes):
+    """Return the first font that actually defines a glyph for `ch`."""
+    def _sig(fnt, c: str) -> bytes:
+        im = Image.new("L", (48, 48), 0)
+        ImageDraw.Draw(im).text((10, 32), c, font=fnt, anchor="ls", fill=255)
+        return im.tobytes()
+
+    if _sig(primary, ch) != primary_notdef:
+        return primary
+    for fb, fb_notdef in fallbacks:
+        if _sig(fb, ch) != fb_notdef:
+            return fb
+    return primary
+
+
 def build_font_pack(out_bin: Path):
     noto_reg = Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf")
     noto_bold = Path("/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf")
+    noto_math = Path("/usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf")
+    dejavu_reg = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    dejavu_bold = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
     faces = [
-        (noto_reg, 12),   # CAPY_FONT_CAPTION
-        (noto_reg, 14),   # CAPY_FONT_BODY
-        (noto_bold, 14),  # CAPY_FONT_HEADING
-        (noto_bold, 20),  # CAPY_FONT_TITLE
+        (noto_reg, 12, False),   # CAPY_FONT_CAPTION
+        (noto_reg, 14, False),   # CAPY_FONT_BODY
+        (noto_bold, 14, True),   # CAPY_FONT_HEADING
+        (noto_bold, 20, True),   # CAPY_FONT_TITLE
     ]
     codepoints = list(range(32, 127)) + list(range(160, 256)) + EXTRA_CODEPOINTS
     assert len(codepoints) == GLYPH_COUNT
@@ -567,21 +585,38 @@ def build_font_pack(out_bin: Path):
     # FaceHeader[4]: px_size(u8) line_height(u8) baseline(u8) descent(u8) metrics_off(u32) bitmap_off(u32) -> 12 B each
     # GlyphMetric: w(u8) h(u8) bx(i8) by(i8) adv(u8) pad(u8) pad2(u16) bmp_rel_off(u32) -> 12 B each
     # Bitmap payload: uncompressed 8-bit alpha coverage (gw * gh bytes) for crisp antialiasing.
+    def _notdef_sig(fnt) -> bytes:
+        im = Image.new("L", (48, 48), 0)
+        ImageDraw.Draw(im).text((10, 32), "\uffff", font=fnt, anchor="ls", fill=255)
+        return im.tobytes()
+
     face_records = []
     anchor_x = 32
     anchor_y = 80
-    for path, px in faces:
+    for path, px, is_bold in faces:
         font = ImageFont.truetype(str(path), px)
+        primary_notdef = _notdef_sig(font)
+        fb_paths = [dejavu_bold if is_bold else noto_math, dejavu_reg]
+        fallbacks = []
+        for fbp in fb_paths:
+            if fbp.exists():
+                fbf = ImageFont.truetype(str(fbp), px)
+                fallbacks.append((fbf, _notdef_sig(fbf)))
         rendered = []
         min_rel_y = 0
         max_rel_y = 0
         has_ink = False
         for cp in codepoints:
             ch = chr(cp)
-            adv = max(1, min(255, int(round(font.getlength(ch)))))
+            gfont = (
+                font
+                if cp < 0x2000
+                else _pick_glyph_font(ch, font, fallbacks, primary_notdef)
+            )
+            adv = max(1, min(255, int(round(gfont.getlength(ch)))))
             canvas = Image.new("L", (128, 128), 0)
             d = ImageDraw.Draw(canvas)
-            d.text((anchor_x, anchor_y), ch, font=font, anchor="ls", fill=255)
+            d.text((anchor_x, anchor_y), ch, font=gfont, anchor="ls", fill=255)
             bbox = canvas.getbbox()
             if not bbox:
                 rendered.append((None, adv))

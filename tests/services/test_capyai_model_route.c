@@ -183,8 +183,7 @@ int main(void)
     assert(capyai_fg_plan("Oi!", NULL, &session, &plan));
     assert(plan.decision == CAPYAI_DECISION_REPLY && plan.out.command[0] == '\0');
     available = 0;
-    assert(capyai_fg_plan(create_append, &write, &session, &plan));
-    assert(plan.decision == CAPYAI_DECISION_REPLY && plan.out.command[0] == '\0');
+    assert(capyai_fg_plan(create_append, &write, &session, &plan) == 0);
 
     puts("[ok] all 32 model routes and multi-step sequences grounded and verified");
     return 0;

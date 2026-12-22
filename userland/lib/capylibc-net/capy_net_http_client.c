@@ -15,6 +15,7 @@
 #include "capylibc-tls/capy_tls.h"
 #include "capylibc/capylibc.h"
 #include "capy_net_http_internal.h"
+#include "capy_net_http_pool.h"
 #include "tinf.h"
 
 #include <stddef.h>
@@ -36,8 +37,17 @@ extern capy_net_err_t capy_net_internal_tls_error_to_net(capy_tls_err_t err);
 #define HTTP_CLIENT_HEAD_CAP            (24u * 1024u)
 #define HTTP_CLIENT_REQ_CAP             (8192u)
 #define HTTP_CLIENT_STREAM_CHUNK        (4096u)
-#define HTTP_CLIENT_INFLATE_MAX         (16u * 1024u * 1024u)
+#define HTTP_CLIENT_INFLATE_MAX         (32u * 1024u * 1024u)
+#define HTTP_CLIENT_MAX_INFLATE_RATIO   (200u)
 #define HTTP_CLIENT_EXCHANGE_TIMEOUT_MS (12000u)
+
+int capy_http_inflate_ratio_ok(size_t in_len, size_t out_len, size_t max_out) {
+  if (out_len > max_out || out_len > HTTP_CLIENT_INFLATE_MAX) return 0;
+  if (out_len <= 65536u) return 1;
+  if (in_len == 0u) return 0;
+  if ((out_len / in_len) > HTTP_CLIENT_MAX_INFLATE_RATIO) return 0;
+  return 1;
+}
 
 static uint64_t cl_now_ms(void) {
 #if !HTTP_CL_HOST_BUILD
@@ -89,25 +99,6 @@ static uint8_t *cl_ensure_inflate_buf(void) {
   return g_client_inflate_buf;
 }
 
-struct client_conn {
-  int fd;
-  struct capy_tls_context *tls;
-};
-
-static char cl_lower(char c) {
-  return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
-}
-
-static int cl_eq_ci_range(const char *s, size_t len, const char *lit) {
-  size_t i = 0u;
-  if (!s || !lit) return 0;
-  while (i < len && lit[i]) {
-    if (cl_lower(s[i]) != cl_lower(lit[i])) return 0;
-    i++;
-  }
-  return i == len && lit[i] == '\0';
-}
-
 static int cl_buf_putc(char *buf, size_t cap, size_t *pos, char c) {
   if (*pos + 1u >= cap) return -1;
   buf[(*pos)++] = c;
@@ -138,7 +129,21 @@ static int cl_buf_putu(char *buf, size_t cap, size_t *pos, size_t v) {
   return 0;
 }
 
-static long cl_send_all(struct client_conn *c, const void *buf, size_t len) {
+static int cl_eq_ci_range(const char *s, size_t len, const char *lit) {
+  size_t i = 0u;
+  if (!s || !lit) return 0;
+  while (i < len && lit[i]) {
+    char a = s[i], b = lit[i];
+    if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+    if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+    if (a != b) return 0;
+    i++;
+  }
+  return i == len && lit[i] == '\0';
+}
+
+static long cl_send_all(struct capy_http_client_conn *c, const void *buf,
+                        size_t len) {
   if (c->tls) {
     int n = capy_tls_send(c->tls, buf, len);
     return n < 0 ? -1 : (long)n;
@@ -146,23 +151,13 @@ static long cl_send_all(struct client_conn *c, const void *buf, size_t len) {
   return capy_send_all(c->fd, buf, len);
 }
 
-static long cl_recv(struct client_conn *c, void *buf, size_t cap) {
+static long cl_recv(struct capy_http_client_conn *c, void *buf, size_t cap) {
   if (cap == 0u) return 0;
   if (c->tls) return (long)capy_tls_recv(c->tls, buf, cap);
   return capy_recv_all(c->fd, buf, cap);
 }
 
-static void cl_close(struct client_conn *c) {
-  if (c->tls) {
-    (void)capy_tls_close(c->tls);
-    capy_tls_free(c->tls);
-    c->tls = NULL;
-  }
-  if (c->fd >= 0) {
-    (void)capy_close(c->fd);
-    c->fd = -1;
-  }
-}
+#define cl_close(c) capy_http_conn_close(c)
 
 static int cl_parse_content_length(const char *buf, size_t len,
                                    size_t *out_cl, int *known) {
@@ -238,7 +233,7 @@ static int cl_method_valid(const char *method) {
 
 static int cl_build_request(const struct capy_url_parts *u,
                             const struct capy_http_request_opts *opts,
-                            char *buf, size_t cap) {
+                            int keep_alive, char *buf, size_t cap) {
   const char *method = (opts && opts->method && opts->method[0])
                            ? opts->method
                            : "GET";
@@ -326,7 +321,9 @@ static int cl_build_request(const struct capy_url_parts *u,
     if (cl_buf_puts(buf, cap, &pos, "Content-Length: 0\r\n") != 0)
       goto overflow;
   }
-  if (cl_buf_puts(buf, cap, &pos, "Connection: close\r\n\r\n") != 0)
+  if (cl_buf_puts(buf, cap, &pos,
+                  keep_alive ? "Connection: keep-alive\r\n\r\n"
+                             : "Connection: close\r\n\r\n") != 0)
     goto overflow;
   return (int)pos;
 
@@ -337,12 +334,16 @@ overflow:
 
 static int cl_connect_and_send(const char *url,
                                const struct capy_http_request_opts *opts,
-                               struct client_conn *conn,
+                               int keep_alive,
+                               struct capy_http_client_conn *conn,
+                               struct capy_url_parts *u_out,
                                struct capy_http_response *out,
-                               size_t *head_len_out, size_t *header_end_out,
-                               int *chunked_out, int *cl_known_out) {
+                               size_t *head_len_out, size_t *status_end_out,
+                               size_t *header_end_out, int *chunked_out,
+                               int *cl_known_out, int *reused_out) {
   struct capy_url_parts u;
   int req_len;
+  int reused = 0;
   size_t head_len = 0u;
   size_t header_end = 0u;
   int after_status;
@@ -350,6 +351,8 @@ static int cl_connect_and_send(const char *url,
 
   conn->fd = -1;
   conn->tls = NULL;
+  if (reused_out) *reused_out = 0;
+  if (status_end_out) *status_end_out = 0u;
   out->status_code = 0;
   out->header_count = 0;
   out->location[0] = '\0';
@@ -361,40 +364,47 @@ static int cl_connect_and_send(const char *url,
 
   if (capy_url_parse(url, &u) != 0) return -1;
   if (u.is_https && capy_net_internal_https_fail_closed(&u) != 0) return -1;
+  if (u_out) *u_out = u;
 
-  req_len = cl_build_request(&u, opts, g_client_req_buf,
+  req_len = cl_build_request(&u, opts, keep_alive, g_client_req_buf,
                              sizeof(g_client_req_buf));
   if (req_len <= 0) return -1;
 
-  conn->fd = capy_tcp_connect_host(u.host, u.port);
-  if (conn->fd < 0) return -1;
+  if (keep_alive &&
+      capy_http_pool_take(u.is_https, u.host, u.port, cl_now_ms(), conn)) {
+    reused = 1;
+    if (reused_out) *reused_out = 1;
+  } else {
+    conn->fd = capy_tcp_connect_host(u.host, u.port);
+    if (conn->fd < 0) return -1;
 
-  if (u.is_https) {
-    struct capy_tls_config cfg;
-    cfg.verify_peer = 1;
-    cfg.ca_cert = NULL;
-    cfg.ca_cert_len = 0u;
-    cfg.timeout_ms = CAPY_TLS_TIMEOUT_DEFAULT_MS;
-    conn->tls = capy_tls_connect_tcp(conn->fd, u.host, &cfg);
-    if (!conn->tls) {
-      capy_net_internal_set_error(
-          capy_net_internal_tls_error_to_net(capy_tls_last_error()));
-      (void)capy_close(conn->fd);
-      conn->fd = -1;
-      return -1;
+    if (u.is_https) {
+      struct capy_tls_config cfg;
+      cfg.verify_peer = 1;
+      cfg.ca_cert = NULL;
+      cfg.ca_cert_len = 0u;
+      cfg.timeout_ms = CAPY_TLS_TIMEOUT_DEFAULT_MS;
+      conn->tls = capy_tls_connect_tcp(conn->fd, u.host, &cfg);
+      if (!conn->tls) {
+        capy_net_internal_set_error(
+            capy_net_internal_tls_error_to_net(capy_tls_last_error()));
+        (void)capy_close(conn->fd);
+        conn->fd = -1;
+        return -1;
+      }
     }
   }
 
   if (cl_send_all(conn, g_client_req_buf, (size_t)req_len) != (long)req_len) {
     cl_close(conn);
     capy_net_internal_set_error(CAPY_NET_ESEND);
-    return -1;
+    return reused ? -2 : -1;
   }
   if (opts && opts->body && opts->body_len > 0u) {
     if (cl_send_all(conn, opts->body, opts->body_len) != (long)opts->body_len) {
       cl_close(conn);
       capy_net_internal_set_error(CAPY_NET_ESEND);
-      return -1;
+      return reused ? -2 : -1;
     }
   }
 
@@ -414,12 +424,12 @@ static int cl_connect_and_send(const char *url,
       if (n < 0) {
         cl_close(conn);
         capy_net_internal_set_error(CAPY_NET_ERECV);
-        return -1;
+        return (reused && head_len == 0u) ? -2 : -1;
       }
       if (n == 0) {
         cl_close(conn);
         capy_net_internal_set_error(CAPY_NET_EHTTP);
-        return -1;
+        return (reused && head_len == 0u) ? -2 : -1;
       }
       head_len += (size_t)n;
       for (i = 0u; i + 1u < head_len; ++i) {
@@ -483,6 +493,7 @@ got_head:
     *chunked_out = 0;
   }
   *head_len_out = head_len;
+  if (status_end_out) *status_end_out = (size_t)after_status;
   *header_end_out = header_end;
   return 0;
 }
@@ -536,6 +547,11 @@ static int cl_inflate_body(enum cl_encoding enc, uint8_t *body_buf,
                                                      : CAPY_NET_EHTTP);
     return -1;
   }
+  if (!capy_http_inflate_ratio_ok(out->body_len, (size_t)dst_len,
+                                  body_buf_cap)) {
+    capy_net_internal_set_error(CAPY_NET_EBUF);
+    return -1;
+  }
   for (i = 0u; i < (size_t)dst_len; ++i) body_buf[i] = ibuf[i];
   out->body_len = (size_t)dst_len;
   out->content_length = (size_t)dst_len;
@@ -546,9 +562,14 @@ int capy_http_exchange(const char *url,
                        const struct capy_http_request_opts *opts,
                        uint8_t *body_buf, size_t body_buf_cap,
                        struct capy_http_response *out) {
-  struct client_conn conn;
-  size_t head_len = 0u, header_end = 0u;
-  int chunked = 0, cl_known = 0;
+  struct capy_http_client_conn conn;
+  struct capy_url_parts u;
+  size_t head_len = 0u, status_end = 0u, header_end = 0u;
+  int chunked = 0, cl_known = 0, reused = 0, can_ka = 0, rc = -1, attempt;
+  int idempotent = (!opts || !opts->method || !opts->method[0] ||
+                    http_streq_ci(opts->method, "GET") ||
+                    http_streq_ci(opts->method, "HEAD")) &&
+                   (!opts || opts->body_len == 0u);
   enum cl_encoding enc;
 
   capy_net_internal_reset_error();
@@ -556,9 +577,18 @@ int capy_http_exchange(const char *url,
     capy_net_internal_set_error(CAPY_NET_EINVAL);
     return -1;
   }
-  if (cl_connect_and_send(url, opts, &conn, out, &head_len, &header_end,
-                          &chunked, &cl_known) != 0)
+  for (attempt = 0; attempt < 2; ++attempt) {
+    rc = cl_connect_and_send(url, opts, 1, &conn, &u, out, &head_len,
+                             &status_end, &header_end, &chunked, &cl_known,
+                             &reused);
+    if (rc == 0) break;
+    if (rc == -2 && reused && idempotent && attempt == 0) {
+      capy_net_internal_reset_error();
+      continue;
+    }
     return -1;
+  }
+  if (rc != 0) return -1;
 
   enc = cl_classify_encoding(out->content_encoding);
   if (enc == CL_ENC_UNSUPPORTED ||
@@ -567,6 +597,8 @@ int capy_http_exchange(const char *url,
     capy_net_internal_set_error(CAPY_NET_EUNSUPPORTED);
     return -1;
   }
+  can_ka = capy_http_response_keep_alive(g_client_head_buf, status_end,
+                                         header_end, chunked, cl_known);
 
   if (chunked) {
     struct capy_http_chunk_decoder dec;
@@ -606,8 +638,12 @@ int capy_http_exchange(const char *url,
     out->body_len = dec.out_len;
     out->truncated = dec.truncated;
     out->content_length = 0u;
-    cl_close(&conn);
-    return cl_inflate_body(enc, body_buf, body_buf_cap, out);
+    rc = cl_inflate_body(enc, body_buf, body_buf_cap, out);
+    if (rc == 0 && can_ka)
+      capy_http_pool_put(u.is_https, u.host, u.port, cl_now_ms(), &conn);
+    else
+      cl_close(&conn);
+    return rc;
   }
 
   {
@@ -679,8 +715,12 @@ int capy_http_exchange(const char *url,
       }
     }
   }
-  cl_close(&conn);
-  return cl_inflate_body(enc, body_buf, body_buf_cap, out);
+  rc = cl_inflate_body(enc, body_buf, body_buf_cap, out);
+  if (rc == 0 && can_ka)
+    capy_http_pool_put(u.is_https, u.host, u.port, cl_now_ms(), &conn);
+  else
+    cl_close(&conn);
+  return rc;
 }
 
 static int cl_stream_chunked_feed(struct capy_http_chunk_decoder *dec,
@@ -714,7 +754,7 @@ int capy_http_download_stream(const char *url,
                               capy_http_stream_write_fn on_chunk,
                               void *chunk_ctx,
                               struct capy_http_response *out) {
-  struct client_conn conn;
+  struct capy_http_client_conn conn;
   struct capy_http_request_opts stream_opts;
   size_t head_len = 0u, header_end = 0u;
   int chunked = 0, cl_known = 0;
@@ -741,8 +781,8 @@ int capy_http_download_stream(const char *url,
     stream_opts.cookie_header = NULL;
   }
 
-  if (cl_connect_and_send(url, &stream_opts, &conn, out, &head_len,
-                          &header_end, &chunked, &cl_known) != 0)
+  if (cl_connect_and_send(url, &stream_opts, 0, &conn, NULL, out, &head_len,
+                          NULL, &header_end, &chunked, &cl_known, NULL) != 0)
     return -1;
 
   if (out->status_code < 200 || out->status_code >= 300) {

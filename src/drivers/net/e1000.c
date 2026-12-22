@@ -288,6 +288,11 @@ uint8_t *e1000_tx_acquire(uint16_t len) {
   volatile struct e1000_tx_desc *desc = &g_tx_desc[idx];
   for (uint32_t spin = 0u; (desc->status & E1000_TX_STATUS_DD) == 0u; ++spin) {
     if (spin >= 200000u) {
+      uint32_t ctrl = mmio_read32(E1000_REG_CTRL);
+      if ((ctrl & E1000_CTRL_SLU) == 0u) {
+        mmio_write32(E1000_REG_CTRL, ctrl | E1000_CTRL_SLU);
+        mmio_flush();
+      }
       return NULL;
     }
     __asm__ volatile("pause");
@@ -326,28 +331,38 @@ int e1000_rx_peek(const uint8_t **out_frame, uint16_t *out_len) {
   if (!g_e1000.ready || !out_frame || !out_len) {
     return -1;
   }
-  volatile struct e1000_rx_desc *desc = &g_rx_desc[g_e1000.rx_next];
-  if ((desc->status & E1000_RX_STATUS_DD) == 0u) {
-    if (g_e1000.rx_pending_rdt > 0u) {
-      mmio_write32(E1000_REG_RDT, g_e1000.rx_last_rdt);
-      g_e1000.rx_pending_rdt = 0u;
+  for (uint32_t checked = 0u; checked < E1000_RX_DESC_COUNT; ++checked) {
+    volatile struct e1000_rx_desc *desc = &g_rx_desc[g_e1000.rx_next];
+    if ((desc->status & E1000_RX_STATUS_DD) == 0u) {
+      if (g_e1000.rx_pending_rdt > 0u) {
+        __asm__ volatile("" ::: "memory");
+        mmio_write32(E1000_REG_RDT, g_e1000.rx_last_rdt);
+        g_e1000.rx_pending_rdt = 0u;
+      }
+      return 0;
     }
-    return 0;
+    if (desc->errors != 0u || desc->length == 0u) {
+      e1000_rx_release();
+      continue;
+    }
+    uint16_t len = desc->length;
+    if (len > E1000_RX_BUF_SIZE) len = E1000_RX_BUF_SIZE;
+    *out_frame = &g_rx_buf[g_e1000.rx_next][0];
+    *out_len = len;
+    return 1;
   }
-  uint16_t len = desc->length;
-  if (len > E1000_RX_BUF_SIZE) len = E1000_RX_BUF_SIZE;
-  *out_frame = &g_rx_buf[g_e1000.rx_next][0];
-  *out_len = len;
-  return 1;
+  return 0;
 }
 
 void e1000_rx_release(void) {
   volatile struct e1000_rx_desc *desc = &g_rx_desc[g_e1000.rx_next];
+  desc->errors = 0;
   desc->status = 0;
   g_e1000.rx_last_rdt = g_e1000.rx_next;
   g_e1000.rx_next = (uint16_t)((g_e1000.rx_next + 1u) % E1000_RX_DESC_COUNT);
   g_e1000.rx_pending_rdt++;
   if (g_e1000.rx_pending_rdt >= E1000_RX_RDT_BATCH) {
+    __asm__ volatile("" ::: "memory");
     mmio_write32(E1000_REG_RDT, g_e1000.rx_last_rdt);
     g_e1000.rx_pending_rdt = 0u;
   }

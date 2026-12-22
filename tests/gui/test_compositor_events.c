@@ -845,6 +845,28 @@ static void test_service_hook(void) {
   shutdown_fixture();
 }
 
+static void test_resize_preserves_existing_pixels(void) {
+  struct gui_window *w;
+  reset_fixture();
+  w = compositor_create_window("R", 10, 20, 64, 48);
+  TEST("compositor_resize_window: preserves overlap pixels");
+  if (!w || !w->surface.pixels) {
+    FAIL("create window");
+    shutdown_fixture();
+    return;
+  }
+  w->bg_color = 0x00FFFFFFu;
+  w->resizable = 1;
+  for (uint32_t i = 0u; i < 64u * 48u; ++i) w->surface.pixels[i] = 0x00112233u;
+  compositor_resize_window(w->id, 96u, 64u);
+  if (w->surface.width == 96u && w->surface.height == 64u &&
+      w->surface.pixels[0] == 0x00112233u &&
+      w->surface.pixels[47u * 96u + 63u] == 0x00112233u &&
+      w->surface.pixels[50u * 96u + 80u] == 0x00FFFFFFu) PASS();
+  else FAIL("pixels lost on resize");
+  shutdown_fixture();
+}
+
 int test_compositor_events_run(void) {
   printf("[test_compositor_events]\n");
   tests_run = 0;
@@ -852,6 +874,7 @@ int test_compositor_events_run(void) {
   test_focus_events();
   test_focus_visibility_guards();
   test_resize_and_paint_events();
+  test_resize_preserves_existing_pixels();
   test_invalidate_rect_tracks_damage();
   test_invalidate_rect_ignores_empty_and_outside_damage();
   test_invalidate_rect_null_falls_back_to_window_damage();

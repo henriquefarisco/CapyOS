@@ -76,6 +76,7 @@ extern void *x64_irq_stub_table[16];
 extern void x64_unhandled_vector_stub(void);
 extern void x64_apic_spurious_stub(void);
 extern void x64_smp_ipi_stub(void);
+extern void x64_smp_tlb_stub(void);
 extern void x64_smp_work_timer_stub(void);
 
 /* GDT layout (mirrors include/arch/x86_64/syscall_msr.h):
@@ -320,6 +321,7 @@ __attribute__((optimize("O0"))) void idt_install(void) {
    * the #DF handler runs and panic_with_regs() can render the fault. */
   g_idt[8].ist = 1u;
   x64_idt_set_gate(SMP_IPI_VECTOR, x64_smp_ipi_stub, IDT_GATE_INTERRUPT);
+  x64_idt_set_gate(SMP_TLB_VECTOR, x64_smp_tlb_stub, IDT_GATE_INTERRUPT);
   x64_idt_set_gate(SMP_WORK_TIMER_VECTOR, x64_smp_work_timer_stub, IDT_GATE_INTERRUPT);
   x64_idt_set_gate(APIC_SPURIOUS_VECTOR, x64_apic_spurious_stub, IDT_GATE_INTERRUPT);
 
@@ -473,6 +475,10 @@ x64_exception_dispatch(struct x64_exception_frame *frame) {
 
   if (vector == SMP_IPI_VECTOR) {
     smp_ipi_ack();
+    return;
+  }
+  if (vector == SMP_TLB_VECTOR) {
+    smp_tlb_shootdown_ack();
     return;
   }
   if (vector == SMP_WORK_TIMER_VECTOR) {

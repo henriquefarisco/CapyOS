@@ -13,6 +13,7 @@
 #include "browser_downloads.h"
 #include "browser_fetch.h"
 #include "browser_history.h"
+#include "browser_ime_clipboard.h"
 #include "browser_media.h"
 #include "browser_navigation.h"
 #include "browser_render_pixel.h"
@@ -61,6 +62,8 @@ struct browser_app_state {
   struct browser_history_store history;
   struct browser_download_manager downloads;
   struct browser_form_state forms;
+  struct capy_ime_state ime;
+  struct capy_clipboard_gate clipboard;
   uint8_t *document;
   char *css;
   size_t css_len;

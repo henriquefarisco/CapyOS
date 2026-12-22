@@ -2,10 +2,12 @@
 #define ARCH_X86_64_SMP_H
 
 #define SMP_IPI_VECTOR 0xF1
+#define SMP_TLB_VECTOR 0xF2
 #define SMP_WORK_TIMER_VECTOR 0xE0
 #define SMP_MAX_CPUS 16
 
 #ifndef __ASSEMBLER__
+#include <stddef.h>
 #include <stdint.h>
 
 enum cpu_state {
@@ -38,7 +40,11 @@ void smp_boot(const struct boot_handoff *handoff);
 void smp_resume(void);
 uint64_t smp_trampoline_page(void);
 void smp_ipi_ack(void);
+void smp_tlb_shootdown_ack(void);
+void smp_tlb_shootdown(uint64_t cr3_phys, uint64_t start, size_t pages);
+uint64_t smp_tlb_ack_total(void);
 int smp_wake_cpu(unsigned cpu);
+void smp_halt_other_cpus(void);
 uint32_t smp_cpu_count(void);
 uint32_t smp_online_count(void);
 struct cpu_info *smp_current_cpu(void);

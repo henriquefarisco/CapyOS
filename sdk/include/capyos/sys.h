@@ -8,6 +8,7 @@
 extern "C" {
 #endif
 
+#define CAPY_PROT_NONE  0x0u
 #define CAPY_PROT_READ  0x1u
 #define CAPY_PROT_WRITE 0x2u
 #define CAPY_PROT_EXEC  0x4u
@@ -25,6 +26,7 @@ long capy_get_session_lang(void);
 void *capy_mmap(void *addr_hint, size_t len, unsigned int prot,
                 unsigned int flags);
 int capy_munmap(void *addr, size_t len);
+int capy_mprotect(void *addr, size_t len, unsigned int prot);
 long capy_brk(unsigned long addr);
 
 #ifdef __cplusplus

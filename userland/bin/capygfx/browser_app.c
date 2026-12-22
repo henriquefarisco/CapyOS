@@ -365,6 +365,7 @@ int browser_app_build_page(uint32_t page_width, uint32_t page_height) {
   capy_yield();
 
   browser_forms_reset(&g_app.forms);
+  browser_ime_init(&g_app.ime);
   browser_rt_reset();
   g_app.pending_redirect[0] = '\0';
 
@@ -401,6 +402,12 @@ int browser_app_build_page(uint32_t page_width, uint32_t page_height) {
           g_app.page) != CAPY_PAGE_OK)
     return -1;
 
+  if (browser_app_ensure_arenas() == 0) {
+    capy_style_sheet_init(g_app.style_sheet, page_width, page_height, 0);
+    if (g_app.css_len > 0u)
+      (void)capy_style_parse(g_app.style_sheet, g_app.css, g_app.css_len);
+    browser_rt_set_style_ctx(g_app.style_sheet, g_app.style_tree);
+  }
   (void)browser_rt_start_page(g_app.page, g_app.resources, &g_app.fetch,
                               &g_app.http_response,
                               g_app.navigation.current_url, g_app.page_secure,
@@ -603,8 +610,7 @@ int browser_app_do_navigation(enum capygfx_toolbar_action action,
       rc = app_load_internal_page(clean_url, width, layout.page_height);
       if (rc == 0) {
         (void)capygfx_toolbar_set_address(&g_app.toolbar, clean_url);
-        capygfx_toolbar_set_detail(
-            &g_app.toolbar, "Pronto: recursos externos em modo seguro");
+        capygfx_toolbar_set_detail(&g_app.toolbar, "Pronto: pagina interna");
       } else {
         g_app.navigation.state = BROWSER_NAVIGATION_RENDER_ERROR;
         browser_app_diagnostic(app_navigation_diagnostic());
@@ -623,8 +629,7 @@ int browser_app_do_navigation(enum capygfx_toolbar_action action,
       rc = app_load_internal_page(g_app.navigation.current_url, width,
                                   layout.page_height);
       if (rc == 0)
-        capygfx_toolbar_set_detail(
-            &g_app.toolbar, "Pronto: recursos externos em modo seguro");
+        capygfx_toolbar_set_detail(&g_app.toolbar, "Pronto: pagina interna");
       return browser_app_present(window, pixels, width, height);
     }
     rc = browser_navigation_reload(&g_app.navigation, app_fetch_navigation,
@@ -719,8 +724,10 @@ int browser_app_do_navigation(enum capygfx_toolbar_action action,
     else
       browser_app_diagnostic(app_navigation_diagnostic());
   } else if (!g_app.compatibility_mode) {
-    capygfx_toolbar_set_detail(&g_app.toolbar,
-                               "Pronto: recursos externos em modo seguro");
+    capygfx_toolbar_set_detail(
+        &g_app.toolbar,
+        app_page_secure() ? "Pronto: conexao HTTPS segura"
+                          : "Pronto: conexao HTTP (nao criptografada)");
   }
   return browser_app_present(window, pixels, width, height);
 }
@@ -743,6 +750,8 @@ int capygfx_browser_run(int window, uint32_t *pixels, uint32_t width,
   (void)browser_history_load_disk(&g_app.history);
   browser_downloads_init(&g_app.downloads, "/home/admin/Downloads");
   browser_forms_reset(&g_app.forms);
+  browser_ime_init(&g_app.ime);
+  browser_clip_init(&g_app.clipboard);
   g_app.display_list = NULL;
   g_app.menu_open = 0;
   g_app.menu_hover = -1;

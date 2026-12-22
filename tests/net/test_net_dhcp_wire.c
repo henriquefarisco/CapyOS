@@ -158,6 +158,30 @@ int run_net_dhcp_wire_tests(void) {
                          verify_udp_checksum(g_src_ip, g_dst_ip, g_payload,
                                              g_payload_len) == 0u,
                      "DNS UDP checksum must be valid");
+  /* Fallback server_id from BOOTP siaddr when option 54 is omitted. */
+  {
+    struct net_stack_stats st;
+    uint8_t offer[300];
+    memset(&state, 0, sizeof(state));
+    memset(&st, 0, sizeof(st));
+    memset(offer, 0, sizeof(offer));
+    state.xid = 0xCAFEBABEu;
+    state.waiting_offer = 1;
+    offer[0] = 2u; offer[1] = 1u; offer[2] = 6u;
+    offer[4] = 0xCAu; offer[5] = 0xFEu; offer[6] = 0xBAu; offer[7] = 0xBEu;
+    offer[16] = 10u; offer[17] = 0u; offer[18] = 2u; offer[19] = 99u; /* yiaddr */
+    offer[20] = 10u; offer[21] = 0u; offer[22] = 2u; offer[23] = 2u;  /* siaddr */
+    memcpy(&offer[28], expected_mac, 6u);
+    offer[236] = 0x63u; offer[237] = 0x82u; offer[238] = 0x53u; offer[239] = 0x63u;
+    offer[240] = 53u; offer[241] = 1u; offer[242] = NET_DHCP_MSG_OFFER;
+    offer[243] = 255u;
+    failures += expect(net_dhcp_handle(&state, &st, &ipv4, offer, sizeof(offer)) == 0,
+                       "DHCPOFFER siaddr fallback handle failed");
+    failures += expect(state.offer_ready &&
+                           state.offered_ip == NET_IPV4_ADDR(10, 0, 2, 99) &&
+                           state.server_id == NET_IPV4_ADDR(10, 0, 2, 2),
+                       "DHCPOFFER must fall back to siaddr when opt 54 is absent");
+  }
 
   if (failures == 0) {
     printf("[tests] net_dhcp_wire OK\n");

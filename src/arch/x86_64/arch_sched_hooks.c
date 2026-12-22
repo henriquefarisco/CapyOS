@@ -44,4 +44,11 @@ void arch_sched_apply_kernel_stack(const struct task *next) {
      * the CPU consumes it on the next IRQ from ring 3. */
     cpu_local_set_kernel_rsp(top);
     tss_set_rsp0(top);
+    /* P10b: restore per-thread user TLS base (IA32_FS_BASE = 0xC0000100).
+     * Never touch IA32_GS_BASE / IA32_KERNEL_GS_BASE. */
+    if (next->fs_base < 0x0000800000000000ULL) {
+        uint32_t lo = (uint32_t)(next->fs_base & 0xFFFFFFFFULL);
+        uint32_t hi = (uint32_t)(next->fs_base >> 32);
+        __asm__ volatile("wrmsr" :: "c"(0xC0000100u), "a"(lo), "d"(hi) : "memory");
+    }
 }

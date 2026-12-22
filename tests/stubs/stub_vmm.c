@@ -167,3 +167,34 @@ int vmm_user_range_accessible(const struct vmm_address_space *as, uint64_t start
     (void)writable;
     return 1;
 }
+
+int vmm_protect_range(struct vmm_address_space *as, uint64_t start,
+                      size_t page_count, uint32_t prot,
+                      int allow_exec_transition) {
+    (void)as;
+    (void)start;
+    (void)page_count;
+    (void)prot;
+    (void)allow_exec_transition;
+    return -1;
+}
+
+struct elf_reader;
+struct elf_argv_image;
+int elf_load_stream_into_process(struct process *proc,
+                                 const struct elf_reader *reader,
+                                 const struct elf_argv_image *args,
+                                 void (*progress)(void)) {
+    (void)proc;
+    (void)reader;
+    (void)args;
+    (void)progress;
+    return -1;
+}
+
+struct syscall_frame;
+int64_t elf_exec_syscall(struct syscall_frame *f, uint8_t *user_fp) {
+    (void)f;
+    (void)user_fp;
+    return -1;
+}

@@ -1,5 +1,6 @@
 #include "audio/audio_engine.h"
 #include "audio/audio_ring.h"
+#include "kernel/media_stream_abi.h"
 #include "arch/x86_64/platform_timer.h"
 #include "auth/session.h"
 #include "kernel/scheduler.h"
@@ -280,14 +281,15 @@ int audio_service_start_worker(void) {
         return -1;
     }
     scheduler_preempt_disable();
+    capy_astream_init();
     if (!audio_worker) {
         audio_worker = task_create("audio-pump", audio_worker_entry, 0,
                                    TASK_PRIORITY_HIGH);
         if (audio_worker) {
             /* File preparation temporarily installs its copied principal. */
             audio_worker->active_session = 0;
-            audio_worker->quantum_ticks = 1;
-            audio_worker->quantum_remaining = 1;
+            audio_worker->quantum_ticks = 4;
+            audio_worker->quantum_remaining = 4;
             scheduler_add(audio_worker);
         }
     }

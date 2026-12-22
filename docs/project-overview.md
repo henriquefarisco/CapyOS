@@ -1,168 +1,75 @@
-# Visao tecnica do projeto
+# Visão Técnica do Projeto
 
-Este documento concentra as informacoes tecnicas que antes ficavam no README
-principal. A capa do repositorio deve permanecer curta; detalhes de estado,
-compatibilidade, validacao e roadmap ficam aqui e nos documentos especializados
-em `docs/`.
+Este documento concentra a visão técnica resumida do **CapyOS**. O `README.md` principal permanece direto; detalhes de status, compatibilidade, arquitetura e roadmap ficam em `docs/`.
 
-## Escopo atual
+> **Status de versão:** todo o ecossistema CapyOS (sistema base, desktop, camada visual, aplicativos, navegador, SDK e pacotes) está em **fase alpha (abaixo de `1.0`)**.
 
-O CapyOS segue uma trilha oficial:
+## Escopo Atual
 
-- `UEFI/GPT/x86_64`
-- loader UEFI funcional (`BOOTX64.EFI`)
-- kernel x64 com framebuffer, GUI, shell e runtime de storage
-- volume `DATA` cifrado com persistencia em disco
-- login e `CapyCLI` persistentes no disco provisionado
-- instalacao por ISO UEFI e reboot para o disco provisionado
-
-Codigo legado `BIOS/MBR 32-bit` pode existir no repositorio como divida de
-migracao, mas nao faz parte do pipeline suportado de build, boot, instalacao ou
-release.
+- Trilha oficial: `UEFI/GPT/x86_64` (`BOOTX64.EFI` → kernel ELF64 freestanding em C11).
+- Independência total de runtime em relação a Linux, macOS ou Windows.
+- Desktop gráfico **Águas do Brasil** com login gráfico, temas claro/escuro, Dock contínuo, Central de Controle, `CapySearch`, Espaços e 10 aplicativos nativos.
+- Multiprocessamento SMP x86-64, scheduler 4-tier QoS com reserva física para núcleo/desktop e containers `capy-container-v1`.
+- Persistência cifrada em disco com **CapyFS v3 (`CPY3`)** sobre `AES-XTS-256` (compatível com volumes v2).
+- Instalador UEFI paralelo (`4` workers HTTPS por padrão, verificação SHA-256 incremental e retomada por HTTP Range).
 
 ## Compatibilidade
 
 | Ambiente | Estado |
-|---|---|
-| VMware UEFI + E1000 | trilha principal de validacao |
-| QEMU/OVMF + E1000 | laboratorio e smoke automatizado |
-| VMXNET3 | detectavel, ainda nao validado como backend principal |
-| Hyper-V | compatibilidade oficial planejada, fora da plataforma atual até gates dedicados |
+| --- | --- |
+| VMware UEFI + E1000 | Trilha principal de validação |
+| QEMU/OVMF + E1000 | Laboratório e smoke automatizado (`2 GiB`, `4 vCPUs`, HDA) |
+| Hyper-V Geração 2 UEFI | Validado em `StorVSC`/`NetVSC`/`SynthHID` (gates dedicados de release seguem com VMware) |
+| BIOS/MBR 32-bit | Legado, fora do pipeline de release |
 
-Diretriz pratica: para boot, instalacao, login, CLI e rede basica, use
-`VMware + UEFI + E1000`. Hyper-V e compatibilidade oficial planejada, mas so
-vira ambiente valido de release/smoke quando os gates dedicados fecharem.
+## Principais Subsistemas
 
-## Funcionalidades atuais
+### Boot, Kernel e Containers
+- Boot UEFI/GPT com handoff de framebuffer, mapa de memória e tabelas ACPI.
+- SMP (`MADT`/`LAPIC`/`IOAPIC`/`IPIs`), filas por CPU, reserva física de RAM/CPU para Core e Desktop, watchdog e **Forçar Encerramento** (`Ctrl+Alt+Esc`).
+- Energia ACPI (bateria/AC/térmica, Suspend-to-RAM S3 e desligamento S5 limpo com parada prévia dos APs).
 
-### Boot e instalacao
+### Armazenamento e Segurança
+- **CapyFS v3** (`128 MiB` AGs, inodes de `256 B`, arquivos inline `<= 128 B`, Merkle B+Tree autenticada, `reflink` CoW, `SipHash-2-4` e `fsck_v3` em streaming `<= 256 KiB`).
+- Banco `/etc/users.db` com `PBKDF2-HMAC-SHA256`, CSPRNG interno, `SHA-256/512`, `BLAKE2b`, `ChaCha20-Poly1305`, `X25519` e `Ed25519`.
 
-- loader UEFI com handoff para kernel x86_64
-- provisionamento GPT/ESP/BOOT/DATA por scripts
-- build de artefatos oficiais UEFI por `make all64`, `make iso-uefi` e
-  `make disk-gpt`
-- instalador UEFI em evolucao para provisionamento direto em disco
+### Rede, Áudio e Navegador
+- `E1000`, `NetVSC`/RNDIS, pilha ARP/IPv4/ICMP/UDP/DHCP/DNS/TCP, sockets e **BearSSL TLS 1.2**.
+- Intel HDA com mixagem dedicada, decodificação WAV/OGG em núcleos secundários via `CapyCodecs` e caminho rápido `O(1)`.
+- **CapyBrowser** (`0.8.0-alpha`, carregado em disco como `/system/bin/capybrowser.elf`), baseado em padrões web genéricos (HTML5, CSS3, DOM, `CapyJS 2.0`, cookies/CORS, privacidade e mídia).
 
-### Kernel e runtime
+### Entrada, Teclado ABNT2 e Desktop
+- Constantes `KEY_*` movidas para `0x100..0x126` e atalhos emitidos via sequências ASCII CSI (`ESC [ ...`), eliminando colisões com acentos do teclado brasileiro ABNT2 (`á`, `é`, `ç`, `Ç`, `ã`, `ô`, `ê`, etc.).
+- Conversão CP850 → UTF-8 nos campos de texto proporcionais (`Noto Sans`), suporte a `AltGr`, `CapsLock`, `Ctrl+S`/`Ctrl+A..Z`, `Alt+Tab`, `Alt+F4` e navegação por teclado em menus de contexto.
+- Menu de contexto e prompts inline adaptados aos temas claro e escuro, ícones vetoriais de pasta/arquivo na Área de Trabalho, janela **Salvar como...** no Editor de Texto e aviso de fase alpha na Central de Programas.
 
-- console framebuffer x64 e serial COM1 para debug
-- deteccao de PCIe/NVMe e controladores suportados
-- taskbar, desktop, compositor, janelas e apps basicos
-- estado de sessao com usuario autenticado, `cwd`, prompt dinamico e logout
+## Estado por Domínio
 
-### Filesystem e persistencia
+| Domínio | Estado atual | Classificação |
+| --- | --- | --- |
+| Boot UEFI/GPT + Instalador paralelo | Ativo com smokes QEMU/VMware | alpha avançado |
+| CapyFS v3 + AES-XTS-256 | Ativo (com compatibilidade v2) | alpha avançado |
+| SMP Multicore + Containers QoS | Ativo e validado em 4 vCPUs | alpha avançado |
+| Rede x86-64 (`E1000`, DHCP, TCP, TLS 1.2) | Ativo com drenagem RX/GC periódica | alpha |
+| Áudio Intel HDA + WAV/OGG | Ativo sob carga multi-app | alpha |
+| Desktop Águas do Brasil (`CapyUI`) | Ativo com temas claro/escuro e ABNT2 UTF-8 | alpha |
+| Navegador (`CapyBrowser` + `CapyJS 2.0`) | Em execução (Etapa 16B — paridade web) | alpha |
+| CapyAI (`capy-ai-core` + modelo opcional) | Ativo com fallback automático | alpha |
+| Central de Programas | Aviso exibido; listas confiáveis pendentes | alpha |
 
-- `CAPYFS` com superbloco, bitmap, inode e diretorios
-- `VFS` com resolucao de caminhos e metadados
-- buffer cache com sincronizacao explicita por `do-sync`
-- volume persistente montado no boot com estrutura base em `/bin`, `/docs`,
-  `/etc`, `/home` e `/var/log`
-
-### Criptografia e autenticacao
-
-- AES-XTS para volume cifrado
-- PBKDF2-SHA256 e Argon2id em componentes de seguranca
-- banco de usuarios em `/etc/users.db`
-- salts por usuario e politicas de autenticacao em evolucao
-- componentes adicionais: SHA-256/SHA-512, BLAKE2b, ChaCha20-Poly1305,
-  X25519, Ed25519 e infraestrutura de release signing
-
-### Rede
-
-- driver `E1000` validado na trilha principal
-- ARP, IPv4, ICMP, UDP, TCP e DNS
-- HTTP/HTTPS via `net-fetch`
-- diagnosticos por `net-status`, `net-refresh`, `net-dump-runtime`,
-  `net-ip`, `net-gw`, `net-dns`, `net-resolve` e `hey`
-
-### CapyCLI
-
-Conjuntos principais:
-
-- navegacao: `list`, `go`, `mypath`
-- conteudo: `print-file`, `page`, `open`, `print-echo`
-- gerenciamento: `mk-file`, `mk-dir`, `kill-file`, `kill-dir`, `move`,
-  `clone`, `stats-file`, `type`
-- busca: `hunt-file`, `hunt-dir`, `hunt-any`, `find`
-- sessao e sistema: `help-any`, `help-docs`, `mess`, `bye`,
-  `shutdown-reboot`, `shutdown-off`, `do-sync`
-- rede: `net-status`, `net-ip`, `net-gw`, `net-dns`, `net-set`, `net-mode`,
-  `net-resolve`, `hey`, `net-fetch`
-
-Aliases de compatibilidade:
-
-- `help` -> `help-any`
-- `clear` -> `mess`
-- `reboot` -> `shutdown-reboot`
-- `halt` -> `shutdown-off`
-
-## Estado por dominio
-
-| Dominio | Estado atual | Nivel |
-|---|---|---|
-| Boot UEFI/GPT | loader + kernel x64 com smoke em disco | parcial |
-| CAPYFS em disco cifrado | ativo no x64 | parcial |
-| Login e sessao | funcional no x64 com persistencia | parcial |
-| CLI modular | comandos principais ativos | estavel |
-| Rede x64 | `E1000`, TCP/IP, DNS e HTTP/HTTPS | parcial |
-| VMware | caminho principal de validacao | parcial |
-| Hyper-V | compatibilidade oficial planejada, pendente de gates dedicados | planejado |
-| USB HID teclado x64 | XHCI + HID Slice 3D entregue por código/testes; validação VMware pendente | experimental |
-| Multithread/scheduler | ainda nao implantado | pendente |
-
-## Lacunas conhecidas
-
-- validar continuamente o caminho oficial ISO UEFI em VMware com `E1000`
-- validar externamente o caminho USB HID/XHCI do Slice 3D em VMware
-- endurecer `VMXNET3` antes de promove-lo a backend suportado
-- manter Hyper-V como compatibilidade oficial planejada, sem substituir VMware
-  ate estabilizacao real e gates dedicados
-- melhorar driver `tulip-2114x`
-- implantar scheduler/multithread no runtime de kernel
-- evoluir integridade autenticada por bloco/metadata
-- reduzir dependencia de `EFI ConIn` em cenarios UEFI
-- manter CapyLang, browser core, package format, widget model, codecs e
-  benchmarks como projetos desacoplados ate integrarem por contrato versionado
-  e gate na etapa correspondente
-
-## Validacao
-
-Gates locais recomendados:
+## Validação
 
 ```bash
-make test
-make layout-audit
-make version-audit
-make boot-perf-baseline-selftest
-make smoke-marker-policy-selftest
-make all64
-make iso-uefi
-make verify-release-checksums TOOLCHAIN64=host
-make smoke-x64-iso TOOLCHAIN64=host
+export PATH="$HOME/cross/bin:$PATH"
+make -C CapyOS -j8 TOOLCHAIN64=elf test layout-audit version-audit all64 iso-uefi
+make -C CapyUI validate
+make -C CapyUI lint-desktop-session CAPYOS_INCLUDE=../CapyOS/include
 ```
 
-Smokes VMware oficiais exigem argumentos do ambiente real:
+## Roadmap e Referências
 
-```bash
-make smoke-x64-vmware-mouse-events SMOKE_X64_VMWARE_ARGS="..."
-```
-
-## Roadmap macro
-
-A fonte de verdade do roadmap fica em
-`docs/plans/active/capyos-master-plan.md` e o status executivo em
-`docs/plans/STATUS.md`.
-
-Eixos principais:
-
-- CAPYFS: journal, recuperacao, fsck e escalabilidade
-- Rede: drivers, sockets, DNS, TLS e utilitarios
-- Criptografia: integridade autenticada, rotacao e hierarquia de chaves
-- Performance: cache, I/O, NVMe tuning e operacoes em lote
-- Seguranca: auditoria, ACL, parser hardening e metadata integrity
-- Multiusuario: usuarios, grupos e isolamento de sessao
-- CLI: historico, autocomplete, pipes e jobs
-- Multithread: scheduler, workers e sincronizacao
-- GUI: mouse, compositor, janelas e toolkit
-- Distribuicao: pacote, update assinado e rollback
-- Plataforma: ABI, userland, SDK e linguagem propria
+- Plano-mestre ativo: [`plans/active/capyos-master-plan.md`](plans/active/capyos-master-plan.md)
+- Status executivo: [`plans/STATUS.md`](plans/STATUS.md)
+- Execução da Etapa 16B: [`plans/etapa-16b-execucao.md`](plans/etapa-16b-execucao.md)
+- Visão de arquitetura e diagrama: [`architecture/system-overview.md`](architecture/system-overview.md)
+- Referência do CapyCLI: [`reference/cli-reference.md`](reference/cli-reference.md)

@@ -1,8 +1,8 @@
 name=org.capyos.sdk.hello
-version=1.0.0
+version=0.1.0-alpha
 summary=Minimal CapyOS SDK package
 official=0
-payload_url=https://example.invalid/org.capyos.sdk.hello-1.0.0.bin
+payload_url=https://example.invalid/org.capyos.sdk.hello-0.1.0-alpha.bin
 payload_sha256=0000000000000000000000000000000000000000000000000000000000000000
 payload_size=1
 install_root=/var/capypkg/org.capyos.sdk.hello

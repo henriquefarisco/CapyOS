@@ -465,30 +465,29 @@ int kernel_spawn_capygfx_desktop_with_progress(void (*progress)(void)) {
    * already initialised over the real framebuffer. */
   syscall_gfx_install_default_ops();
 
-  if (embedded_progs_lookup("/bin/capygfx", &data, &size) != 0) {
+#if defined(CAPYOS_DESKTOP_GRAPHICAL_BROWSER) && !defined(CAPYOS_GFX_SMOKE)
+  extern int system_browser_store_resolve_for_launch(char *out_path, size_t out_cap);
+  extern int system_browser_store_load_into_process(struct process *proc,
+                                                    void (*progress)(void));
+  char browser_path[64];
+  (void)data; (void)size;
+  if (system_browser_store_resolve_for_launch(browser_path, sizeof(browser_path)) != 0) {
     g_capygfx_lifecycle.spawn_failures++;
-#ifdef CAPYOS_DESKTOP_GRAPHICAL_BROWSER
-    gfxspawn_diag("bad-blob", 0u, 0, 0u);
-#endif
+    gfxspawn_diag("disk-verify-failed", 0u, 0, 0u);
     return KERNEL_SPAWN_BAD_ELF;
   }
-  if (elf_validate(data, size) != 0) {
+#else
+  if (embedded_progs_lookup("/bin/capygfx", &data, &size) != 0 ||
+      elf_validate(data, size) != 0) {
     g_capygfx_lifecycle.spawn_failures++;
-#ifdef CAPYOS_DESKTOP_GRAPHICAL_BROWSER
-    gfxspawn_diag("bad-elf", 0u, 0, 0u);
-#endif
     return KERNEL_SPAWN_BAD_ELF;
   }
+#endif
 
   irq_flags = kernel_spawn_save_flags();
   cli();
-
-  /* Reclaim completed root apps before allocating the replacement. This call
-   * runs from the desktop/kernel task after the old process switched away;
-   * process_reap_orphans additionally refuses to destroy an active AS. */
   reaped = process_reap_orphans();
   g_capygfx_lifecycle.zombies_reaped_before_spawn += (uint64_t)reaped;
-
   existing = capygfx_find_live_process();
   if (existing) {
     int focused = syscall_gfx_focus_owner(existing->pid);
@@ -496,32 +495,22 @@ int kernel_spawn_capygfx_desktop_with_progress(void (*progress)(void)) {
     if (focused) g_capygfx_lifecycle.focus_successes++;
     g_capygfx_lifecycle.last_pid = existing->pid;
     kernel_spawn_restore_flags(irq_flags);
-#ifdef CAPYOS_DESKTOP_GRAPHICAL_BROWSER
-    gfxspawn_diag("reuse", existing->pid, focused, reaped);
-#endif
     return KERNEL_SPAWN_OK;
   }
-
-  /* Desktop-launched apps are independent roots. Using process_create() here
-   * would accidentally parent the Browser to whichever ring-3 process was
-   * current at click time, leaving a zombie that the orphan reaper may not own. */
   p = process_create_root("capygfx", 0, 0);
   if (!p) {
     g_capygfx_lifecycle.spawn_failures++;
     kernel_spawn_restore_flags(irq_flags);
-#ifdef CAPYOS_DESKTOP_GRAPHICAL_BROWSER
-    gfxspawn_diag("no-process", 0u, 0, reaped);
-#endif
     return KERNEL_SPAWN_NO_PROCESS;
   }
-
+#if defined(CAPYOS_DESKTOP_GRAPHICAL_BROWSER) && !defined(CAPYOS_GFX_SMOKE)
+  if (system_browser_store_load_into_process(p, progress) != 0) {
+#else
   if (elf_load_into_process_with_progress(p, data, size, progress) != 0) {
+#endif
     process_destroy(p);
     g_capygfx_lifecycle.spawn_failures++;
     kernel_spawn_restore_flags(irq_flags);
-#ifdef CAPYOS_DESKTOP_GRAPHICAL_BROWSER
-    gfxspawn_diag("load-failed", p->pid, 0, reaped);
-#endif
     return KERNEL_SPAWN_LOAD_FAILED;
   }
   if (!p->main_thread || !p->main_thread->kernel_stack) {

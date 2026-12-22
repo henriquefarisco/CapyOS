@@ -7,6 +7,7 @@
 #include "drivers/audio/hda_core.h"
 #include "fs/vfs.h"
 #include "kernel/log/klog.h"
+#include "kernel/media_stream_abi.h"
 #include "kernel/scheduler.h"
 #include "memory/kmem.h"
 #include "util/kstring.h"
@@ -60,6 +61,7 @@ static struct audio_service_status g_status = {
     .global_volume = AUDIO_MIXER_VOLUME_MAX
 };
 static int16_t g_mix_buffer[AUDIO_SERVICE_MAX_PCM_BYTES / sizeof(int16_t)];
+static int16_t g_irq_frag_buffer[AUDIO_SERVICE_FRAGMENT_BYTES / sizeof(int16_t)];
 static int16_t g_source_buffer[AUDIO_SERVICE_MAX_PCM_BYTES / sizeof(int16_t)];
 static struct audio_service_source g_sources[AUDIO_SERVICE_MAX_SOURCES];
 static size_t g_primary = AUDIO_SERVICE_NO_SOURCE;
@@ -81,6 +83,7 @@ static uint32_t g_last_progress_clock;
 static int g_low_latency_mode;
 static uint32_t g_lead_fragments =
     AUDIO_SERVICE_MAX_PCM_BYTES / AUDIO_SERVICE_FRAGMENT_BYTES;
+static uint32_t g_refill_fail_streak;
 static struct audio_service_app_volume
     g_app_volumes[AUDIO_SERVICE_MAX_APP_VOLUMES];
 
@@ -319,6 +322,7 @@ static int audio_service_fill_fragment(int16_t *output) {
             return -1;
     }
     if (audio_mixer_mix_stereo_s16(&g_mixer, output, frames) != frames) return -1;
+    (void)capy_astream_mix_all_additive(output, (uint32_t)frames);
     for (i = 0; i < AUDIO_SERVICE_MAX_SOURCES; ++i)
         g_sources[i].cursor += consumed[i];
     audio_ring_note_refill(1u, g_mixer.underrun_frames, g_lead_fragments);
@@ -572,7 +576,7 @@ void audio_engine_expect_next(uint64_t playback_id) {
 void audio_engine_stop(void) {
     g_expect_next = 0;
     g_silence_until = 0;
-    g_pending_result = 0;
+    g_pending_result = 0; g_refill_fail_streak = 0u;
     if (g_output) g_output->stop();
     audio_service_sources_release_all();
     g_primary = AUDIO_SERVICE_NO_SOURCE;
@@ -725,6 +729,7 @@ void audio_engine_poll_irq(void) {
             audio_request_finish(1);
             return;
         }
+        uint64_t prev_refilled = g_refilled_fragments;
         retired = g_played_bytes / AUDIO_SERVICE_FRAGMENT_BYTES;
         if (retired - g_refilled_fragments > ring_frags) {
             audio_ring_note_underrun();
@@ -734,16 +739,23 @@ void audio_engine_poll_irq(void) {
         }
         while (g_refilled_fragments < retired) {
             uint32_t fragment = (uint32_t)((g_lead_fragments + g_refilled_fragments) % ring_frags);
-            if (audio_service_fill_fragment(g_mix_buffer) != 0 ||
-                g_output->refill_fragment(fragment, g_mix_buffer) != 0) {
+            if (audio_service_fill_fragment(g_irq_frag_buffer) != 0) {
                 audio_request_finish(-5);
                 audio_service_publish_snapshot();
                 return;
             }
+            if (g_output->refill_fragment(fragment, g_irq_frag_buffer) != 0) {
+                audio_ring_note_underrun();
+                if (++g_refill_fail_streak >= 4u) {
+                    audio_request_finish(-5);
+                    audio_service_publish_snapshot();
+                    return;
+                }
+            } else { g_refill_fail_streak = 0u; }
             ++g_refilled_fragments;
             g_queued_bytes += AUDIO_SERVICE_FRAGMENT_BYTES;
         }
-        audio_service_publish_snapshot();
+        if (advance > 0u || g_refilled_fragments != prev_refilled) audio_service_publish_snapshot();
     }
 #endif
 }

@@ -540,5 +540,63 @@ capy_audio_play_wav:
     ret
 .size capy_audio_play_wav, .-capy_audio_play_wav
 
+# int capy_query_caps(struct capy_caps_info_abi *out);
+.global capy_query_caps
+capy_query_caps:
+    movq $SYS_QUERY_CAPS, %rax
+    syscall
+    ret
+.size capy_query_caps, .-capy_query_caps
+
+# int capy_mprotect(void *addr, size_t len, unsigned int prot);
+.global capy_mprotect
+capy_mprotect:
+    movq $SYS_MPROTECT, %rax
+    syscall
+    ret
+.size capy_mprotect, .-capy_mprotect
+
+.global capy_dup
+capy_dup:
+    movq $SYS_DUP, %rax
+    syscall
+    ret
+.size capy_dup, .-capy_dup
+
+.global capy_dup2
+capy_dup2:
+    movq $SYS_DUP2, %rax
+    syscall
+    ret
+.size capy_dup2, .-capy_dup2
+
+.global capy_rename
+capy_rename:
+    movq $SYS_RENAME, %rax
+    syscall
+    ret
+.size capy_rename, .-capy_rename
+
+.global capy_getcwd
+capy_getcwd:
+    movq $SYS_GETCWD, %rax
+    syscall
+    ret
+.size capy_getcwd, .-capy_getcwd
+
+.global capy_chdir
+capy_chdir:
+    movq $SYS_CHDIR, %rax
+    syscall
+    ret
+.size capy_chdir, .-capy_chdir
+
+.global capy_ioctl
+capy_ioctl:
+    movq $SYS_IOCTL, %rax
+    syscall
+    ret
+.size capy_ioctl, .-capy_ioctl
+
 # Mark stack as non-executable to satisfy modern binutils hardening.
 .section .note.GNU-stack,"",@progbits

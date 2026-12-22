@@ -22,6 +22,10 @@
 /* Update the active pixel display list used for getBoundingClientRect(). */
 void browser_rt_set_dl_px(const struct capy_dl_px *dl_px);
 
+/* Provide stylesheet + style tree arenas for live window.getComputedStyle(). */
+void browser_rt_set_style_ctx(const struct capy_style_sheet *sheet,
+                              struct capy_style_tree *tree);
+
 /* Dispatch mouse event using pixel display list hit-testing when available. */
 int browser_rt_dispatch_mouse_px(struct capy_page *page, const char *page_url,
                                  uint32_t page_width, const char *event_type,

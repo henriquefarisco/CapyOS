@@ -17,7 +17,7 @@
 
 ## 1. Fronteira de propriedade (o que é CapyOS vs sister)
 
-Conforme `.windsurf/rules/40-decoupled-development.md` e
+Conforme `governance/rules/10-workspace-layout.md` e
 `docs/architecture/decoupled-development-contracts.md`:
 
 - **CapyOS owns:** compositor, janelas, input, fontes, surfaces, tema,
@@ -274,6 +274,6 @@ Contratos autoritativos relevantes:
 
 > Coordenação cross-repo: promover a Etapa 6 e integrar `CapyBrowser`/
 > `CapyUI` por contrato é um gatilho de versionamento
-> (`.windsurf/rules/20-cross-repo-versioning.md`). O bump `alpha.265`
+> (`governance/rules/20-cross-repo-versioning.md`). O bump `alpha.265`
 > registra o primeiro handoff sister da Etapa 6 (`CapyBrowser v0.6.0`);
 > integração de runtime ainda exige adapter e gate externo.

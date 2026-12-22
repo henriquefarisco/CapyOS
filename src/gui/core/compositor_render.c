@@ -632,8 +632,10 @@ static void compose_scene(uint32_t *buf, uint32_t buf_stride) {
           continue;
         }
 
-        if (use_aguas_v2() && win->decorated &&
-            (win->focused || win->z_order + 1u >= max_z)) {
+        if (use_aguas_v2() &&
+            ((win->decorated && (win->focused || win->z_order + 1u >= max_z)) ||
+             (!win->decorated && win->glass_style != CAPY_GLASS_NONE &&
+              win->corner_radius >= 8u))) {
           struct gui_surface surf = {buf, comp_width, comp_height, buf_stride * 4u};
           struct gui_rect wbox = {win->frame.x, win->frame.y - (int32_t)th,
                                   win->frame.width, win->frame.height + th};

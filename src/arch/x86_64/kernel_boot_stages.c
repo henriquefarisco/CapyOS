@@ -460,6 +460,14 @@ void kernel_boot_probe_acpi_power(void) {
 #ifdef CAPYOS_SMP_LOAD_SMOKE
   scheduler_work_smoke();
 #endif
+#ifdef CAPYOS_VMM_PROTECT_SMOKE
+  extern void vmm_protect_smoke_run(void);
+  vmm_protect_smoke_run();
+#endif
+#ifdef CAPYOS_ELF_STREAM_SMOKE
+  extern void elf_stream_smoke_run(void);
+  elf_stream_smoke_run();
+#endif
   struct acpi_power_info power_info;
   if (acpi_power_snapshot(&power_info) == 0) {
     klog(KLOG_INFO, power_info.uses_xsdt ? "[acpi] power tables: XSDT validated" :

@@ -7,6 +7,7 @@
  */
 #include "memory/vmm.h"
 #include "memory/vmm_cow.h"
+#include "memory/vmm_protect.h"
 #include "memory/pmm.h"
 #include "memory/internal/vmm_internal.h"
 #include "kernel/process.h"
@@ -82,7 +83,10 @@ static int vmm_handle_cow_fault(struct vmm_address_space *as,
   if (!pte_slot) return -1;
 
   uint64_t pte = *pte_slot;
-  if (!(pte & VMM_PAGE_PRESENT)) return -1;
+  if (!(pte & VMM_PAGE_PRESENT) || !(pte & VMM_PAGE_USER) ||
+      (pte & VMM_REGION_PROT_NONE)) {
+    return -1;
+  }
 
   uint64_t old_phys = pte & VMM_PTE_PHYS_MASK;
 
@@ -152,7 +156,7 @@ int vmm_handle_page_fault(uint64_t fault_addr, uint64_t error_code) {
 
   /* P=0 path: demand paging via anonymous-region registry. */
   struct vmm_anon_region *region = vmm_anon_region_find(as, fault_addr);
-  if (!region) goto out;
+  if (!region || (region->flags & VMM_REGION_PROT_NONE)) goto out;
 
   struct process *proc = process_current();
   uint32_t cid = proc ? proc->container_id : 0u;

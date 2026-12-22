@@ -576,6 +576,17 @@ void compositor_resize_window(uint32_t window_id, uint32_t w, uint32_t h) {
   pixels = alloc_surface(w, h);
   if (!pixels) return;
   comp_memset32(pixels, win->bg_color, (size_t)w * h);
+  if (win->surface.pixels && win->surface.width > 0u && win->surface.height > 0u) {
+    uint32_t copy_w = win->surface.width < w ? win->surface.width : w;
+    uint32_t copy_h = win->surface.height < h ? win->surface.height : h;
+    uint32_t src_stride = win->surface.pitch / 4u;
+    if (src_stride < win->surface.width) src_stride = win->surface.width;
+    for (uint32_t row = 0u; row < copy_h; ++row) {
+      const uint32_t *src = win->surface.pixels + (size_t)row * src_stride;
+      uint32_t *dst = pixels + (size_t)row * w;
+      for (uint32_t col = 0u; col < copy_w; ++col) dst[col] = src[col];
+    }
+  }
   free_surface(win->surface.pixels);
   win->frame.width = w;
   win->frame.height = h;

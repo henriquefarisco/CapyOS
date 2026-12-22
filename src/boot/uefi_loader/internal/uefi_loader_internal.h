@@ -321,6 +321,25 @@ EFI_STATUS gpt_write_layout(EFI_SYSTEM_TABLE *st, EFI_BLOCK_IO_PROTOCOL *bio,
                             UINT64 *out_data_lba,
                             UINT64 *out_data_sectors);
 
+#define FAT32_MAX_EXTRA_FILES 4u
+
+struct fat32_extra_file {
+  char name8[8];
+  char ext3[3];
+  const UINT8 *data;
+  UINTN size;
+};
+
+EFI_STATUS fat32_write_volume_ex(EFI_BLOCK_IO_PROTOCOL *bio,
+                                 UINT32 expected_media_id, UINT64 start_lba,
+                                 UINT64 total_sectors, const UINT8 *efi_payload,
+                                 UINTN efi_size, const UINT8 *kernel_payload,
+                                 UINTN kernel_size, const UINT8 *manifest,
+                                 UINTN manifest_size, const UINT8 *boot_cfg,
+                                 UINTN boot_cfg_size,
+                                 const struct fat32_extra_file *extras,
+                                 UINTN extra_count);
+
 EFI_STATUS fat32_write_volume(EFI_BLOCK_IO_PROTOCOL *bio,
                               UINT32 expected_media_id, UINT64 start_lba,
                               UINT64 total_sectors, const UINT8 *efi_payload,

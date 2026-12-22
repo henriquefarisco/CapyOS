@@ -10,7 +10,7 @@ Fechar a trilha de rede do CapyOS com foco em:
 - estrategia de validacao local, `QEMU` e `Hyper-V`
 - preparacao do futuro sistema de atualizacao por rede com canais `main` e `develop`
 
-Este plano assume a base atual da branch `codex/network-architecture-stage1`.
+Este plano assume a base atual da branch `feat/network-architecture-stage1`.
 
 ## Matriz de compatibilidade atual
 

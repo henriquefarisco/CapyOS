@@ -200,28 +200,35 @@ void container_default_limits(enum capy_qos_tier tier,
       out->capabilities = CONTAINER_CAP_DEFAULT_APP;
       break;
     case CAPY_TIER_BACKGROUND_WORKER: {
+      /* P05: adaptive quota after Core/Desktop reserves are protected. */
       uint64_t cap = (user_pages > 0u) ? (user_pages / 5u) : 4096u;
-      if (cap > 32768u) cap = 32768u; /* 128 MiB default worker cap */
+      uint64_t ceil_pages = (user_pages >= 393216u) ? 65536u : 32768u;
+      if (cap > ceil_pages) cap = ceil_pages;
       if (cap < 256u && user_pages >= 256u) cap = 256u;
       out->max_ram_pages = cap;
       out->cpu_quota_ticks = 5u;
       out->cpu_window_ticks = 10u;
       out->cpu_shares = 64u;
-      out->max_fds = 16u;
+      out->max_fds = 64u;
       out->max_windows = 2u;
       out->capabilities = CONTAINER_CAP_WORKER_RESTRICTED;
       break;
     }
     case CAPY_TIER_APP_CONTAINER:
     default: {
-      uint64_t cap = (user_pages > 0u) ? (user_pages / 4u) : 8192u;
-      if (cap > 49152u) cap = 49152u; /* 192 MiB default app cap */
+      /* P05: scale app-family ceiling on 2 GiB (>192 MiB) and 4 GiB systems
+       * while never consuming Tiers 0/1 Core/Desktop reserves. */
+      uint64_t cap = (user_pages > 0u) ? (user_pages / 3u) : 8192u;
+      uint64_t ceil_pages = 49152u; /* 192 MiB on <= 1 GiB */
+      if (user_pages >= 786432u) ceil_pages = 262144u;      /* 1 GiB on ~4 GiB */
+      else if (user_pages >= 393216u) ceil_pages = 131072u; /* 512 MiB on ~2 GiB */
+      if (cap > ceil_pages) cap = ceil_pages;
       if (cap < 512u && user_pages >= 512u) cap = 512u;
       out->max_ram_pages = cap;
       out->cpu_quota_ticks = 7u;
       out->cpu_window_ticks = 10u;
       out->cpu_shares = 256u;
-      out->max_fds = 32u;
+      out->max_fds = PROCESS_FD_MAX;
       out->max_windows = 32u;
       out->capabilities = CONTAINER_CAP_DEFAULT_APP;
       break;
@@ -391,8 +398,67 @@ const char *container_state_label(enum container_state state) {
   }
 }
 
+static uint64_t user_available_pages_snapshot(void) {
+  struct pmm_tier_reserve_stats rs;
+  pmm_tier_reserve_stats_get(&rs);
+  if (rs.user_available_pages > 0u) return rs.user_available_pages;
+  {
+    struct pmm_stats ps;
+    pmm_stats_get(&ps);
+    return ps.free_pages;
+  }
+}
+
+static void family_limits_for_tier(enum capy_qos_tier tier,
+                                   uint64_t user_pages,
+                                   uint64_t *soft_out,
+                                   uint64_t *hard_out) {
+  uint64_t hard = 0u;
+  uint64_t soft = 0u;
+  if (tier == CAPY_TIER_APP_CONTAINER) {
+    hard = (user_pages * 3u) / 4u;
+    soft = (hard * 3u) / 4u;
+  } else if (tier == CAPY_TIER_BACKGROUND_WORKER) {
+    hard = user_pages / 3u;
+    soft = user_pages / 4u;
+  }
+  if (soft_out) *soft_out = soft;
+  if (hard_out) *hard_out = hard;
+}
+
+static uint64_t sum_rss_for_tier_locked(uint32_t tier) {
+  uint64_t sum = 0u;
+  for (size_t i = 0; i < CONTAINER_MAX; ++i) {
+    struct capy_container_slot *s = &g_containers[i];
+    if (s->state == CONTAINER_STATE_UNUSED || s->tier != tier) continue;
+    uint64_t live = sum_rss_for_container_locked(s->id);
+    if (live > s->rss_pages) s->rss_pages = live;
+    sum += s->rss_pages;
+  }
+  return sum;
+}
+
+void container_family_budget_get(enum capy_qos_tier tier,
+                               uint64_t *used_pages,
+                               uint64_t *soft_pages,
+                               uint64_t *hard_pages) {
+  uint64_t user_pages = user_available_pages_snapshot();
+  uint64_t soft = 0u, hard = 0u;
+  uint64_t used = 0u;
+  family_limits_for_tier(tier, user_pages, &soft, &hard);
+  {
+    uint64_t flags = c_lock();
+    used = sum_rss_for_tier_locked((uint32_t)tier);
+    c_unlock(flags);
+  }
+  if (used_pages) *used_pages = used;
+  if (soft_pages) *soft_pages = soft;
+  if (hard_pages) *hard_pages = hard;
+}
+
 int container_check_ram_alloc(uint32_t container_id, uint64_t add_pages) {
   if (container_id == 0u) return 0;
+  uint64_t user_pages = user_available_pages_snapshot();
   uint64_t flags = c_lock();
   struct capy_container_slot *s = find_slot_locked(container_id);
   if (!s) {
@@ -412,6 +478,16 @@ int container_check_ram_alloc(uint32_t container_id, uint64_t add_pages) {
     s->oom_events++;
     c_unlock(flags);
     return -1;
+  }
+  if (tier >= CAPY_TIER_APP_CONTAINER && user_pages > 0u) {
+    uint64_t fam_hard = 0u;
+    uint64_t fam_used = sum_rss_for_tier_locked(tier);
+    family_limits_for_tier((enum capy_qos_tier)tier, user_pages, NULL, &fam_hard);
+    if (fam_hard > 0u && fam_used + add_pages > fam_hard) {
+      s->oom_events++;
+      c_unlock(flags);
+      return -1;
+    }
   }
   c_unlock(flags);
   return pmm_tier_has_headroom(tier, add_pages) ? 0 : -1;

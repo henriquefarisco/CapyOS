@@ -333,6 +333,7 @@ static void rpx_draw_node(const struct capy_dom_doc *dom,
   int32_t x = nd->x;
   int32_t y = nd->is_fixed ? nd->y : (nd->y - scroll_y);
   struct rpx_clip cl = {0, 0, (int32_t)out_w, (int32_t)out_h};
+  if (nd->is_sticky && !nd->is_fixed && y < nd->sticky_top) y = nd->sticky_top;
   if (y + nd->h < -40 || y > (int32_t)out_h + 40) return;
   if (nd->has_clip) {
     int32_t cl_y = nd->is_fixed ? nd->clip_y : (nd->clip_y - scroll_y);
@@ -391,10 +392,10 @@ static void rpx_draw_node(const struct capy_dom_doc *dom,
     case CAPY_DL_PX_TEXT:
       if (nd->text_len > 0u) {
         const char *ts = dl->strings + nd->text_off;
-        int32_t adv = browser_font_draw_clipped(
+        int32_t adv = browser_font_draw_styled(
             out, out_w, out_h, x, y, cl.x0, cl.y0, cl.x1, cl.y1, ts,
-            nd->text_len, nd->font_size, nd->font_bold, nd->color, nd->opacity,
-            0);
+            nd->text_len, (nd->font_size ? nd->font_size : 14u) * 64u,
+            nd->font_bold, nd->font_italic, nd->color, nd->opacity, 0, NULL);
         if (nd->underline && adv > 0) {
           int32_t uy = y + (int32_t)browser_font_ascent(nd->font_size) + 2;
           rpx_fill_rrect(out, out_w, out_h, &cl, x, uy, adv, 1, 0,
@@ -691,34 +692,48 @@ int browser_render_px(const struct capy_dom_doc *dom,
   return 0;
 }
 
+static int rpx_node_hit_px(const struct capy_dl_px_node *nd,
+                           int32_t px, int32_t py, int32_t scroll_y) {
+  int32_t y;
+  if (!nd) return 0;
+  y = nd->is_fixed ? nd->y : (nd->y - scroll_y);
+  if (!nd->is_fixed && nd->is_sticky && y < nd->sticky_top) y = nd->sticky_top;
+  if (nd->clip_w > 0 && nd->clip_h > 0) {
+    int32_t cy = nd->is_fixed ? nd->clip_y : (nd->clip_y - scroll_y);
+    if (px < nd->clip_x || px >= nd->clip_x + nd->clip_w ||
+        py < cy || py >= cy + nd->clip_h) {
+      return 0;
+    }
+  }
+  return px >= nd->x && px < nd->x + nd->w && py >= y && py < y + nd->h;
+}
+
 const struct capy_dl_px_node *browser_dl_px_hit_link(
     const struct capy_dl_px *dl, int32_t px, int32_t py, int32_t scroll_y) {
   size_t i;
+  const struct capy_dl_px_node *best = NULL;
   if (!dl) return NULL;
-  for (i = dl->node_count; i > 0u; --i) {
-    const struct capy_dl_px_node *nd = &dl->nodes[i - 1u];
-    int32_t y;
+  for (i = 0u; i < dl->node_count; ++i) {
+    const struct capy_dl_px_node *nd = &dl->nodes[i];
     if (nd->kind != CAPY_DL_PX_LINK || nd->url_len == 0u) continue;
-    y = nd->is_fixed ? nd->y : (nd->y - scroll_y);
-    if (px >= nd->x && px < nd->x + nd->w && py >= y && py < y + nd->h)
-      return nd;
+    if (!rpx_node_hit_px(nd, px, py, scroll_y)) continue;
+    if (!best || nd->z_index >= best->z_index) best = nd;
   }
-  return NULL;
+  return best;
 }
 
 const struct capy_dl_px_node *browser_dl_px_hit_control(
     const struct capy_dl_px *dl, int32_t px, int32_t py, int32_t scroll_y) {
   size_t i;
+  const struct capy_dl_px_node *best = NULL;
   if (!dl) return NULL;
-  for (i = dl->node_count; i > 0u; --i) {
-    const struct capy_dl_px_node *nd = &dl->nodes[i - 1u];
-    int32_t y;
+  for (i = 0u; i < dl->node_count; ++i) {
+    const struct capy_dl_px_node *nd = &dl->nodes[i];
     if (nd->kind != CAPY_DL_PX_INPUT && nd->kind != CAPY_DL_PX_BUTTON &&
         nd->kind != CAPY_DL_PX_VIDEO)
       continue;
-    y = nd->is_fixed ? nd->y : (nd->y - scroll_y);
-    if (px >= nd->x && px < nd->x + nd->w && py >= y && py < y + nd->h)
-      return nd;
+    if (!rpx_node_hit_px(nd, px, py, scroll_y)) continue;
+    if (!best || nd->z_index >= best->z_index) best = nd;
   }
-  return NULL;
+  return best;
 }

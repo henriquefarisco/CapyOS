@@ -64,6 +64,273 @@ static void bd_copy(char *dst, size_t cap, const char *src) {
   dst[i] = '\0';
 }
 
+static int bd_eq(const char *a, const char *b) {
+  size_t i = 0u;
+  if (!a || !b) return 0;
+  while (a[i] && b[i]) {
+    if (a[i] != b[i]) return 0;
+    i++;
+  }
+  return a[i] == b[i];
+}
+
+static int bd_etag_is_strong(const char *etag) {
+  if (!etag || !etag[0]) return 0;
+  if (etag[0] == 'W' && etag[1] == '/') return 0;
+  return 1;
+}
+
+int browser_downloads_build_part_path(const char *save_path,
+                                      char *out_part_path, size_t out_cap) {
+  size_t len;
+  static const char suffix[] = ".part";
+  if (!save_path || !save_path[0] || !out_part_path) return -1;
+  len = bd_len(save_path);
+  if (len + sizeof(suffix) > out_cap) return -1;
+  for (size_t i = 0u; i < len; ++i) out_part_path[i] = save_path[i];
+  for (size_t i = 0u; i < sizeof(suffix); ++i) out_part_path[len + i] = suffix[i];
+  return 0;
+}
+
+static int bd_parse_range_start(const char *cr, size_t *out_start) {
+  size_t i = 6u;
+  size_t val = 0u;
+  int digits = 0;
+  if (!cr || !out_start || !bd_prefix_ci(cr, "bytes ")) return -1;
+  while (cr[i] == ' ' || cr[i] == '\t') i++;
+  if (cr[i] < '0' || cr[i] > '9') return -1;
+  while (cr[i] >= '0' && cr[i] <= '9') {
+    size_t d = (size_t)(cr[i] - '0');
+    if (val > ((size_t)-1 - d) / 10u) return -1;
+    val = val * 10u + d;
+    digits++;
+    i++;
+  }
+  if (digits == 0 || cr[i] != '-') return -1;
+  *out_start = val;
+  return 0;
+}
+
+enum browser_dl_resume_action browser_downloads_plan_resume(
+    size_t existing_bytes, const char *saved_etag,
+    int resp_status, const char *resp_etag, const char *content_range) {
+  if (resp_status == 416) return BROWSER_DL_RESUME_DISCARD_RETRY;
+  if (resp_status == 200) return BROWSER_DL_RESUME_RESTART;
+  if (resp_status == 206) {
+    size_t range_start = 0u;
+    if (existing_bytes == 0u) return BROWSER_DL_RESUME_RESTART;
+    if (!bd_etag_is_strong(saved_etag) || !bd_etag_is_strong(resp_etag) ||
+        !bd_eq(saved_etag, resp_etag)) {
+      return BROWSER_DL_RESUME_RESTART;
+    }
+    if (bd_parse_range_start(content_range, &range_start) != 0 ||
+        range_start != existing_bytes) {
+      return BROWSER_DL_RESUME_RESTART;
+    }
+    return BROWSER_DL_RESUME_APPEND;
+  }
+  return BROWSER_DL_RESUME_FAIL;
+}
+
+int browser_downloads_redirect_policy(int status, const char *orig_method,
+                                      int same_origin, int allow_cross_origin_replay,
+                                      const char **out_method, int *out_drop_body) {
+  const char *m = (orig_method && orig_method[0]) ? orig_method : "GET";
+  int is_post = (bd_prefix_ci(m, "POST") && m[4] == '\0');
+  if (!out_method || !out_drop_body) return -1;
+  *out_drop_body = 0;
+  if (status == 303 || ((status == 301 || status == 302) && is_post)) {
+    *out_method = "GET";
+    *out_drop_body = 1;
+    return 0;
+  }
+  if (status == 307 || status == 308) {
+    if (!same_origin && !allow_cross_origin_replay &&
+        !(bd_prefix_ci(m, "GET") && m[3] == '\0') &&
+        !(bd_prefix_ci(m, "HEAD") && m[4] == '\0')) {
+      return -1;
+    }
+    *out_method = m;
+    return 0;
+  }
+  *out_method = m;
+  return 0;
+}
+
+int browser_downloads_format_range(size_t offset, char *out_range,
+                                   size_t out_cap) {
+  char tmp[24];
+  size_t n = 0u, pos = 0u, i;
+  static const char pfx[] = "bytes=";
+  if (!out_range || out_cap < 9u) return -1;
+  for (i = 0u; pfx[i]; ++i) out_range[pos++] = pfx[i];
+  if (offset == 0u) {
+    tmp[n++] = '0';
+  } else {
+    while (offset > 0u && n < sizeof(tmp)) {
+      tmp[n++] = (char)('0' + (offset % 10u));
+      offset /= 10u;
+    }
+  }
+  if (pos + n + 2u > out_cap) return -1;
+  while (n > 0u) out_range[pos++] = tmp[--n];
+  out_range[pos++] = '-';
+  out_range[pos] = '\0';
+  return 0;
+}
+
+struct bd_resume_state {
+  struct browser_download_item *item;
+  const char *part_path;
+  size_t existing_bytes;
+  const char *saved_etag;
+  const struct browser_dl_resume_io *io;
+  void *io_ctx;
+  browser_dl_cancel_cb should_cancel;
+  void *cancel_ctx;
+  int fd;
+  int decided;
+  int discard_retry;
+  int cancelled;
+  int io_error;
+  size_t written_total;
+};
+
+static int bd_resume_decide(int status, const char *etag, const char *crange,
+                            size_t clen, void *dctx) {
+  struct bd_resume_state *st = (struct bd_resume_state *)dctx;
+  enum browser_dl_resume_action act;
+  int append = 0;
+  st->item->http_status = status;
+  if (st->existing_bytes > 0u) {
+    act = browser_downloads_plan_resume(st->existing_bytes, st->saved_etag,
+                                        status, etag, crange);
+  } else {
+    act = (status >= 200 && status < 300) ? BROWSER_DL_RESUME_RESTART
+                                          : BROWSER_DL_RESUME_FAIL;
+  }
+  if (act == BROWSER_DL_RESUME_DISCARD_RETRY) {
+    (void)st->io->unlink_file(st->io_ctx, st->part_path);
+    st->discard_retry = 1;
+    return -1;
+  }
+  if (act == BROWSER_DL_RESUME_FAIL) {
+    st->io_error = 1;
+    return -1;
+  }
+  append = (act == BROWSER_DL_RESUME_APPEND) ? 1 : 0;
+  st->fd = st->io->open_part(st->io_ctx, st->part_path, append);
+  if (st->fd < 0) {
+    st->io_error = 1;
+    return -1;
+  }
+  st->written_total = append ? st->existing_bytes : 0u;
+  st->item->bytes_received = st->written_total;
+  if (clen > 0u) st->item->total_bytes = append ? (st->existing_bytes + clen) : clen;
+  if (etag && etag[0]) bd_copy(st->item->etag, sizeof(st->item->etag), etag);
+  else st->item->etag[0] = '\0';
+  st->decided = 1;
+  return 0;
+}
+
+static int bd_resume_on_data(const uint8_t *chunk, size_t len, void *sctx) {
+  struct bd_resume_state *st = (struct bd_resume_state *)sctx;
+  size_t off = 0u;
+  if (!st->decided || st->fd < 0) return -1;
+  if (st->written_total + len > BROWSER_DOWNLOAD_MAX_BYTES) {
+    st->io_error = 1;
+    return -1;
+  }
+  while (off < len) {
+    long w = st->io->write_part(st->io_ctx, st->fd, chunk + off, len - off);
+    if (w <= 0) {
+      st->io_error = 1;
+      return -1;
+    }
+    off += (size_t)w;
+    st->written_total += (size_t)w;
+    st->item->bytes_received = st->written_total;
+    if (st->should_cancel &&
+        st->should_cancel(st->written_total, st->cancel_ctx)) {
+      st->cancelled = 1;
+      return -1;
+    }
+  }
+  return 0;
+}
+
+int browser_downloads_resume_exec(struct browser_download_item *item,
+                                  const char *part_path,
+                                  size_t existing_bytes,
+                                  const char *saved_etag,
+                                  const struct browser_dl_resume_io *io,
+                                  void *io_ctx,
+                                  browser_dl_cancel_cb should_cancel,
+                                  void *cancel_ctx) {
+  struct bd_resume_state st;
+  char range_hdr[40];
+  const char *rptr = NULL;
+  const char *ifr = NULL;
+  int rc;
+  if (!item || !part_path || !io || !io->open_part || !io->write_part ||
+      !io->close_part || !io->rename_file || !io->unlink_file ||
+      !io->fetch_stream)
+    return -1;
+  if (existing_bytes > 0u) {
+    if (browser_downloads_format_range(existing_bytes, range_hdr,
+                                       sizeof(range_hdr)) != 0)
+      return -1;
+    rptr = range_hdr;
+    if (saved_etag && saved_etag[0] &&
+        !(saved_etag[0] == 'W' && saved_etag[1] == '/')) {
+      ifr = saved_etag;
+    }
+  }
+  st.item = item;
+  st.part_path = part_path;
+  st.existing_bytes = existing_bytes;
+  st.saved_etag = saved_etag;
+  st.io = io;
+  st.io_ctx = io_ctx;
+  st.should_cancel = should_cancel;
+  st.cancel_ctx = cancel_ctx;
+  st.fd = -1;
+  st.decided = 0;
+  st.discard_retry = 0;
+  st.cancelled = 0;
+  st.io_error = 0;
+  st.written_total = 0u;
+  item->cancelled = 0;
+  item->status = BROWSER_DL_IN_PROGRESS;
+
+  rc = io->fetch_stream(io_ctx, item->url, rptr, ifr, bd_resume_decide, &st,
+                        bd_resume_on_data, &st);
+  if (st.fd >= 0) io->close_part(io_ctx, st.fd);
+  if (st.discard_retry) {
+    item->bytes_received = 0u;
+    item->status = BROWSER_DL_FAILED;
+    return -2;
+  }
+  if (st.cancelled) {
+    /* Retain .part and ETag so the next resume continues cleanly. */
+    item->cancelled = 1;
+    item->status = BROWSER_DL_FAILED;
+    return -1;
+  }
+  if (rc != 0 || !st.decided || st.io_error) {
+    (void)io->unlink_file(io_ctx, part_path);
+    item->status = BROWSER_DL_FAILED;
+    return -1;
+  }
+  if (io->rename_file(io_ctx, part_path, item->save_path) != 0) {
+    (void)io->unlink_file(io_ctx, part_path);
+    item->status = BROWSER_DL_FAILED;
+    return -1;
+  }
+  item->status = BROWSER_DL_COMPLETED;
+  return 0;
+}
+
 void browser_downloads_init(struct browser_download_manager *mgr,
                             const char *download_dir) {
   if (!mgr) return;
@@ -273,14 +540,16 @@ static int bd_on_chunk(const uint8_t *chunk, size_t len, size_t total_received,
   return 0;
 }
 
+static struct capy_http_response g_bd_resp;
+
 int browser_downloads_start(struct browser_download_manager *mgr,
                             const char *url, const char *origin_host,
                             browser_download_progress_fn on_progress,
                             void *progress_ctx, size_t *out_item_index) {
   char cur_url[BROWSER_NAVIGATION_URL_MAX];
+  char part_path[BROWSER_DOWNLOAD_PATH_MAX + 8u];
   struct browser_download_item *item;
   struct capy_http_request_opts opts;
-  struct capy_http_response resp;
   struct capy_url_parts parts;
   unsigned int hop;
 
@@ -321,12 +590,14 @@ int browser_downloads_start(struct browser_download_manager *mgr,
     (void)browser_downloads_sanitize_filename(cur_url, NULL, item->filename,
                                               sizeof(item->filename));
     if (browser_downloads_build_path(mgr, item->filename, item->save_path,
-                                     sizeof(item->save_path)) != 0) {
+                                     sizeof(item->save_path)) != 0 ||
+        browser_downloads_build_part_path(item->save_path, part_path,
+                                          sizeof(part_path)) != 0) {
       item->status = BROWSER_DL_BLOCKED;
       return -1;
     }
     bd_ensure_dir(mgr->download_dir);
-    sctx.fd = capy_open(item->save_path,
+    sctx.fd = capy_open(part_path,
                         CAPY_O_WRONLY | CAPY_O_CREAT | CAPY_O_TRUNC);
     if (sctx.fd < 0) {
       item->status = BROWSER_DL_FAILED;
@@ -338,18 +609,19 @@ int browser_downloads_start(struct browser_download_manager *mgr,
     sctx.last_reported = 0u;
     sctx.io_error = 0;
 
-    rc = capy_http_download_stream(cur_url, &opts, bd_on_chunk, &sctx, &resp);
+    rc = capy_http_download_stream(cur_url, &opts, bd_on_chunk, &sctx,
+                                   &g_bd_resp);
     (void)capy_close(sctx.fd);
-    item->http_status = resp.status_code;
+    item->http_status = g_bd_resp.status_code;
 
-    if (rc == 0 && (resp.status_code == 301 || resp.status_code == 302 ||
-                    resp.status_code == 303 || resp.status_code == 307 ||
-                    resp.status_code == 308)) {
+    if (rc == 0 && (g_bd_resp.status_code == 301 || g_bd_resp.status_code == 302 ||
+                    g_bd_resp.status_code == 303 || g_bd_resp.status_code == 307 ||
+                    g_bd_resp.status_code == 308)) {
       char resolved[BROWSER_NAVIGATION_URL_MAX];
-      (void)capy_unlink(item->save_path);
-      if (!resp.location[0] ||
-          browser_navigation_resolve_redirect(cur_url, resp.location, resolved,
-                                              sizeof(resolved)) < 0) {
+      (void)capy_unlink(part_path);
+      if (!g_bd_resp.location[0] ||
+          browser_navigation_resolve_redirect(cur_url, g_bd_resp.location,
+                                              resolved, sizeof(resolved)) < 0) {
         item->status = BROWSER_DL_FAILED;
         return -1;
       }
@@ -361,15 +633,20 @@ int browser_downloads_start(struct browser_download_manager *mgr,
       bd_copy(cur_url, sizeof(cur_url), resolved);
       continue;
     }
-    if (rc != 0 || resp.status_code < 200 || resp.status_code >= 300 ||
+    if (rc != 0 || g_bd_resp.status_code < 200 || g_bd_resp.status_code >= 300 ||
         sctx.io_error) {
-      (void)capy_unlink(item->save_path);
+      (void)capy_unlink(part_path);
       item->status = BROWSER_DL_FAILED;
       return -1;
     }
-    item->bytes_received = resp.body_len;
-    if (resp.content_length > 0u) item->total_bytes = resp.content_length;
-    else item->total_bytes = resp.body_len;
+    if (capy_rename(part_path, item->save_path) != 0) {
+      (void)capy_unlink(part_path);
+      item->status = BROWSER_DL_FAILED;
+      return -1;
+    }
+    item->bytes_received = g_bd_resp.body_len;
+    if (g_bd_resp.content_length > 0u) item->total_bytes = g_bd_resp.content_length;
+    else item->total_bytes = g_bd_resp.body_len;
     item->status = BROWSER_DL_COMPLETED;
     if (on_progress) on_progress(item, progress_ctx);
     return 0;
@@ -383,6 +660,7 @@ int browser_downloads_save_buffer(struct browser_download_manager *mgr,
                                   const char *content_disposition,
                                   const uint8_t *data, size_t len,
                                   size_t *out_item_index) {
+  char part_path[BROWSER_DOWNLOAD_PATH_MAX + 8u];
   struct browser_download_item *item;
   int fd;
   size_t off = 0u;
@@ -398,12 +676,14 @@ int browser_downloads_save_buffer(struct browser_download_manager *mgr,
                                             item->filename,
                                             sizeof(item->filename));
   if (browser_downloads_build_path(mgr, item->filename, item->save_path,
-                                   sizeof(item->save_path)) != 0) {
+                                   sizeof(item->save_path)) != 0 ||
+      browser_downloads_build_part_path(item->save_path, part_path,
+                                        sizeof(part_path)) != 0) {
     item->status = BROWSER_DL_BLOCKED;
     return -1;
   }
   bd_ensure_dir(mgr->download_dir);
-  fd = capy_open(item->save_path, CAPY_O_WRONLY | CAPY_O_CREAT | CAPY_O_TRUNC);
+  fd = capy_open(part_path, CAPY_O_WRONLY | CAPY_O_CREAT | CAPY_O_TRUNC);
   if (fd < 0) {
     item->status = BROWSER_DL_FAILED;
     return -1;
@@ -412,13 +692,18 @@ int browser_downloads_save_buffer(struct browser_download_manager *mgr,
     long w = capy_write(fd, data + off, len - off);
     if (w <= 0) {
       (void)capy_close(fd);
-      (void)capy_unlink(item->save_path);
+      (void)capy_unlink(part_path);
       item->status = BROWSER_DL_FAILED;
       return -1;
     }
     off += (size_t)w;
   }
   (void)capy_close(fd);
+  if (capy_rename(part_path, item->save_path) != 0) {
+    (void)capy_unlink(part_path);
+    item->status = BROWSER_DL_FAILED;
+    return -1;
+  }
   item->bytes_received = len;
   item->status = BROWSER_DL_COMPLETED;
   return 0;

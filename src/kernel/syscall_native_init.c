@@ -3,6 +3,9 @@
 #include "arch/x86_64/timebase.h"
 #include "audio/audio_service.h"
 #include "kernel/container.h"
+#include "kernel/syscall_gfx.h"
+#include "kernel/syscall_net.h"
+#include "memory/vmm.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -96,12 +99,26 @@ static int native_backend_audio_pcm_play(uint32_t app_id,
   return audio_service_play_wav_memory(target_app, wav_data, wav_len);
 }
 
+static int native_backend_query_caps(struct capy_caps_info_abi *out) {
+  uint64_t caps = CAPY_CAP_VFS_STAT_LSEEK | CAPY_CAP_AUDIO_PCM_V1 |
+                  CAPY_CAP_CONTAINER_V1 | CAPY_CAP_CLOCK_MONO_US |
+                  CAPY_CAP_MPROTECT_WX | CAPY_CAP_ELF_STREAM_EXEC;
+  if (!out) return -1;
+  if (syscall_gfx_get_ops()) caps |= CAPY_CAP_GFX_SURFACE_V1;
+  if (syscall_net_get_ops()) caps |= CAPY_CAP_NET_IPV4_V1;
+  out->caps_lo = caps;
+  out->caps_hi = 0ULL;
+  out->max_user_low = VMM_LOW_KERNEL_CLONE_BASE;
+  return 0;
+}
+
 static const struct syscall_native_ops g_default_native_ops = {
     native_backend_clock_monotonic_us,
     native_backend_audio_tone,
     native_backend_audio_status,
     native_backend_container_self,
     native_backend_audio_pcm_play,
+    native_backend_query_caps,
 };
 
 void syscall_native_install_default_ops(void) {

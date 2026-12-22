@@ -433,7 +433,7 @@ oficial ou em CI provisionada.
   template para este playbook (Slice 3D).
 - `docs/operations/etapa-3-slice-3e-validation-playbook.md` —
   template para este playbook (Slice 3E).
-- `.windsurf/workflows/etapa-transition.md` — workflow usado para
+- `governance/workflows/` (transição de etapa) — workflow usado para
   fechar a Etapa 4 quando todas as fases passarem.
-- `.windsurf/workflows/cross-repo-contract-sync.md` — workflow
+- `governance/workflows/` (sincronização cross-repo) — workflow
   usado para coordenar com o sister `CapyUI` nas fases A e B.

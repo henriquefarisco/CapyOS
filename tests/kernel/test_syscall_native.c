@@ -62,6 +62,14 @@ static int fake_audio_pcm_play(uint32_t app_id, const uint8_t *wav_data,
   return 0;
 }
 
+static int fake_query_caps(struct capy_caps_info_abi *out) {
+  out->caps_lo = CAPY_CAP_VFS_STAT_LSEEK | CAPY_CAP_CONTAINER_V1 |
+                 CAPY_CAP_CLOCK_MONO_US;
+  out->caps_hi = 0ULL;
+  out->max_user_low = 0x04000000ULL;
+  return 0;
+}
+
 int test_syscall_native_run(void) {
   int failures = 0;
   struct process proc;
@@ -70,7 +78,7 @@ int test_syscall_native_run(void) {
   struct capy_container_info_abi cinfo;
   struct syscall_native_ops ops = {
       fake_clock_us, fake_audio_tone, fake_audio_status, fake_container_self,
-      fake_audio_pcm_play};
+      fake_audio_pcm_play, fake_query_caps};
   const struct syscall_native_ops *prev_ops = syscall_native_get_ops();
 
   printf("[test_syscall_native]\n");
@@ -149,6 +157,85 @@ int test_syscall_native_run(void) {
       printf("  FAIL: audio_pcm_play >2 MiB accepted\n");
       failures++;
     }
+  }
+
+  {
+    /* T01: capability query ABI, validation, intact buffer on error, fallback */
+    struct capy_caps_info_abi caps, sentinel;
+    memset(&caps, 0xA5, sizeof(caps));
+    caps.abi_version = CAPY_CAPS_ABI_VERSION;
+    caps.struct_size = (uint32_t)sizeof(caps);
+    caps.flags = 0u;
+    f.rdi = (uint64_t)(uintptr_t)&caps;
+    if (sys_query_caps(&f) != 0 || caps.syscall_count != SYSCALL_COUNT ||
+        !capy_has_cap(&caps, CAPY_CAP_CONTAINER_V1) ||
+        capy_has_cap(&caps, CAPY_CAP_MPROTECT_WX) ||
+        caps.max_user_low != 0x04000000ULL) {
+      printf("  FAIL: query_caps valid call failed\n");
+      failures++;
+    }
+
+    /* Smaller struct size rejected with buffer untouched. */
+    memset(&caps, 0x5A, sizeof(caps));
+    caps.abi_version = CAPY_CAPS_ABI_VERSION;
+    caps.struct_size = (uint32_t)(sizeof(caps) - 1u);
+    caps.flags = 0u;
+    sentinel = caps;
+    if (sys_query_caps(&f) != CAPY_ERR_BADSIZE ||
+        memcmp(&caps, &sentinel, sizeof(caps)) != 0) {
+      printf("  FAIL: query_caps short size check failed\n");
+      failures++;
+    }
+
+    /* Unknown ABI version rejected with buffer untouched. */
+    memset(&caps, 0x5A, sizeof(caps));
+    caps.abi_version = CAPY_CAPS_ABI_VERSION + 1u;
+    caps.struct_size = (uint32_t)sizeof(caps);
+    caps.flags = 0u;
+    sentinel = caps;
+    if (sys_query_caps(&f) != CAPY_ERR_NOSYS ||
+        memcmp(&caps, &sentinel, sizeof(caps)) != 0) {
+      printf("  FAIL: query_caps bad version check failed\n");
+      failures++;
+    }
+
+    /* Unknown flags rejected with buffer untouched. */
+    memset(&caps, 0x5A, sizeof(caps));
+    caps.abi_version = CAPY_CAPS_ABI_VERSION;
+    caps.struct_size = (uint32_t)sizeof(caps);
+    caps.flags = 1u;
+    sentinel = caps;
+    if (sys_query_caps(&f) != CAPY_ERR_FLAGS ||
+        memcmp(&caps, &sentinel, sizeof(caps)) != 0) {
+      printf("  FAIL: query_caps unknown flags check failed\n");
+      failures++;
+    }
+
+    /* NULL and kernel-half pointers rejected cleanly. */
+    f.rdi = 0u;
+    if (sys_query_caps(&f) != CAPY_ERR_FAULT) {
+      printf("  FAIL: query_caps NULL ptr accepted\n");
+      failures++;
+    }
+    f.rdi = 0xFFFF800000001000ULL;
+    if (sys_query_caps(&f) != CAPY_ERR_FAULT) {
+      printf("  FAIL: query_caps kernel ptr accepted\n");
+      failures++;
+    }
+
+    /* Absent backend (simulates old kernel / missing capability) fails closed. */
+    syscall_native_install_ops(NULL);
+    memset(&caps, 0, sizeof(caps));
+    caps.abi_version = CAPY_CAPS_ABI_VERSION;
+    caps.struct_size = (uint32_t)sizeof(caps);
+    f.rdi = (uint64_t)(uintptr_t)&caps;
+    if (sys_query_caps(&f) != CAPY_ERR_NOSYS ||
+        capy_has_cap(&caps, CAPY_CAP_VFS_STAT_LSEEK) ||
+        capy_has_cap(NULL, CAPY_CAP_VFS_STAT_LSEEK)) {
+      printf("  FAIL: query_caps absent-ops fallback failed\n");
+      failures++;
+    }
+    syscall_native_install_ops(&ops);
   }
 
   syscall_native_install_ops(NULL);

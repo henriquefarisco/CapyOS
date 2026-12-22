@@ -15,6 +15,7 @@
 #include "fs/capyfs.h"
 #include "fs/ramdisk.h"
 #include "fs/vfs.h"
+#include "kernel/system_browser_store.h"
 #include "services/update_agent.h"
 
 static void io_print(const struct x64_kernel_shell_runtime_io *io,
@@ -258,6 +259,12 @@ static int shell_bootstrap_filesystem(
   if (data_dev && ops->mount_encrypted_data_volume(data_dev) == 0) {
     struct boot_slot_disk_binding boot_binding = {0};
     *state->shell_persistent_storage = 1;
+    if (state->handoff &&
+        (state->handoff->disk_identity.flags &
+         BOOT_HANDOFF_DISK_IDENTITY_VALID) != 0u) {
+      system_browser_store_set_esp(state->handoff->disk_identity.esp_lba_start,
+                                   state->handoff->disk_identity.esp_lba_count);
+    }
     if (x64_storage_boot_provider_binding_from_handoff(
             state->handoff, &boot_binding) != 0)
       boot_binding = (struct boot_slot_disk_binding){0};

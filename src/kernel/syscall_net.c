@@ -100,6 +100,13 @@ int64_t sys_socket(struct syscall_frame *f) {
       !container_check_cap(proc->container_id, CONTAINER_CAP_NET)) {
     return -1;
   }
+  if (proc->uid != 0u) {
+    uint32_t open_socks = 0u;
+    for (int i = 0; i < PROCESS_FD_MAX; ++i) {
+      if (proc->fds[i].type == FD_TYPE_SOCKET) open_socks++;
+    }
+    if (open_socks >= SOCKET_MAX_PER_OWNER) return -1;
+  }
 
   int kernel_fd = g_net_ops->sock_create(domain, type, protocol);
   if (kernel_fd < 0) return -1;

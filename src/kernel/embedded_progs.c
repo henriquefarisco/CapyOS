@@ -145,11 +145,9 @@ static size_t capybrowse_size(void) {
 }
 #endif
 
-#if defined(CAPYOS_GFX_SMOKE) || defined(CAPYOS_DESKTOP_GRAPHICAL_BROWSER)
-/* Etapa 7 / Slice 7.2.2 (+ Slice 7.5 alpha.304): the capygfx blob is embedded
- * under EITHER gate (Makefile adds $(CAPYGFX_BLOB_OBJ) to CAPYOS64_OBJS when
- * CAPYOS_GFX_SMOKE OR CAPYOS_DESKTOP_GRAPHICAL_BROWSER is set), so its magic
- * symbols exist only then. Default + UNIT_TEST builds never see this. */
+#ifdef CAPYOS_GFX_SMOKE
+/* Etapa 7 / Slice 7.2.2: capygfx is embedded ONLY under CAPYOS_GFX_SMOKE.
+ * Production desktop builds stream /system/bin/capybrowser.elf from CapyFS v3. */
 extern const uint8_t _binary_capygfx_elf_start[];
 extern const uint8_t _binary_capygfx_elf_end[];
 
@@ -301,7 +299,7 @@ int embedded_progs_lookup(const char *path,
         return 0;
     }
 #endif
-#if defined(CAPYOS_GFX_SMOKE) || defined(CAPYOS_DESKTOP_GRAPHICAL_BROWSER)
+#ifdef CAPYOS_GFX_SMOKE
     if (prog_path_eq(path, "/bin/capygfx")) {
         *out_data = (const uint8_t *)capygfx_data();
         *out_size = capygfx_size();

@@ -107,9 +107,37 @@ static int bf_compose_url(char *buf, size_t cap, int is_https, const char *host,
   return (int)pos;
 }
 
-/* Static .bss scratch avoids placing 15+ KiB structs on the 64 KiB ring-3 stack. */
-static struct capy_http_response g_bf_wire_resp;
-static char g_bf_cookie_buf[HTTP_COOKIE_HEADER_MAX];
+/* P13: lazy per-context wire response and cookie scratch (no shared global
+ * overwritten across concurrent browser_fetch_ctx instances; off ring-3 stack). */
+static struct capy_http_response *bf_ensure_wire_resp(struct browser_fetch_ctx *ctx) {
+  if (!ctx) return NULL;
+  if (ctx->wire_resp) return (struct capy_http_response *)ctx->wire_resp;
+#if BF_HOST_BUILD
+  ctx->wire_resp = calloc(1u, sizeof(struct capy_http_response));
+#else
+  {
+    void *p = capy_mmap(NULL, sizeof(struct capy_http_response),
+                        CAPY_PROT_READ | CAPY_PROT_WRITE, 0u);
+    if (p && p != (void *)-1) ctx->wire_resp = p;
+  }
+#endif
+  return (struct capy_http_response *)ctx->wire_resp;
+}
+
+static char *bf_ensure_cookie_buf(struct browser_fetch_ctx *ctx) {
+  if (!ctx) return NULL;
+  if (ctx->cookie_buf) return ctx->cookie_buf;
+#if BF_HOST_BUILD
+  ctx->cookie_buf = (char *)calloc(1u, HTTP_COOKIE_HEADER_MAX);
+#else
+  {
+    void *p = capy_mmap(NULL, HTTP_COOKIE_HEADER_MAX,
+                        CAPY_PROT_READ | CAPY_PROT_WRITE, 0u);
+    if (p && p != (void *)-1) ctx->cookie_buf = (char *)p;
+  }
+#endif
+  return ctx->cookie_buf;
+}
 
 static int bf_build_origin(const char *url, char *out, size_t cap) {
   struct capy_url_parts u;
@@ -165,11 +193,12 @@ static const char *bf_prepare_req_hdrs(struct browser_fetch_ctx *ctx,
       (!same_site && ctx->privacy_mode == HTTP_PRIVACY_STRICT)) {
     ctx->privacy.third_party_cookies_blocked++;
   } else {
-    size_t clen = http_cookie_jar_header_ex(
+    char *cbuf = bf_ensure_cookie_buf(ctx);
+    size_t clen = cbuf ? http_cookie_jar_header_ex(
         &ctx->session.jar, u->host, u->path[0] ? u->path : "/", u->is_https,
-        same_site, is_top_nav && !is_post, 0, now, g_bf_cookie_buf,
-        sizeof(g_bf_cookie_buf));
-    if (clen > 0u) cookie_hdr = g_bf_cookie_buf;
+        same_site, is_top_nav && !is_post, 0, now, cbuf,
+        HTTP_COOKIE_HEADER_MAX) : 0u;
+    if (clen > 0u) cookie_hdr = cbuf;
     else if (!same_site) ctx->privacy.third_party_cookies_blocked++;
   }
   if (ctx->page_url[0] != '\0') {
@@ -362,34 +391,38 @@ static int browser_fetch_real_transport(const struct http_request *req,
                                    ctx->last_now);
 
   if (!browser_fetch_ensure_body(ctx)) return -1;
-#ifdef CAPYOS_HTTP_CLIENT_EX
   {
-    struct capy_http_request_opts opts;
-    opts.method = "GET";
-    opts.headers = chs;
-    opts.header_count = n;
-    opts.body = NULL;
-    opts.body_len = 0u;
-    opts.content_type = NULL;
-    opts.user_agent = "Mozilla/5.0 (X11; CapyOS) CapyBrowser/1.0";
-    opts.accept_gzip = 1;
-    opts.privacy_headers = 1;
-    opts.cookie_header = cookie_hdr;
-    if (capy_http_exchange(url, &opts, ctx->fetch_body,
-                           ctx->fetch_body_cap, &g_bf_wire_resp) != 0)
+    struct capy_http_response *wresp = bf_ensure_wire_resp(ctx);
+    if (!wresp) return -1;
+#ifdef CAPYOS_HTTP_CLIENT_EX
+    {
+      struct capy_http_request_opts opts;
+      opts.method = "GET";
+      opts.headers = chs;
+      opts.header_count = n;
+      opts.body = NULL;
+      opts.body_len = 0u;
+      opts.content_type = NULL;
+      opts.user_agent = "Mozilla/5.0 (X11; CapyOS) CapyBrowser/1.0";
+      opts.accept_gzip = 1;
+      opts.privacy_headers = 1;
+      opts.cookie_header = cookie_hdr;
+      if (capy_http_exchange(url, &opts, ctx->fetch_body,
+                             ctx->fetch_body_cap, wresp) != 0)
+        return -1;
+    }
+#else
+    (void)cookie_hdr;
+    if (capy_http_get_with_headers(url, chs, n, ctx->fetch_body,
+                                   ctx->fetch_body_cap, wresp) != 0)
+      return -1;
+#endif
+    (void)bf_copy_field(ctx->last_content_disposition,
+                        sizeof(ctx->last_content_disposition),
+                        wresp->content_disposition);
+    if (browser_fetch_map_wire_response(wresp, ctx->fetch_body, resp) != 0)
       return -1;
   }
-#else
-  (void)cookie_hdr;
-  if (capy_http_get_with_headers(url, chs, n, ctx->fetch_body,
-                                 ctx->fetch_body_cap, &g_bf_wire_resp) != 0)
-    return -1;
-#endif
-  (void)bf_copy_field(ctx->last_content_disposition,
-                      sizeof(ctx->last_content_disposition),
-                      g_bf_wire_resp.content_disposition);
-  if (browser_fetch_map_wire_response(&g_bf_wire_resp, ctx->fetch_body, resp) != 0)
-    return -1;
   /* http_session_fetch already collects Set-Cookie on network redirects. */
   return 0;
 }
@@ -599,16 +632,19 @@ static int bf_exchange(struct browser_fetch_ctx *ctx, const char *url,
     opts.accept_gzip = 1;
     opts.privacy_headers = 1;
     opts.cookie_header = cookie_hdr;
-    if (!browser_fetch_ensure_body(ctx)) return HTTP_CACHE_RESULT_ERROR;
-    if (capy_http_exchange(url, &opts, ctx->fetch_body,
-                           ctx->fetch_body_cap, &g_bf_wire_resp) != 0)
-      return HTTP_CACHE_RESULT_ERROR;
+    {
+      struct capy_http_response *wresp = bf_ensure_wire_resp(ctx);
+      if (!wresp || !browser_fetch_ensure_body(ctx)) return HTTP_CACHE_RESULT_ERROR;
+      if (capy_http_exchange(url, &opts, ctx->fetch_body,
+                             ctx->fetch_body_cap, wresp) != 0)
+        return HTTP_CACHE_RESULT_ERROR;
+      (void)bf_copy_field(ctx->last_content_disposition,
+                          sizeof(ctx->last_content_disposition),
+                          wresp->content_disposition);
+      if (browser_fetch_map_wire_response(wresp, ctx->fetch_body, resp) != 0)
+        return HTTP_CACHE_RESULT_ERROR;
+    }
   }
-  (void)bf_copy_field(ctx->last_content_disposition,
-                      sizeof(ctx->last_content_disposition),
-                      g_bf_wire_resp.content_disposition);
-  if (browser_fetch_map_wire_response(&g_bf_wire_resp, ctx->fetch_body, resp) != 0)
-    return HTTP_CACHE_RESULT_ERROR;
   if (is_top_nav || browser_fetch_same_origin(ctx->page_url, url))
     (void)http_cookie_jar_set_from_response(&ctx->session.jar, u.host, u.path,
                                             resp, now);
@@ -698,22 +734,26 @@ int browser_fetch_stream(struct browser_fetch_ctx *ctx, const char *url,
     opts.accept_gzip = 0;
     opts.privacy_headers = 1;
     opts.cookie_header = cookie_hdr;
-    if (capy_http_download_stream(url, &opts, on_chunk, chunk_ctx,
-                                  &g_bf_wire_resp) != 0)
-      return HTTP_CACHE_RESULT_ERROR;
-  }
-  (void)bf_copy_field(ctx->last_content_disposition,
-                      sizeof(ctx->last_content_disposition),
-                      g_bf_wire_resp.content_disposition);
-  if (browser_fetch_map_wire_response(&g_bf_wire_resp, NULL, resp) != 0) {
-    resp->status_code = g_bf_wire_resp.status_code;
-    resp->body = NULL;
-    resp->body_len = g_bf_wire_resp.body_len;
-    resp->content_length = g_bf_wire_resp.content_length;
-    resp->truncated = g_bf_wire_resp.truncated ? 1 : 0;
-    if (g_bf_wire_resp.location[0])
-      (void)bf_copy_field(resp->location, sizeof(resp->location),
-                          g_bf_wire_resp.location);
+    {
+      struct capy_http_response *wresp = bf_ensure_wire_resp(ctx);
+      if (!wresp) return HTTP_CACHE_RESULT_ERROR;
+      if (capy_http_download_stream(url, &opts, on_chunk, chunk_ctx,
+                                    wresp) != 0)
+        return HTTP_CACHE_RESULT_ERROR;
+      (void)bf_copy_field(ctx->last_content_disposition,
+                          sizeof(ctx->last_content_disposition),
+                          wresp->content_disposition);
+      if (browser_fetch_map_wire_response(wresp, NULL, resp) != 0) {
+        resp->status_code = wresp->status_code;
+        resp->body = NULL;
+        resp->body_len = wresp->body_len;
+        resp->content_length = wresp->content_length;
+        resp->truncated = wresp->truncated ? 1 : 0;
+        if (wresp->location[0])
+          (void)bf_copy_field(resp->location, sizeof(resp->location),
+                              wresp->location);
+      }
+    }
   }
   return HTTP_CACHE_RESULT_MISS_FETCHED;
 #else

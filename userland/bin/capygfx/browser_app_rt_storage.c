@@ -15,16 +15,25 @@
 #define RTS_HOST_BUILD 0
 #endif
 
-#define RT_STORAGE_ORIGINS 32u
+#define RT_STORAGE_ORIGINS 64u
 #define RT_STORAGE_ORIGIN_MAX 272u
-#define RT_STORAGE_KEYS 128u
+#define RT_STORAGE_KEYS 256u
 #define RT_STORAGE_KEY_MAX 48u
 #define RT_STORAGE_VAL_MAX 2048u
 #define RT_STORAGE_FILE "/home/admin/.config/capybrowser/storage.dat"
+#define RT_STORAGE_TMP  "/home/admin/.config/capybrowser/storage.dat.tmp"
 #define RT_COOKIES_FILE "/home/admin/.config/capybrowser/cookies.dat"
+#define RT_COOKIES_TMP  "/home/admin/.config/capybrowser/cookies.dat.tmp"
+#define RT_STORAGE_MAGIC "CPYS1\n"
+
+#define RTS_OK          0
+#define RTS_ERR_QUOTA   (-1)
+#define RTS_ERR_PRIVATE (-2)
+#define RTS_ERR_INVAL   (-3)
 
 struct rt_kv {
   uint8_t used;
+  uint32_t context_id; /* 0 = localStorage (shared per origin) */
   char key[RT_STORAGE_KEY_MAX];
   char val[RT_STORAGE_VAL_MAX];
 };
@@ -32,8 +41,8 @@ struct rt_kv {
 struct rt_origin_store {
   uint8_t used;
   char origin[RT_STORAGE_ORIGIN_MAX];
-  struct rt_kv local[RT_STORAGE_KEYS];
-  struct rt_kv session[RT_STORAGE_KEYS];
+  struct rt_kv *local;
+  struct rt_kv *session;
 };
 
 static struct rt_origin_store *g_stores;
@@ -70,6 +79,23 @@ static size_t rts_strlen(const char *s) {
   return n;
 }
 
+static struct rt_kv *rts_ensure_tbl(struct rt_origin_store *st, int is_session) {
+  struct rt_kv **slot;
+  if (!st) return NULL;
+  slot = is_session ? &st->session : &st->local;
+  if (*slot) return *slot;
+#if RTS_HOST_BUILD
+  *slot = (struct rt_kv *)calloc(RT_STORAGE_KEYS, sizeof(struct rt_kv));
+#else
+  {
+    void *p = capy_mmap(NULL, RT_STORAGE_KEYS * sizeof(struct rt_kv),
+                        CAPY_PROT_READ | CAPY_PROT_WRITE, 0u);
+    if (p && p != (void *)-1) *slot = (struct rt_kv *)p;
+  }
+#endif
+  return *slot;
+}
+
 static struct rt_origin_store *rts_ensure_stores(void) {
   if (g_stores) return g_stores;
 #if RTS_HOST_BUILD
@@ -102,6 +128,10 @@ void browser_rt_storage_load_disk(void) {
     }
     (void)capy_close(fd);
     buf[len] = '\0';
+    if (len >= 6u && buf[0] == 'C' && buf[1] == 'P' && buf[2] == 'Y' &&
+        buf[3] == 'S' && buf[4] == '1' && buf[5] == '\n') {
+      pos = 6u; /* P16 versioned format header */
+    }
     while (pos < len) {
       char *origin = g_storage_parse_origin;
       char *key = g_storage_parse_key;
@@ -148,12 +178,15 @@ void browser_rt_storage_load_disk(void) {
         }
       }
       if (s < RT_STORAGE_ORIGINS) {
-        for (k = 0u; k < RT_STORAGE_KEYS; ++k) {
-          if (!g_stores[s].local[k].used) {
-            g_stores[s].local[k].used = 1u;
-            rts_copy(g_stores[s].local[k].key, RT_STORAGE_KEY_MAX, key);
-            rts_copy(g_stores[s].local[k].val, RT_STORAGE_VAL_MAX, val);
-            break;
+        struct rt_kv *tbl = rts_ensure_tbl(&g_stores[s], 0);
+        if (tbl) {
+          for (k = 0u; k < RT_STORAGE_KEYS; ++k) {
+            if (!tbl[k].used) {
+              tbl[k].used = 1u;
+              rts_copy(tbl[k].key, RT_STORAGE_KEY_MAX, key);
+              rts_copy(tbl[k].val, RT_STORAGE_VAL_MAX, val);
+              break;
+            }
           }
         }
       }
@@ -168,8 +201,12 @@ static void rts_save_disk(int privacy_strict) {
   size_t pos = 0u, s, k;
   int fd;
   if (!g_stores || privacy_strict) return;
+  {
+    static const char magic[] = RT_STORAGE_MAGIC;
+    for (size_t m = 0u; m + 1u < sizeof(magic); ++m) buf[pos++] = magic[m];
+  }
   for (s = 0u; s < RT_STORAGE_ORIGINS; ++s) {
-    if (!g_stores[s].used) continue;
+    if (!g_stores[s].used || !g_stores[s].local) continue;
     for (k = 0u; k < RT_STORAGE_KEYS; ++k) {
       size_t ol, kl, vl, i;
       if (!g_stores[s].local[k].used) continue;
@@ -188,10 +225,13 @@ static void rts_save_disk(int privacy_strict) {
       buf[pos++] = '\n';
     }
   }
-  fd = capy_open(RT_STORAGE_FILE, CAPY_O_WRONLY | CAPY_O_CREAT | CAPY_O_TRUNC);
+  fd = capy_open(RT_STORAGE_TMP, CAPY_O_WRONLY | CAPY_O_CREAT | CAPY_O_TRUNC);
   if (fd >= 0) {
-    if (pos > 0u) (void)capy_write(fd, buf, pos);
+    long ok = 1;
+    if (pos > 0u) ok = (capy_write(fd, buf, pos) == (long)pos);
     (void)capy_close(fd);
+    if (ok) (void)capy_rename(RT_STORAGE_TMP, RT_STORAGE_FILE);
+    else (void)capy_unlink(RT_STORAGE_TMP);
   }
 #else
   (void)privacy_strict;
@@ -215,15 +255,18 @@ static struct rt_origin_store *rts_get_store(const char *origin, int create) {
   return NULL;
 }
 
-int browser_rt_storage_get(const char *origin, int is_session, const char *key,
-                           char *out_val, size_t out_cap) {
+int browser_rt_storage_get_ctx(const char *origin, uint32_t context_id,
+                               int is_session, const char *key,
+                               char *out_val, size_t out_cap) {
   struct rt_origin_store *st = rts_get_store(origin, 0);
   struct rt_kv *tbl;
   size_t i;
+  uint32_t cid = is_session ? context_id : 0u;
   if (!st || !key || !out_val || out_cap == 0u) return 0;
   tbl = is_session ? st->session : st->local;
+  if (!tbl) return 0;
   for (i = 0u; i < RT_STORAGE_KEYS; ++i) {
-    if (tbl[i].used && rts_eq(tbl[i].key, key)) {
+    if (tbl[i].used && tbl[i].context_id == cid && rts_eq(tbl[i].key, key)) {
       rts_copy(out_val, out_cap, tbl[i].val);
       return 1;
     }
@@ -231,28 +274,49 @@ int browser_rt_storage_get(const char *origin, int is_session, const char *key,
   return 0;
 }
 
-void browser_rt_storage_set(const char *origin, int is_session,
-                            int privacy_strict, const char *key,
-                            const char *val) {
-  struct rt_origin_store *st = rts_get_store(origin, 1);
+int browser_rt_storage_get(const char *origin, int is_session, const char *key,
+                           char *out_val, size_t out_cap) {
+  return browser_rt_storage_get_ctx(origin, 0u, is_session, key, out_val, out_cap);
+}
+
+int browser_rt_storage_set_ex(const char *origin, uint32_t context_id,
+                              int is_session, int privacy_strict,
+                              const char *key, const char *val) {
+  struct rt_origin_store *st;
   struct rt_kv *tbl;
   size_t i, empty = RT_STORAGE_KEYS;
-  if (!st || !key || !val) return;
-  tbl = is_session ? st->session : st->local;
+  uint32_t cid = is_session ? context_id : 0u;
+  if (!origin || !origin[0] || !key || !key[0] || !val) return RTS_ERR_INVAL;
+  if (rts_strlen(key) >= RT_STORAGE_KEY_MAX ||
+      rts_strlen(val) >= RT_STORAGE_VAL_MAX) return RTS_ERR_QUOTA;
+  st = rts_get_store(origin, 1);
+  if (!st) return RTS_ERR_QUOTA; /* never evict/overwrite slot 0 */
+  tbl = rts_ensure_tbl(st, is_session);
+  if (!tbl) return RTS_ERR_QUOTA;
   for (i = 0u; i < RT_STORAGE_KEYS; ++i) {
-    if (tbl[i].used && rts_eq(tbl[i].key, key)) {
+    if (tbl[i].used && tbl[i].context_id == cid && rts_eq(tbl[i].key, key)) {
       rts_copy(tbl[i].val, RT_STORAGE_VAL_MAX, val);
-      if (!is_session) rts_save_disk(privacy_strict);
-      return;
+      if (!is_session && !privacy_strict) rts_save_disk(privacy_strict);
+      return RTS_OK;
     }
     if (!tbl[i].used && empty == RT_STORAGE_KEYS) empty = i;
   }
   if (empty < RT_STORAGE_KEYS) {
     tbl[empty].used = 1u;
+    tbl[empty].context_id = cid;
     rts_copy(tbl[empty].key, RT_STORAGE_KEY_MAX, key);
     rts_copy(tbl[empty].val, RT_STORAGE_VAL_MAX, val);
-    if (!is_session) rts_save_disk(privacy_strict);
+    if (!is_session && !privacy_strict) rts_save_disk(privacy_strict);
+    return RTS_OK;
   }
+  return RTS_ERR_QUOTA;
+}
+
+void browser_rt_storage_set(const char *origin, int is_session,
+                            int privacy_strict, const char *key,
+                            const char *val) {
+  (void)browser_rt_storage_set_ex(origin, 0u, is_session, privacy_strict,
+                                  key, val);
 }
 
 void browser_rt_storage_del(const char *origin, int is_session,
@@ -262,6 +326,7 @@ void browser_rt_storage_del(const char *origin, int is_session,
   size_t i;
   if (!st || !key) return;
   tbl = is_session ? st->session : st->local;
+  if (!tbl) return;
   for (i = 0u; i < RT_STORAGE_KEYS; ++i) {
     if (tbl[i].used && rts_eq(tbl[i].key, key)) {
       tbl[i].used = 0u;
@@ -278,6 +343,7 @@ void browser_rt_storage_clr(const char *origin, int is_session,
   size_t i;
   if (!st) return;
   tbl = is_session ? st->session : st->local;
+  if (!tbl) return;
   for (i = 0u; i < RT_STORAGE_KEYS; ++i) tbl[i].used = 0u;
   if (!is_session) rts_save_disk(privacy_strict);
 }
@@ -312,10 +378,13 @@ void browser_rt_cookies_save_disk(const struct http_cookie_jar *jar,
   int fd;
   if (!jar || privacy_strict) return;
   len = http_cookie_jar_serialize(jar, now, buf, sizeof(g_storage_io_buf));
-  fd = capy_open(RT_COOKIES_FILE, CAPY_O_WRONLY | CAPY_O_CREAT | CAPY_O_TRUNC);
+  fd = capy_open(RT_COOKIES_TMP, CAPY_O_WRONLY | CAPY_O_CREAT | CAPY_O_TRUNC);
   if (fd >= 0) {
-    if (len > 0u) (void)capy_write(fd, buf, len);
+    long ok = 1;
+    if (len > 0u) ok = (capy_write(fd, buf, len) == (long)len);
     (void)capy_close(fd);
+    if (ok) (void)capy_rename(RT_COOKIES_TMP, RT_COOKIES_FILE);
+    else (void)capy_unlink(RT_COOKIES_TMP);
   }
 #else
   (void)jar;

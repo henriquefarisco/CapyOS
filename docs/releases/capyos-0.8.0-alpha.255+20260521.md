@@ -80,8 +80,8 @@ outros tests anteriores).
   operacional para prevenir reincidência.
 - `docs/plans/STATUS.md`, `docs/plans/active/capyos-master-plan.md`,
   `docs/reference/integration/compatibility-matrix.md`, README,
-  `.windsurf/rules/00-project-authority.md`, `.windsurf/README.md`,
-  `.windsurf/skills/capyos-{whatis,project-map}/SKILL.md`:
+  regras de autoridade do projeto e índice de governança,
+  referências internas de escopo e mapa do projeto:
   versão bumped 254 → 255 e narrativa de Fase A reescrita.
 
 ## Pendência crítica documentada (não resolvida nesta sessão)

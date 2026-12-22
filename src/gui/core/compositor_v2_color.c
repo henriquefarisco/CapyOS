@@ -537,7 +537,7 @@ void comp2_blit_glass_window_body(struct gui_window *win,
     corner_r = 0u;
 
   int use_glass =
-      win->focused &&
+      (win->focused || !win->decorated) &&
       (win->glass_style == CAPY_GLASS_LIGHT ||
        win->glass_style == CAPY_GLASS_DARK) &&
       !t2->reduce_transparency && !t2->max_performance &&

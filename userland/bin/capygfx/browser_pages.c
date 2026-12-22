@@ -127,7 +127,7 @@ static size_t bp_render_start(char *buf, size_t cap,
                 "Motor nativo CapyOS · HTTPS/TLS 1.2 · CapyJS 2.0 · Proteção ativa");
   }
   p = bp_puts(buf, cap, p,
-              "</p></div></div><span class=\"pill\">v1.0</span></div>"
+              "</p></div></div><span class=\"pill\">0.8.0-alpha</span></div>"
               "<form class=\"search\" action=\"");
   p = bp_puts_html(buf, cap, p, g_search_action);
   p = bp_puts(buf, cap, p,

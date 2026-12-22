@@ -48,6 +48,13 @@ int browser_forms_key(struct browser_form_state *st, struct capy_dom_doc *dom,
                       char *out_post_body, size_t out_post_cap,
                       int *out_is_post);
 
+/* Insert a committed UTF-8 sequence (e.g. from IME dead-key composition) into
+ * the currently focused form control without splitting multibyte characters.
+ * Returns 1 if inserted (redraw needed), 0 if ignored/full/unfocused. */
+int browser_forms_insert_utf8(struct browser_form_state *st,
+                              struct capy_dom_doc *dom,
+                              const char *utf8, size_t len);
+
 /* Overflow menu popover (anchored under toolbar kebab button). */
 void browser_menu_draw(uint32_t *pixels, uint32_t width, uint32_t height,
                        uint32_t anchor_right_x, uint32_t anchor_y,

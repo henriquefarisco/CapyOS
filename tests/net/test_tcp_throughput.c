@@ -194,6 +194,111 @@ int main(void) {
   CHECK(tcp_is_healthy_idle(cid) == 0, "CLOSE_WAIT connection rejected from idle pool");
 
   tcp_close(cid);
+
+  /* P12b-1: listener spawns independent child slots without mutating listener. */
+  {
+    int lid = tcp_listen(local_ip, 8080u, 9);
+    uint32_t c1_ip = 0x0A000231u, c2_ip = 0x0A000232u, rip = 0u, rip2 = 0u;
+    uint16_t rport = 0u;
+    int ch1, ch2, c1_cid;
+    uint32_t iss1, iss2;
+    size_t lsyn, lack, ldata;
+    uint8_t hello[5] = {'h', 'e', 'l', 'l', 'o'}, rx[8];
+    g_tx_count = 0u;
+    CHECK(lid >= 0 && tcp_connection_state(lid) == TCP_STATE_LISTEN, "tcp_listen enters LISTEN");
+    CHECK(tcp_accept_ready(lid) == 0 && tcp_accept(lid, &rip, &rport) < 0, "empty listen queue");
+    lsyn = build_peer_seg(pkt, c1_ip, local_ip, 41001u, 8080u, 1000u, 0u,
+                          TCP_FLAG_SYN, 4096u, NULL, 0, NULL, 0);
+    tcp_receive_segment(c1_ip, local_ip, pkt, lsyn);
+    CHECK(tcp_connection_state(lid) == TCP_STATE_LISTEN, "listener remains LISTEN after SYN 1");
+    CHECK(g_tx_count == 1u && (g_tx[0].data[13] & (TCP_FLAG_SYN | TCP_FLAG_ACK)) == (TCP_FLAG_SYN | TCP_FLAG_ACK), "SYN-ACK 1 sent");
+    iss1 = be32(g_tx[0].data + 4);
+    lsyn = build_peer_seg(pkt, c2_ip, local_ip, 41002u, 8080u, 2000u, 0u,
+                          TCP_FLAG_SYN, 4096u, NULL, 0, NULL, 0);
+    tcp_receive_segment(c2_ip, local_ip, pkt, lsyn);
+    CHECK(g_tx_count == 2u, "SYN-ACK 2 sent");
+    iss2 = be32(g_tx[1].data + 4);
+    lack = build_peer_seg(pkt, c1_ip, local_ip, 41001u, 8080u, 1001u, iss1 + 1u,
+                          TCP_FLAG_ACK, 4096u, NULL, 0, NULL, 0);
+    tcp_receive_segment(c1_ip, local_ip, pkt, lack);
+    lack = build_peer_seg(pkt, c2_ip, local_ip, 41002u, 8080u, 2001u, iss2 + 1u,
+                          TCP_FLAG_ACK, 4096u, NULL, 0, NULL, 0);
+    tcp_receive_segment(c2_ip, local_ip, pkt, lack);
+    CHECK(tcp_accept_ready(lid) == 1, "listener reports accept ready");
+    ch1 = tcp_accept(lid, &rip, &rport);
+    CHECK(ch1 >= 0 && ch1 != lid, "accepted child 1 distinct from listener");
+    ch2 = tcp_accept(lid, &rip2, &rport);
+    CHECK(ch2 >= 0 && ch2 != lid && ch2 != ch1, "accepted child 2 distinct from listener and child 1");
+    CHECK((rip == c1_ip && rip2 == c2_ip) || (rip == c2_ip && rip2 == c1_ip), "both peers accepted");
+    CHECK(tcp_accept_ready(lid) == 0, "accept queue drained");
+    ldata = build_peer_seg(pkt, c1_ip, local_ip, 41001u, 8080u, 1001u, iss1 + 1u,
+                           TCP_FLAG_ACK, 4096u, NULL, 0, hello, 5u);
+    tcp_receive_segment(c1_ip, local_ip, pkt, ldata);
+    c1_cid = (rip == c1_ip) ? ch1 : ch2;
+    CHECK(tcp_recv(c1_cid, rx, sizeof(rx)) == 5 && memcmp(rx, hello, 5u) == 0,
+          "accepted child receives exact client payload");
+    tcp_close(ch1);
+    tcp_close(ch2);
+    tcp_close(lid);
+  }
+
+  /* P12b-2a: 32 concurrent TCP connections against one listener. */
+  {
+    int lid = tcp_listen(local_ip, 9090u, 10);
+    int ch[32];
+    uint32_t iss[32];
+    uint32_t ip_map[32];
+    CHECK(lid >= 0, "32x listener opened");
+    for (uint32_t k = 0u; k < 32u; ++k) {
+      uint32_t cip = 0x0A000301u + k;
+      uint16_t cp = (uint16_t)(42000u + k);
+      size_t ls, la;
+      g_tx_count = 0u;
+      ls = build_peer_seg(pkt, cip, local_ip, cp, 9090u, 5000u + k * 10u, 0u,
+                          TCP_FLAG_SYN, 4096u, NULL, 0, NULL, 0);
+      tcp_receive_segment(cip, local_ip, pkt, ls);
+      CHECK(g_tx_count == 1u &&
+                (g_tx[0].data[13] & (TCP_FLAG_SYN | TCP_FLAG_ACK)) ==
+                    (TCP_FLAG_SYN | TCP_FLAG_ACK),
+            "32x SYN-ACK emitted");
+      iss[k] = be32(g_tx[0].data + 4);
+      la = build_peer_seg(pkt, cip, local_ip, cp, 9090u, 5001u + k * 10u,
+                          iss[k] + 1u, TCP_FLAG_ACK, 4096u, NULL, 0, NULL, 0);
+      tcp_receive_segment(cip, local_ip, pkt, la);
+    }
+    for (uint32_t k = 0u; k < 32u; ++k) {
+      uint32_t rip = 0u;
+      uint16_t rp = 0u;
+      ch[k] = tcp_accept(lid, &rip, &rp);
+      ip_map[k] = rip;
+      CHECK(ch[k] >= 0 && ch[k] != lid, "32x child accepted");
+    }
+    CHECK(tcp_accept_ready(lid) == 0, "32x accept queue empty");
+    for (uint32_t k = 0u; k < 32u; ++k) {
+      uint32_t cip = 0x0A000301u + k;
+      uint16_t cp = (uint16_t)(42000u + k);
+      uint8_t msg[8], rx[16];
+      size_t ld;
+      int target = -1;
+      for (int b = 0; b < 8; ++b) msg[b] = (uint8_t)(0x41u + ((k + (uint32_t)b) % 26u));
+      ld = build_peer_seg(pkt, cip, local_ip, cp, 9090u, 5001u + k * 10u,
+                          iss[k] + 1u, TCP_FLAG_ACK, 4096u, NULL, 0, msg, 8u);
+      tcp_receive_segment(cip, local_ip, pkt, ld);
+      for (uint32_t j = 0u; j < 32u; ++j) {
+        if (ip_map[j] == cip) { target = ch[j]; break; }
+      }
+      CHECK(target >= 0 && tcp_recv(target, rx, sizeof(rx)) == 8 &&
+                memcmp(rx, msg, 8u) == 0,
+            "32x payload isolated per connection");
+    }
+    CHECK(tcp_send_window_ack(-1) == -1, "window ack rejects negative conn id");
+    CHECK(tcp_send_window_ack(ch[0]) == 0, "window ack succeeds on established conn");
+    for (uint32_t k = 0u; k < 32u; ++k) tcp_close(ch[k]);
+    CHECK(tcp_connection_state(ch[0]) == TCP_STATE_FIN_WAIT_1, "closed conn enters FIN_WAIT_1");
+    for (int t = 0; t < 31; ++t) tcp_timer_tick();
+    CHECK(tcp_connection_state(ch[0]) == TCP_STATE_CLOSED, "stale FIN_WAIT_1 reaped by tcp_timer_tick");
+    tcp_close(lid);
+  }
   if (g_failures == 0) printf("[PASS] test_tcp_throughput\n");
   return g_failures;
 }

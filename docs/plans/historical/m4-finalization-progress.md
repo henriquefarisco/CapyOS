@@ -1,7 +1,7 @@
 # M4 Finalization Progress (Tudo + telemetria)
 
 Working notes for the multi-session M4.1-M4.5 delivery plan
-(`/Users/t808981/.windsurf/plans/m4-finalization-tudo-telemetria-ab84ad.md`).
+(registro histórico interno consolidado em `docs/plans/historical/`).
 
 ## Phase 0 - Observability (DONE)
 

@@ -1308,6 +1308,18 @@ a latência física e a carga hostil prolongada com isolamento por contêiner.
 - [ ] `capyos64.bin` enxuto com `/system/bin/capybrowser.elf` e `/system/share/fonts/noto_sans.bin` carregados do `CapyFS v3` cifrado em containers `capy-container-v1`; carga ELF > 20 MiB, `vmm_map_page` > `0x04000000` e `capy_mmap` validados.
 - [ ] Paridade visual e funcional (`compare_firefox_capy.py` em VM `>= 2048 MiB` RAM + VMware + UEFI + E1000) aprovada no Acid Web Test, Google (com imagens), Bing, YouTube & outros sites de vídeo (layout + vídeo/áudio em streaming > 11 s), Facebook, fluxo OAuth/cookies/CORS persistente e fluxo de edição rica estilo Office online (`contentEditable`, Range/Selection, clipboard, Canvas 2D, SVG).
 
+### Checkpoint de Estabilização Pré-Commit (2026-12-21)
+
+Antes do próximo commit coordenado, foram corrigidos e verificados (sem stage/commit) 7 defeitos de estabilidade e UX:
+
+1. **CapyAI (execução garantida):** `capyai_model_route.c` retorna `0` quando `capyai_fg_infer()` falha, permitindo fallback transparente para o planner nativo `capy-ai-core` (`capyai_plan()`). Validado em host (`test_capyai_model_route`), CLI (`capyai listar arquivos`) e app gráfico (print `docs/screenshots/CapyUI/aguas-2.0/capyai-action.png`).
+2. **Rede / DHCP / TCP:** serialização `g_poll_busy` e `g_dhcp_busy` em `stack.c`, preservação do ARP em renovação idêntica, fallback `siaddr` quando opção 54 falta, `net-mode dhcp` com timeout de `6000 ms`, drenagem periódica RX (`E1000` descartando `desc->errors`) e GC de conexões `FIN_WAIT_1`/`FIN_WAIT_2`/`CLOSING`/`LAST_ACK`/`TIME_WAIT` em `tcp_timer_tick()` chamado por `networkd`. Validado em host (`test_net_dhcp_wire`, `test_tcp_throughput`) e QEMU (`terminal-dhcp.png`: lease `10.0.2.15`, `drop=0`).
+3. **Desligamento ACPI / SMP / VMware:** `acpi_shutdown()`/`acpi_reboot()` executam `cli` + `smp_halt_other_cpus()` (INIT IPI nos APs), `parse_s5_from_dsdt()` lê `SLP_TYPa` e `SLP_TYPb`, aguarda transição S5 e evita portas `0x604`/`0xB004` em VMware (`CPUID 0x40000000`). Validado em QEMU (`shutdown-off` -> `rc=0`) e boot descartável VMware 2 GiB/4 vCPUs (`7.59 s`, `0` falhas em `vmware.log`; S5 interativo via UI no VMware permanece pendente).
+4. **Menu de contexto Águas do Brasil:** `context_menu.c` estilizado com cantos `r=12`, largura `204 px`, ícones vetoriais, `Noto Sans` e realce claro/escuro (preservando caminho clássico nos testes legados). Validado em `test_overlay_damage` e `context-menu-aguas.png`.
+5. **Áudio sob múltiplos apps:** buffer IRQ dedicado em `audio_service.c`, fast-path `g_active_astreams` em `audio_stream_client.c`, publicação de snapshot condicionada a progresso/refill, tolerância a até 3 falhas transitórias consecutivas de `refill_fragment` e `quantum_ticks=4` para `audio-pump`. Validado em `test_audio_low_latency` e captura `hda.wav` QEMU (`352341` frames, `48 kHz`, `peak=13301`).
+6. **Resize sem tela escura:** `compositor_resize_window()` preserva os pixels sobrepostos da superfície anterior e `CAPY_GFX_EV_RESIZE` em `browser_app_input.c` realiza reflow sem re-parsear/re-baixar/re-executar scripts nem derrubar o app em erros transitórios. Validado em `test_compositor_events` e `browser-resize-loading.png` / `browser-resize-loaded.png`.
+7. **Dock hover contínuo:** `DOCK_GAP` `8 → 12`, `DOCK_DIVIDER_GAP` `12 → 16`, `DOCK_PAD_X` `16 → 18`, `radius` `116 → 140` e `dock_hover_slot_at()` escolhendo o ícone mais próximo dentro da barra (zero snap-back nos vãos). Validado em `CapyUI validate` e `dock-hover-gap.png`.
+
 ---
 
 ## 20. Etapa 17 — Plataforma 1.0 Hardening, Segurança Total e Certificação de Hardware

@@ -2,6 +2,7 @@
 #include "memory/pmm.h"
 #include "memory/kmem.h"
 #include "memory/internal/vmm_internal.h"
+#include "memory/vmm_protect.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -56,7 +57,9 @@ struct vmm_stats vmm_global_stats;
  *      aponta para PD, mas firmware huges de 1 GiB tem HUGE bit no
  *      PDPT level.
  */
+#ifndef VMM_LOW_KERNEL_CLONE_BASE
 #define VMM_LOW_KERNEL_CLONE_BASE 0x0000000004000000ULL
+#endif
 
 static inline uint64_t read_cr3(void) {
   uint64_t val;
@@ -107,18 +110,6 @@ int vmm_identity_is_writable(uint64_t phys) {
 #endif
 }
 
-static uint64_t *get_or_create_table(uint64_t *table, uint32_t index,
-                                      uint64_t flags) {
-  if (!(table[index] & VMM_PAGE_PRESENT)) {
-    uint64_t phys = pmm_alloc_page();
-    if (!phys) return NULL;
-    uint8_t *virt = (uint8_t *)(uintptr_t)phys;
-    for (int i = 0; i < 4096; i++) virt[i] = 0;
-    table[index] = phys | flags | VMM_PAGE_PRESENT;
-  }
-  return (uint64_t *)(uintptr_t)(table[index] & VMM_PTE_PHYS_MASK);
-}
-
 static uint64_t vmm_level_span(int level) {
   if (level == 3) return 1ULL << 30;
   if (level == 2) return 1ULL << 21;
@@ -155,41 +146,10 @@ static uint64_t clone_table_for_user_as(uint64_t src_phys, int level,
     int is_leaf = (level == 1) || (entry & VMM_PAGE_HUGE);
 
     if (is_leaf) {
-      if (entry_base < VMM_LOW_KERNEL_CLONE_BASE && level > 1 &&
-          (entry & VMM_PAGE_HUGE)) {
-        /* Huge leaf abaixo do kernel image -> split em PT/PD para
-         * que o ELF loader possa instalar mappings user em 4 KiB
-         * sem corromper a arvore firmware. */
-        uint64_t child_phys = pmm_alloc_page();
-        if (!child_phys) return 0;
-        uint64_t *child = (uint64_t *)(uintptr_t)child_phys;
-        uint64_t leaf_flags = entry & ~(VMM_PTE_PHYS_MASK | VMM_PAGE_HUGE);
-        uint64_t leaf_phys_base = entry & VMM_PTE_PHYS_MASK;
-        uint64_t span = vmm_level_span(level - 1);
-        for (int k = 0; k < 512; k++) {
-          uint64_t sub_entry = leaf_flags |
-                               (leaf_phys_base + (uint64_t)k * span);
-          if (level - 1 > 1) sub_entry |= VMM_PAGE_HUGE;
-          child[k] = sub_entry;
-        }
-        uint64_t new_child = clone_table_for_user_as(
-            child_phys | VMM_PAGE_PRESENT | VMM_PAGE_WRITE,
-            level - 1, entry_base);
-        if (!new_child) {
-          pmm_free_page(child_phys);
-          return 0;
-        }
-        pmm_free_page(child_phys);
-        /* Entry pai aponta para tabela: HUGE/NX devem ser zerados.
-         * USER setado para o destroy reconhecer como nosso. */
-        dst[i] = (entry & VMM_PARENT_TABLE_FLAG_MASK) |
-                 new_child | VMM_PAGE_USER;
-        continue;
-      }
-      /* Leaf preservado direto (firmware identity). Nao adiciona USER
-       * para o destroy distinguir esse frame (firmware) de frames
-       * que nos alocamos. Como a CPU rejeita acesso ring 3 sem USER
-       * em qualquer nivel, isto tambem garante seguranca. */
+      /* P02: preserve huge firmware/kernel identity leaves supervisor-only
+       * (no VMM_PAGE_USER). vmm_ensure_user_pt splits only the exact 2 MiB
+       * leaf touched when a user mapping is installed below
+       * VMM_LOW_KERNEL_CLONE_BASE (256 MiB), avoiding eager PT bloat. */
       dst[i] = entry;
       continue;
     }
@@ -393,8 +353,26 @@ static void clone_sync_source_tlb(const struct vmm_address_space *src) {
 struct vmm_address_space *vmm_clone_address_space(
     const struct vmm_address_space *src) {
   if (!src) return NULL;
-  struct vmm_address_space *dst = vmm_create_address_space();
+  /* Allocate only the root PML4 here instead of calling
+   * vmm_create_address_space(): cloning src->pml4[0..255] below replaces the
+   * entire lower half, so eagerly cloning kernel_as->pml4[0] (1 PDPT + 16 PDs
+   * = 17 pages) leaked those 17 frames on every fork(). */
+  struct vmm_address_space *dst =
+      (struct vmm_address_space *)kmalloc(sizeof(*dst));
   if (!dst) return NULL;
+  uint64_t dst_pml4_phys = pmm_alloc_page();
+  if (!dst_pml4_phys) {
+    kfree(dst);
+    return NULL;
+  }
+  uint64_t *dst_pml4 = (uint64_t *)(uintptr_t)dst_pml4_phys;
+  for (int i = 0; i < 256; ++i) dst_pml4[i] = 0;
+  for (int i = 256; i < 512; ++i) dst_pml4[i] = kernel_as.pml4_virt[i];
+  dst->pml4_phys = dst_pml4_phys;
+  dst->pml4_virt = dst_pml4;
+  dst->refcount = 1;
+  dst->rss_pages = 0;
+  dst->anon_regions = NULL;
 
   /* Carry pending anonymous mappings as well as the resident PTEs.
    * A child may fault on an untouched page immediately after fork. */
@@ -407,10 +385,8 @@ struct vmm_address_space *vmm_clone_address_space(
     }
   }
 
-  /* Walk the lower half (user space) only. Kernel half was already
-   * shared by vmm_create_address_space. */
+  /* Walk the lower half (user space) only. Kernel half was copied above. */
   uint64_t *src_pml4 = src->pml4_virt;
-  uint64_t *dst_pml4 = dst->pml4_virt;
   for (int i = 0; i < 256; ++i) {
     uint64_t src_pml4e = src_pml4[i];
     if (!(src_pml4e & VMM_PAGE_PRESENT)) continue;
@@ -477,8 +453,10 @@ static int clone_pt_into(uint64_t *dst, uint64_t *src, int level) {
      * with no CoW flag flip; the kernel does not currently install
      * user huge pages so this branch is mostly defensive. */
     uint64_t frame_phys = s & VMM_PTE_PHYS_MASK;
-    if (s & VMM_PAGE_USER) {
-      /* An untracked resident page has one owner before the clone. */
+    if (s & (VMM_PAGE_USER | VMM_REGION_PROT_NONE)) {
+      /* An untracked resident page has one owner before the clone. Include
+       * VMM_REGION_PROT_NONE pages (PRESENT=1, USER=0) so destroy does not
+       * double-free them when a process forks with PROT_NONE mappings. */
       if (!pmm_frame_refcount_get(frame_phys)) pmm_frame_refcount_inc(frame_phys);
       pmm_frame_refcount_inc(frame_phys);
     }
@@ -576,11 +554,10 @@ void vmm_destroy_address_space(struct vmm_address_space *as) {
         }
         uint64_t *pt = (uint64_t *)(uintptr_t)(pd[k] & VMM_PTE_PHYS_MASK);
         for (int l = 0; l < 512; l++) {
-          if ((pt[l] & VMM_PAGE_PRESENT) && (pt[l] & VMM_PAGE_USER)) {
-            /* M4 phase 7c: CoW-aware leaf release. Frames sem
-             * refcount tratam pmm_frame_refcount_get == 0 como sinal
-             * para liberacao direta. Frames firmware preservados
-             * pelo split nao tem USER e nao sao processados aqui. */
+          if ((pt[l] & VMM_PAGE_PRESENT) &&
+              (pt[l] & (VMM_PAGE_USER | VMM_REGION_PROT_NONE))) {
+            /* M4 phase 7c: CoW-aware leaf release. P02 PROT_NONE leaves clear
+             * VMM_PAGE_USER but retain VMM_REGION_PROT_NONE so frames are freed. */
             uint64_t leaf_phys = pt[l] & VMM_PTE_PHYS_MASK;
             uint16_t pre = pmm_frame_refcount_get(leaf_phys);
             if (pre == 0u) {
@@ -652,37 +629,15 @@ uint64_t vmm_kernel_pml4_phys(void) { return kernel_as.pml4_phys; }
 int vmm_map_page(struct vmm_address_space *as, uint64_t virt, uint64_t phys,
                  uint64_t flags) {
   if (!as) return -1;
-  uint64_t *pml4 = as->pml4_virt;
-
-  uint32_t pml4_idx = (virt >> 39) & 0x1FF;
-  uint32_t pdpt_idx = (virt >> 30) & 0x1FF;
-  uint32_t pd_idx   = (virt >> 21) & 0x1FF;
-  uint32_t pt_idx   = (virt >> 12) & 0x1FF;
-
-  uint64_t table_flags = VMM_PAGE_PRESENT | VMM_PAGE_WRITE;
-  if (flags & VMM_PAGE_USER) table_flags |= VMM_PAGE_USER;
-
-  uint64_t *pdpt = get_or_create_table(pml4, pml4_idx, table_flags);
-  if (!pdpt) return -1;
-
-  uint64_t *pd = get_or_create_table(pdpt, pdpt_idx, table_flags);
-  if (!pd) return -1;
-
-  uint64_t *pt = get_or_create_table(pd, pd_idx, table_flags);
+  uint32_t pt_idx = (virt >> 12) & 0x1FF;
+  uint64_t *pt = vmm_ensure_user_pt(as, virt, (flags & VMM_PAGE_USER) != 0ULL);
   if (!pt) return -1;
 
-  /* Phase 7b: per-AS RSS bookkeeping. Only count user mappings; a
-   * fresh map of an already-present PTE (re-map) does NOT double
-   * count because the PTE was either already user (in which case we
-   * are overwriting it; the prior count stays) or kernel (in which
-   * case the global counter handled it). The simple invariant kept
-   * here is: each transition from "not present" to "present + user"
-   * bumps the AS's RSS by 1 page. */
   int was_present = (pt[pt_idx] & VMM_PAGE_PRESENT) != 0;
   pt[pt_idx] = (phys & ~0xFFFULL) | flags | VMM_PAGE_PRESENT;
   invlpg(virt);
 
-  if (flags & VMM_PAGE_USER) {
+  if (flags & (VMM_PAGE_USER | VMM_REGION_PROT_NONE)) {
     vmm_global_stats.user_mapped_pages++;
     if (!was_present) as->rss_pages++;
   } else {
@@ -758,7 +713,8 @@ int vmm_unmap_anon_pages(struct vmm_address_space *as, uint64_t start,
         !(pd[pd_idx] & VMM_PAGE_USER)) continue;
     uint64_t *pt = (uint64_t *)(uintptr_t)(pd[pd_idx] & VMM_PTE_PHYS_MASK);
     uint64_t old_pte = pt[pt_idx];
-    if ((old_pte & VMM_PAGE_PRESENT) && (old_pte & VMM_PAGE_USER)) {
+    if ((old_pte & VMM_PAGE_PRESENT) &&
+        (old_pte & (VMM_PAGE_USER | VMM_REGION_PROT_NONE))) {
       uint64_t phys = old_pte & VMM_PTE_PHYS_MASK;
       pt[pt_idx] = 0u;
       uint16_t rc = pmm_frame_refcount_get(phys);

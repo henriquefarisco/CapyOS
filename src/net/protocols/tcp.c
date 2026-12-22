@@ -385,6 +385,8 @@ int tcp_open(uint32_t local_ip, uint16_t local_port,
       c->remote_ip = remote_ip;
       c->remote_port = remote_port;
       c->socket_fd = socket_fd;
+      c->parent_conn_id = -1;
+      c->accepted = 1u;
       c->state = TCP_STATE_SYN_SENT;
       c->iss = isn;
       c->snd_una = isn;
@@ -426,9 +428,45 @@ int tcp_listen(uint32_t local_ip, uint16_t local_port, int socket_fd) {
       c->local_ip = local_ip;
       c->local_port = local_port;
       c->socket_fd = socket_fd;
+      c->parent_conn_id = -1;
+      c->accepted = 1u;
       c->state = TCP_STATE_LISTEN;
       c->mss = TCP_MSS_DEFAULT;
-      tcp_alloc_buffers(c);
+      slot = i;
+      break;
+    }
+  }
+  spin_unlock_irqrestore(&tcp_lock, lock_flags);
+  return slot;
+}
+
+int tcp_accept_ready(int listener_id) {
+  uint64_t lock_flags = 0;
+  int ready = 0;
+  if (listener_id < 0 || listener_id >= TCP_MAX_CONNECTIONS) return 0;
+  spin_lock_irqsave(&tcp_lock, &lock_flags);
+  for (int i = 0; i < TCP_MAX_CONNECTIONS; i++) {
+    if (tcp_conns[i].active && tcp_conns[i].state == TCP_STATE_ESTABLISHED &&
+        tcp_conns[i].parent_conn_id == listener_id && !tcp_conns[i].accepted) {
+      ready = 1;
+      break;
+    }
+  }
+  spin_unlock_irqrestore(&tcp_lock, lock_flags);
+  return ready;
+}
+
+int tcp_accept(int listener_id, uint32_t *remote_ip, uint16_t *remote_port) {
+  uint64_t lock_flags = 0;
+  int slot = -1;
+  if (listener_id < 0 || listener_id >= TCP_MAX_CONNECTIONS) return -1;
+  spin_lock_irqsave(&tcp_lock, &lock_flags);
+  for (int i = 0; i < TCP_MAX_CONNECTIONS; i++) {
+    if (tcp_conns[i].active && tcp_conns[i].state == TCP_STATE_ESTABLISHED &&
+        tcp_conns[i].parent_conn_id == listener_id && !tcp_conns[i].accepted) {
+      tcp_conns[i].accepted = 1u;
+      if (remote_ip) *remote_ip = tcp_conns[i].remote_ip;
+      if (remote_port) *remote_port = tcp_conns[i].remote_port;
       slot = i;
       break;
     }
@@ -541,10 +579,10 @@ int tcp_close(int conn_id) {
   }
   if (c->state == TCP_STATE_ESTABLISHED) {
     tcp_prepare_tx_locked(c, TCP_FLAG_FIN | TCP_FLAG_ACK, 0u, 0u, 0, 1, &fin_plan);
-    c->state = TCP_STATE_FIN_WAIT_1;
+    c->retries = 0u; c->state = TCP_STATE_FIN_WAIT_1;
   } else if (c->state == TCP_STATE_CLOSE_WAIT) {
     tcp_prepare_tx_locked(c, TCP_FLAG_FIN | TCP_FLAG_ACK, 0u, 0u, 0, 1, &fin_plan);
-    c->state = TCP_STATE_LAST_ACK;
+    c->retries = 0u; c->state = TCP_STATE_LAST_ACK;
   } else {
     c->active = 0;
     c->state = TCP_STATE_CLOSED;
@@ -586,16 +624,18 @@ void tcp_receive_segment(uint32_t src_ip, uint32_t dst_ip,
 
   tx_plan.valid = 0u;
   spin_lock_irqsave(&tcp_lock, &lock_flags);
-  struct tcp_connection *c = NULL;
+  struct tcp_connection *c = NULL, *listener = NULL;
   for (int i = 0; i < TCP_MAX_CONNECTIONS; i++) {
-    if (!tcp_conns[i].active) continue;
-    if (tcp_conns[i].local_port == dst_port &&
-        (tcp_conns[i].remote_port == src_port || tcp_conns[i].state == TCP_STATE_LISTEN) &&
-        (tcp_conns[i].remote_ip == src_ip || tcp_conns[i].state == TCP_STATE_LISTEN)) {
+    if (!tcp_conns[i].active || tcp_conns[i].local_port != dst_port) continue;
+    if (tcp_conns[i].state == TCP_STATE_LISTEN) {
+      listener = &tcp_conns[i];
+    } else if (tcp_conns[i].remote_port == src_port &&
+               tcp_conns[i].remote_ip == src_ip) {
       c = &tcp_conns[i];
       break;
     }
   }
+  if (!c) c = listener;
   if (!c) {
     spin_unlock_irqrestore(&tcp_lock, lock_flags);
     return;
@@ -623,17 +663,33 @@ void tcp_receive_segment(uint32_t src_ip, uint32_t dst_ip,
 
   case TCP_STATE_LISTEN:
     if (flags & TCP_FLAG_SYN) {
-      c->remote_ip = src_ip;
-      c->remote_port = src_port;
-      c->irs = seq;
-      c->rcv_nxt = seq + 1u;
-      c->iss = tcp_gen_isn();
-      c->snd_nxt = c->iss;
-      c->snd_una = c->iss;
-      tcp_parse_syn_options(c, segment, data_off, 1);
-      c->snd_wnd = ((uint32_t)raw_win) << c->snd_wscale;
-      c->state = TCP_STATE_SYN_RCVD;
-      tcp_prepare_tx_locked(c, TCP_FLAG_SYN | TCP_FLAG_ACK, 0u, 0u, 0, 1, &tx_plan);
+      int j;
+      for (j = 0; j < TCP_MAX_CONNECTIONS; j++) {
+        if (!tcp_conns[j].active) break;
+      }
+      if (j < TCP_MAX_CONNECTIONS) {
+        struct tcp_connection *ch = &tcp_conns[j];
+        tcp_memset(ch, 0, sizeof(*ch));
+        ch->active = 1;
+        ch->local_ip = dst_ip;
+        ch->local_port = dst_port;
+        ch->remote_ip = src_ip;
+        ch->remote_port = src_port;
+        ch->parent_conn_id = (int)(c - tcp_conns);
+        ch->accepted = 0u;
+        ch->socket_fd = -1;
+        ch->irs = seq;
+        ch->rcv_nxt = seq + 1u;
+        ch->iss = tcp_gen_isn();
+        ch->snd_nxt = ch->iss;
+        ch->snd_una = ch->iss;
+        ch->mss = TCP_MSS_DEFAULT;
+        tcp_alloc_buffers(ch);
+        tcp_parse_syn_options(ch, segment, data_off, 1);
+        ch->snd_wnd = ((uint32_t)raw_win) << ch->snd_wscale;
+        ch->state = TCP_STATE_SYN_RCVD;
+        tcp_prepare_tx_locked(ch, TCP_FLAG_SYN | TCP_FLAG_ACK, 0u, 0u, 0, 1, &tx_plan);
+      }
     }
     break;
 
@@ -770,6 +826,17 @@ void tcp_flush_acks(void) {
   }
 }
 
+int tcp_send_window_ack(int conn_id) {
+  if (conn_id < 0 || conn_id >= TCP_MAX_CONNECTIONS) return -1;
+  struct tcp_tx_plan p; uint64_t f = 0; p.valid = 0u;
+  spin_lock_irqsave(&tcp_lock, &f);
+  struct tcp_connection *c = &tcp_conns[conn_id];
+  if (c->active && c->state == TCP_STATE_ESTABLISHED)
+    tcp_prepare_tx_locked(c, TCP_FLAG_ACK, 0u, 0u, 0, 0, &p);
+  spin_unlock_irqrestore(&tcp_lock, f);
+  return p.valid ? tcp_send_raw_segment(&p, NULL, 0u) : 0;
+}
+
 int tcp_is_healthy_idle(int conn_id) {
   if (conn_id < 0 || conn_id >= TCP_MAX_CONNECTIONS) return 0;
   uint64_t lock_flags = 0;
@@ -790,9 +857,10 @@ void tcp_timer_tick(void) {
   for (int i = 0; i < TCP_MAX_CONNECTIONS; i++) {
     struct tcp_connection *c = &tcp_conns[i];
     if (!c->active) continue;
-    if (c->state == TCP_STATE_TIME_WAIT) {
-      c->active = 0;
-      c->state = TCP_STATE_CLOSED;
+    int closing = (c->state == TCP_STATE_FIN_WAIT_1 || c->state == TCP_STATE_FIN_WAIT_2 ||
+                   c->state == TCP_STATE_CLOSING || c->state == TCP_STATE_LAST_ACK);
+    if (c->state == TCP_STATE_TIME_WAIT || (closing && ++c->retries >= 30u)) {
+      c->active = 0; c->state = TCP_STATE_CLOSED;
     }
   }
   spin_unlock_irqrestore(&tcp_lock, lock_flags);

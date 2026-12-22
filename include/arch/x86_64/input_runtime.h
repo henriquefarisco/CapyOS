@@ -60,16 +60,18 @@ struct x64_input_runtime {
   int shift_active;
   int ctrl_active;
   int alt_active;
+  int altgr_active;
+  int capslock_active;
   int super_active;
   int super_used;
   int ps2_extended_prefix;
   int hyperv_extended_prefix;
   char dead_accent;
   char pending_char;
-  /* Arrow key escape sequence buffer: when an extended scancode for an
-   * arrow key is detected, the 3-byte VT100 sequence (ESC [ A/B/C/D) is
-   * stored here and drained one character at a time by poll_char. */
-  char escape_seq[4];
+  /* VT100/CSI escape sequence buffer: stores the tail after ESC (e.g. "[A"
+   * or "[96~") and drains one ASCII byte at a time by poll_char so no
+   * special key ever shares the 0x80..0xFF byte range with accented chars. */
+  char escape_seq[6];
   uint8_t escape_seq_len;
   uint8_t escape_seq_pos;
 };

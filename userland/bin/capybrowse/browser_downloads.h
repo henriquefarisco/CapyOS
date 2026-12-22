@@ -30,6 +30,13 @@ enum browser_download_status {
   BROWSER_DL_BLOCKED = 4
 };
 
+enum browser_dl_resume_action {
+  BROWSER_DL_RESUME_RESTART = 0,
+  BROWSER_DL_RESUME_APPEND = 1,
+  BROWSER_DL_RESUME_DISCARD_RETRY = 2,
+  BROWSER_DL_RESUME_FAIL = 3
+};
+
 struct browser_download_item {
   enum browser_download_status status;
   char url[BROWSER_NAVIGATION_URL_MAX];
@@ -38,6 +45,8 @@ struct browser_download_item {
   size_t bytes_received;
   size_t total_bytes;
   int http_status;
+  int cancelled;
+  char etag[128];
 };
 
 struct browser_download_manager {
@@ -68,6 +77,59 @@ int browser_downloads_sanitize_filename(const char *url,
 int browser_downloads_build_path(const struct browser_download_manager *mgr,
                                  const char *safe_name, char *out_path,
                                  size_t out_cap);
+
+/* Build `<save_path>.part` same-volume temporary path for atomic publish. */
+int browser_downloads_build_part_path(const char *save_path,
+                                      char *out_part_path, size_t out_cap);
+
+/* Decide how to handle a download/resume HTTP response per RFC 9110.
+ * Accepts 206 append ONLY when strong ETag matches and Content-Range starts
+ * exactly at `existing_bytes`; 200 restarts; 416 discards stale partial. */
+enum browser_dl_resume_action browser_downloads_plan_resume(
+    size_t existing_bytes, const char *saved_etag,
+    int resp_status, const char *resp_etag, const char *content_range);
+
+/* Redirect method/body policy for 301/302/303/307/308 (RFC 9110).
+ * Sets `*out_drop_body` to 1 when converting POST -> GET.
+ * Returns 0 if allowed, -1 if cross-origin 307/308 replay is unauthorized. */
+int browser_downloads_redirect_policy(int status, const char *orig_method,
+                                      int same_origin, int allow_cross_origin_replay,
+                                      const char **out_method, int *out_drop_body);
+
+/* Format "bytes=<offset>-" Range header value. Returns 0 on success. */
+int browser_downloads_format_range(size_t offset, char *out_range,
+                                   size_t out_cap);
+
+typedef int (*browser_dl_data_cb)(const uint8_t *chunk, size_t len, void *sctx);
+typedef int (*browser_dl_cancel_cb)(size_t bytes_so_far, void *ctx);
+
+/* Host-testable I/O callbacks for atomic cancel/resume (.part + ETag + Range). */
+struct browser_dl_resume_io {
+  int (*open_part)(void *ctx, const char *part_path, int append);
+  long (*write_part)(void *ctx, int fd, const uint8_t *data, size_t len);
+  void (*close_part)(void *ctx, int fd);
+  int (*rename_file)(void *ctx, const char *from, const char *to);
+  int (*unlink_file)(void *ctx, const char *path);
+  int (*fetch_stream)(void *ctx, const char *url,
+                      const char *range_hdr, const char *if_range_hdr,
+                      int (*decide_cb)(int status, const char *etag,
+                                       const char *crange, size_t clen,
+                                       void *dctx),
+                      void *dctx,
+                      browser_dl_data_cb on_data, void *sctx);
+};
+
+/* Execute a download or Range resume with safe cancel retention and atomic
+ * publish. Returns 0 on complete publish, -2 when 416 discarded stale .part,
+ * -1 on failure or user cancellation (preserving .part + ETag on cancel). */
+int browser_downloads_resume_exec(struct browser_download_item *item,
+                                  const char *part_path,
+                                  size_t existing_bytes,
+                                  const char *saved_etag,
+                                  const struct browser_dl_resume_io *io,
+                                  void *io_ctx,
+                                  browser_dl_cancel_cb should_cancel,
+                                  void *cancel_ctx);
 
 /* Execute a streaming HTTP/HTTPS download (following up to 5 safe redirects,
  * blocking HTTPS->HTTP downgrades & SSRF) directly to CAPYFS! */

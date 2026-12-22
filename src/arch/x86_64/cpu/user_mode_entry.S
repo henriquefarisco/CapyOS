@@ -54,5 +54,22 @@ enter_user_mode:
 
 .size enter_user_mode, .-enter_user_mode
 
+# enter_user_mode_arg(uint64_t rip, uint64_t rsp, uint64_t arg)
+# P10b (Etapa 16B): Ring-3 thread trampoline forwarding `arg` in %rdi.
+.global enter_user_mode_arg
+.align 16
+enter_user_mode_arg:
+    cli
+    pushq $USER_SS_RPL3       # SS
+    pushq %rsi                # user RSP (16-byte aligned by caller)
+    pushq $0x202              # RFLAGS: IF=1, reserved bit 1 set
+    pushq $USER_CS_RPL3       # CS
+    pushq %rdi                # RIP
+    movq %rdx, %rdi           # SysV arg0 for thread entry
+    xorl %eax, %eax
+    iretq
+
+.size enter_user_mode_arg, .-enter_user_mode_arg
+
 # Mark stack as non-executable to satisfy modern binutils hardening.
 .section .note.GNU-stack,"",@progbits

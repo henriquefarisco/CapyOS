@@ -43,7 +43,13 @@ enum capy_gfx_event_kind {
   CAPY_GFX_EV_MOUSE_UP = 5,
   CAPY_GFX_EV_SCROLL = 6,
   CAPY_GFX_EV_CLOSE = 7,
-  CAPY_GFX_EV_RESIZE = 8
+  CAPY_GFX_EV_RESIZE = 8,
+  /* P17 (Etapa 16B): additive international input, IME, clipboard, file pick.
+   * Struct size remains strictly 32 bytes for ABI v1 compatibility. */
+  CAPY_GFX_EV_TEXT_INPUT = 9,
+  CAPY_GFX_EV_IME_COMPOSITION = 10,
+  CAPY_GFX_EV_CLIPBOARD_DATA = 11,
+  CAPY_GFX_EV_FILE_PICK_RESULT = 12
 };
 
 /* One window/input event for a ring-3 window. Fixed layout (ABI). Geometry is

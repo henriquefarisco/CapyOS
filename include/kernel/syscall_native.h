@@ -15,6 +15,7 @@ struct syscall_native_ops {
                         struct capy_container_info_abi *out);
   int (*audio_pcm_play)(uint32_t app_id, const uint8_t *wav_data,
                         size_t wav_len);
+  int (*query_caps)(struct capy_caps_info_abi *out);
 };
 
 void syscall_native_install_ops(const struct syscall_native_ops *ops);
@@ -30,5 +31,6 @@ int64_t sys_audio_tone(struct syscall_frame *f);
 int64_t sys_audio_status(struct syscall_frame *f);
 int64_t sys_container_self(struct syscall_frame *f);
 int64_t sys_audio_pcm_play(struct syscall_frame *f);
+int64_t sys_query_caps(struct syscall_frame *f);
 
 #endif /* KERNEL_SYSCALL_NATIVE_H */

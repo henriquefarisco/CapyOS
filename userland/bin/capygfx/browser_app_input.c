@@ -34,9 +34,11 @@ void browser_app_rebuild_dl_px(uint32_t page_width, uint32_t page_height) {
                         g_app.dl_px) == 0) {
     g_app.have_dl_px = 1;
     browser_rt_set_dl_px(g_app.dl_px);
+    browser_rt_set_style_ctx(g_app.style_sheet, g_app.style_tree);
   } else {
     g_app.have_dl_px = 0;
     browser_rt_set_dl_px(NULL);
+    browser_rt_set_style_ctx(NULL, NULL);
   }
 }
 
@@ -65,6 +67,7 @@ static enum capygfx_toolbar_action handle_key_down(
   int is_post = 0;
   int frc, jrc;
 
+  if (event->code == 0x1bu) browser_ime_cancel(&g_app.ime);
   if (g_app.menu_open && event->code == 0x1bu) {
     g_app.menu_open = 0;
     *redraw_io = 1;
@@ -344,11 +347,19 @@ int browser_app_handle_event(const struct capy_gfx_event *event, int window,
     *height_io = rh;
     capygfx_toolbar_compute_layout(rw, rh, &layout);
     if (g_app.navigation.state == BROWSER_NAVIGATION_READY &&
-        browser_app_build_page(rw, layout.page_height) != 0) {
-      g_app.navigation.state = BROWSER_NAVIGATION_RENDER_ERROR;
-      g_app.display_list = NULL;
+        g_app.page && g_app.navigation.body) {
+      /* Reflow display list without re-parsing/re-fetching/re-running scripts. */
+      browser_app_rebuild_dl_px(rw, layout.page_height);
+      if (g_app.have_dl_px && g_app.dl_px) {
+        g_app.max_scroll_y = g_app.dl_px->content_height - (int32_t)layout.page_height;
+        if (g_app.max_scroll_y < 0) g_app.max_scroll_y = 0;
+        if (g_app.scroll_y > g_app.max_scroll_y) g_app.scroll_y = g_app.max_scroll_y;
+      }
     }
-    if (browser_app_present(window, pixels, rw, rh) != 0) return -1;
+    if (browser_app_present(window, pixels, rw, rh) != 0) {
+      *redraw_io = 1;
+      return 0;
+    }
     *redraw_io = 0;
     return 0;
   }
@@ -389,8 +400,50 @@ int browser_app_handle_event(const struct capy_gfx_event *event, int window,
     return 0;
   }
   if (event->kind == CAPY_GFX_EV_KEY_DOWN) {
+    browser_clip_note_gesture(&g_app.clipboard, browser_app_now_ms());
     action = handle_key_down(event, *width_io, *height_io, nav_target,
                              sizeof(nav_target), redraw_io);
+  } else if (event->kind == CAPY_GFX_EV_TEXT_INPUT ||
+             event->kind == CAPY_GFX_EV_IME_COMPOSITION) {
+    char ime_out[CAPY_IME_PREEDIT_MAX];
+    enum capy_ime_result ir;
+    if (event->kind == CAPY_GFX_EV_IME_COMPOSITION && event->code == 0u) {
+      browser_ime_cancel(&g_app.ime);
+      *redraw_io = 1;
+    } else {
+      int is_dead = (event->kind == CAPY_GFX_EV_IME_COMPOSITION) ||
+                    ((event->mods & 0x8000u) != 0u);
+      ir = browser_ime_feed_key(&g_app.ime, (char)(event->code & 0xFFu),
+                                is_dead, ime_out, sizeof(ime_out));
+      if (ir == CAPY_IME_COMMIT && ime_out[0] != '\0') {
+        size_t ulen = browser_app_len(ime_out);
+        if (g_app.toolbar.address_focused) {
+          size_t k;
+          for (k = 0u; k < ulen; ++k) {
+            action = capygfx_toolbar_key(&g_app.toolbar,
+                                         (uint32_t)(unsigned char)ime_out[k]);
+          }
+          *redraw_io = 1;
+        } else if (g_app.forms.focused_dom_node != CAPY_DOM_NONE) {
+          if (browser_forms_insert_utf8(&g_app.forms, &g_app.page->dom,
+                                        ime_out, ulen))
+            *redraw_io = 1;
+        } else if (browser_rt_is_active()) {
+          char redir[BROWSER_NAVIGATION_URL_MAX];
+          if (browser_rt_dispatch_key(g_app.page, g_app.navigation.current_url,
+                                      *width_io, "keydown",
+                                      (uint32_t)(unsigned char)ime_out[0],
+                                      redir, sizeof(redir)) == 1) {
+            capygfx_toolbar_compute_layout(*width_io, *height_io, &layout);
+            g_app.display_list = &g_app.page->display_list;
+            browser_app_rebuild_dl_px(*width_io, layout.page_height);
+            *redraw_io = 1;
+          }
+        }
+      } else if (ir == CAPY_IME_NONE) {
+        *redraw_io = 1;
+      }
+    }
   } else if (event->kind == CAPY_GFX_EV_KEY_UP &&
              !g_app.toolbar.address_focused &&
              g_app.forms.focused_dom_node == CAPY_DOM_NONE &&
@@ -405,6 +458,7 @@ int browser_app_handle_event(const struct capy_gfx_event *event, int window,
       *redraw_io = 1;
     }
   } else if (event->kind == CAPY_GFX_EV_MOUSE_DOWN) {
+    browser_clip_note_gesture(&g_app.clipboard, browser_app_now_ms());
     action = handle_mouse_down(event, window, pixels, *width_io, *height_io,
                                nav_target, sizeof(nav_target), redraw_io);
   }

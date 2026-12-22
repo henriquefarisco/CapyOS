@@ -203,6 +203,50 @@ int64_t sys_audio_pcm_play(struct syscall_frame *f) {
   return g_native_ops->audio_pcm_play(app_id, g_native_audio_pcm_buf, wav_len);
 }
 
+int64_t sys_query_caps(struct syscall_frame *f) {
+  struct capy_caps_info_abi *out =
+      f ? (struct capy_caps_info_abi *)f->rdi : NULL;
+  struct capy_caps_info_abi local;
+  uint64_t addr;
+  uint32_t req_ver, req_size, req_flags;
+  size_t i;
+  uint8_t *dst;
+  const uint8_t *src;
+  if (!f || !out) return CAPY_ERR_FAULT;
+  addr = (uint64_t)(uintptr_t)out;
+  if (addr >= 0x0000800000000000ULL ||
+      sizeof(*out) > (size_t)(0x0000800000000000ULL - addr)) {
+    return CAPY_ERR_FAULT;
+  }
+  if (!vmm_prepare_user_write(addr, sizeof(uint32_t) * 3u)) {
+    return CAPY_ERR_FAULT;
+  }
+  req_ver = out->abi_version;
+  req_size = out->struct_size;
+  req_flags = out->flags;
+  if (req_size < (uint32_t)sizeof(local)) return CAPY_ERR_BADSIZE;
+  if (req_ver != CAPY_CAPS_ABI_VERSION) return CAPY_ERR_NOSYS;
+  if (req_flags != 0u) return CAPY_ERR_FLAGS;
+  if (!vmm_prepare_user_write(addr, sizeof(local))) return CAPY_ERR_FAULT;
+  if (!g_native_ops || !g_native_ops->query_caps) return CAPY_ERR_NOSYS;
+
+  dst = (uint8_t *)&local;
+  for (i = 0u; i < sizeof(local); ++i) dst[i] = 0u;
+  local.abi_version = CAPY_CAPS_ABI_VERSION;
+  local.struct_size = (uint32_t)sizeof(local);
+  local.syscall_count = (uint32_t)SYSCALL_COUNT;
+  if (g_native_ops->query_caps(&local) != 0) return CAPY_ERR_GENERIC;
+  local.abi_version = CAPY_CAPS_ABI_VERSION;
+  local.struct_size = (uint32_t)sizeof(local);
+  local.flags = 0u;
+  local.syscall_count = (uint32_t)SYSCALL_COUNT;
+
+  dst = (uint8_t *)out;
+  src = (const uint8_t *)&local;
+  for (i = 0u; i < sizeof(local); ++i) dst[i] = src[i];
+  return 0;
+}
+
 void syscall_native_register_handlers(void) {
   syscall_register(SYS_STAT, sys_native_stat);
   syscall_register(SYS_FSTAT, sys_native_fstat);
@@ -212,4 +256,5 @@ void syscall_native_register_handlers(void) {
   syscall_register(SYS_AUDIO_STATUS, sys_audio_status);
   syscall_register(SYS_CONTAINER_SELF, sys_container_self);
   syscall_register(SYS_AUDIO_PCM_PLAY, sys_audio_pcm_play);
+  syscall_register(SYS_QUERY_CAPS, sys_query_caps);
 }

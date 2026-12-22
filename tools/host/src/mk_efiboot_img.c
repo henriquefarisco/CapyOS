@@ -162,6 +162,13 @@ int main(int argc, char **argv) {
   const char *size_str = "8M";
   const char *label = "EFIBOOT";
   const char *marker_str = "INSTALLER=1\n";
+  const char *extra_name[4] = {0, 0, 0, 0};
+  const char *extra_ext[4] = {0, 0, 0, 0};
+  const char *extra_path[4] = {0, 0, 0, 0};
+  uint8_t *extra_data[4] = {0, 0, 0, 0};
+  size_t extra_sz[4] = {0, 0, 0, 0};
+  uint16_t extra_cl[4] = {0, 0, 0, 0};
+  int extra_count = 0;
   uint8_t *bootx64_data = NULL;
   uint8_t *kernel_data = NULL;
   uint8_t *manifest_data = NULL;
@@ -217,6 +224,42 @@ int main(int argc, char **argv) {
       spc = atoi(argv[++i]);
     } else if (strcmp(argv[i], "--label") == 0 && i + 1 < argc) {
       label = argv[++i];
+    } else if (strcmp(argv[i], "--extra") == 0 && i + 1 < argc && extra_count < 4) {
+      const char *spec = argv[++i];
+      const char *eq = strchr(spec, '=');
+      static char nbuf[4][16];
+      static char ebuf[4][8];
+      if (!eq || eq == spec) {
+        fprintf(stderr, "[err] Invalid --extra spec: %s\n", spec);
+        goto cleanup;
+      }
+      {
+        size_t nl = (size_t)(eq - spec);
+        const char *dot = NULL;
+        for (size_t k = 0; k < nl; ++k) {
+          if (spec[k] == '.') { dot = &spec[k]; break; }
+        }
+        size_t stem_len = dot ? (size_t)(dot - spec) : nl;
+        size_t ext_len = dot ? (nl - stem_len - 1u) : 0u;
+        if (stem_len == 0u || stem_len > 8u || ext_len > 3u) {
+          fprintf(stderr, "[err] --extra requires 8.3 name: %s\n", spec);
+          goto cleanup;
+        }
+        memset(nbuf[extra_count], 0, sizeof(nbuf[extra_count]));
+        memset(ebuf[extra_count], 0, sizeof(ebuf[extra_count]));
+        for (size_t k = 0; k < stem_len; ++k) {
+          char c = spec[k];
+          nbuf[extra_count][k] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+        }
+        for (size_t k = 0; k < ext_len; ++k) {
+          char c = dot[1 + k];
+          ebuf[extra_count][k] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+        }
+        extra_name[extra_count] = nbuf[extra_count];
+        extra_ext[extra_count] = ebuf[extra_count];
+        extra_path[extra_count] = eq + 1;
+        extra_count++;
+      }
     }
   }
 
@@ -254,6 +297,13 @@ int main(int argc, char **argv) {
     bootcfg_data = read_file_data(bootcfg_path, &bootcfg_sz);
     if (!bootcfg_data) {
       fprintf(stderr, "[err] Cannot read boot config: %s\n", bootcfg_path);
+      goto cleanup;
+    }
+  }
+  for (int e = 0; e < extra_count; ++e) {
+    extra_data[e] = read_file_data(extra_path[e], &extra_sz[e]);
+    if (!extra_data[e]) {
+      fprintf(stderr, "[err] Cannot read extra file: %s\n", extra_path[e]);
       goto cleanup;
     }
   }
@@ -300,6 +350,13 @@ int main(int argc, char **argv) {
   kernel_cl = fat_alloc((uint32_t)kernel_sz, cluster_bytes);
   if (manifest_data) manifest_cl = fat_alloc((uint32_t)manifest_sz, cluster_bytes);
   if (bootcfg_data) bootcfg_cl = fat_alloc((uint32_t)bootcfg_sz, cluster_bytes);
+  for (int e = 0; e < extra_count; ++e) {
+    extra_cl[e] = fat_alloc((uint32_t)extra_sz[e], cluster_bytes);
+    if (!extra_cl[e]) {
+      fprintf(stderr, "[err] EFI image payload exceeds FAT16 capacity; increase --size\n");
+      goto cleanup;
+    }
+  }
   marker_cl = fat_alloc((uint32_t)marker_sz, cluster_bytes);
   if (!efi_cl || !efi_boot_cl || !bootdir_cl || !bootx64_cl || !kernel_cl ||
       (manifest_data && !manifest_cl) || (bootcfg_data && !bootcfg_cl) || !marker_cl) {
@@ -337,6 +394,14 @@ int main(int argc, char **argv) {
   }
   if (bootcfg_data) {
     dirent16(&boot_dir[manifest_data ? 128 : 96], "CAPYCFG ", "BIN", 0x20, bootcfg_cl, (uint32_t)bootcfg_sz);
+  }
+  {
+    int boff = 96 + (manifest_data ? 32 : 0) + (bootcfg_data ? 32 : 0);
+    for (int e = 0; e < extra_count; ++e) {
+      dirent16(&boot_dir[boff], extra_name[e], extra_ext[e], 0x20,
+               extra_cl[e], (uint32_t)extra_sz[e]);
+      boff += 32;
+    }
   }
 
   {
@@ -422,6 +487,10 @@ int main(int argc, char **argv) {
     write_cluster_data(fp, data_lba, (uint32_t)spc, cluster_bytes, bootcfg_cl,
                        bootcfg_data, bootcfg_sz);
   }
+  for (int e = 0; e < extra_count; ++e) {
+    write_cluster_data(fp, data_lba, (uint32_t)spc, cluster_bytes, extra_cl[e],
+                       extra_data[e], extra_sz[e]);
+  }
   write_cluster_data(fp, data_lba, (uint32_t)spc, cluster_bytes, marker_cl,
                      (const uint8_t *)marker_str, marker_sz);
 
@@ -442,6 +511,7 @@ cleanup:
   free(efi_boot_dir);
   free(efi_dir);
   free(root);
+  for (int e = 0; e < extra_count; ++e) free(extra_data[e]);
   free(bootcfg_data);
   free(manifest_data);
   free(kernel_data);

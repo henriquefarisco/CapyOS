@@ -118,7 +118,20 @@
 #define SYS_AUDIO_STATUS       53
 #define SYS_CONTAINER_SELF     54
 #define SYS_AUDIO_PCM_PLAY     55
-#define SYSCALL_COUNT   56
+#define SYS_QUERY_CAPS         56
+#define SYS_MPROTECT           57
+#define SYS_FUTEX              58
+#define SYS_THREAD_CREATE      59
+#define SYS_THREAD_EXIT        60
+#define SYS_THREAD_JOIN        61
+#define SYS_SET_TLS            62
+#define SYS_SHM_CREATE         63
+#define SYS_SHM_MAP            64
+#define SYS_SHM_UNMAP          65
+#define SYS_IPC_SEND           66
+#define SYS_IPC_RECV           67
+#define SYS_POLL               68
+#define SYSCALL_COUNT   69
 
 /* Stable return codes for SYS_GET_SESSION_LANG (additive ABI). PT_BR is the
  * no-session default, matching app_current_language() and the locked

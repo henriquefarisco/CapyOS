@@ -1,4 +1,5 @@
 #include "kernel/process.h"
+#include "kernel/syscall_vfs_ext.h"
 #include "kernel/container.h"
 #include "kernel/task.h"
 #include "kernel/scheduler.h"
@@ -138,6 +139,8 @@ static struct process *process_create_with_parent(const char *name,
       p->state = PROC_STATE_EMBRYO;
       p->uid = uid;
       p->gid = gid;
+      p->cwd[0] = '/';
+      p->cwd[1] = '\0';
       p->mmap_next = VMM_USER_MMAP_BASE;
       p->address_space = vmm_create_address_space();
       if (!p->address_space) {
@@ -152,6 +155,9 @@ static struct process *process_create_with_parent(const char *name,
         p->state = PROC_STATE_UNUSED;
         return NULL;
       }
+      p->thread_count = 1u;
+      p->extra_threads = NULL;
+      p->main_thread->tgid = p->pid;
       process_link_child(p, parent);
       if (parent && parent->container_id != 0u) {
         (void)container_attach_child(p, parent);
@@ -187,6 +193,8 @@ struct process *process_create_root(const char *name, uint32_t uid,
 
 static struct process *process_fork_in_kernel_tables(struct process *parent) {
   if (!parent) return NULL;
+  /* P10: refuse fork() while sibling threads share the address space/locks. */
+  if (parent->thread_count > 1u) return NULL;
   struct process *child = process_create(parent->name, parent->uid, parent->gid);
   if (!child) return NULL;
   /* Phase 6.5: process_create linked the child into `current_proc`,
@@ -230,6 +238,7 @@ static struct process *process_fork_in_kernel_tables(struct process *parent) {
   child->heap_start = parent->heap_start;
   child->stack_top = parent->stack_top;
   child->mmap_next = parent->mmap_next;
+  proc_strcpy(child->cwd, parent->cwd[0] ? parent->cwd : "/", PROCESS_ARG_MAX);
   if (child->container_id != parent->container_id) {
     container_detach_process(child);
     if (parent->container_id != 0u) {
@@ -247,6 +256,22 @@ static struct process *process_fork_in_kernel_tables(struct process *parent) {
    * the issue by leaving both ends open until process exit. */
   for (int i = 0; i < PROCESS_FD_MAX; i++) {
     child->fds[i] = parent->fds[i];
+    if (child->fds[i].type == FD_TYPE_VFS && child->fds[i].private_data) {
+      if (vfs_ext_ofd_ref(child->fds[i].private_data) != 0) {
+        child->fds[i].type = FD_TYPE_FREE;
+        child->fds[i].private_data = NULL;
+      }
+    } else if (child->fds[i].type == FD_TYPE_PIPE) {
+      int pid_ref = (int)(intptr_t)child->fds[i].private_data;
+      int rc = (child->fds[i].flags & FD_PIPE_FLAG_WRITE)
+                   ? pipe_ref_write(pid_ref)
+                   : pipe_ref_read(pid_ref);
+      if (rc != 0) child->fds[i].type = FD_TYPE_FREE;
+    } else if (child->fds[i].type == FD_TYPE_SOCKET) {
+      extern int socket_ref(int fd) __attribute__((weak));
+      if (socket_ref && socket_ref((int)(intptr_t)child->fds[i].private_data) != 0)
+        child->fds[i].type = FD_TYPE_FREE;
+    }
   }
   return child;
 }
@@ -267,6 +292,53 @@ int process_exec(struct process *proc, const char *path, const char **argv) {
   return elf_load_from_file(proc, path);
 }
 
+/* P03 (Etapa 16B): transactional AS replacement backed by streaming ELF reader
+ * with optional pre-packed SysV argc/argv/envp image. On any error before CR3
+ * switch, the caller's AS, brk/heap/stack, main_thread context and FDs stay
+ * completely intact. */
+int process_exec_replace_stream(struct process *proc,
+                                const struct elf_reader *reader,
+                                const struct elf_argv_image *args) {
+  if (!proc || !reader || !proc->main_thread) return -1;
+  /* P10: refuse exec() while sibling threads share this address space. */
+  if (proc->thread_count > 1u) return -1;
+  extern int elf_load_stream_into_process(struct process *proc,
+                                          const struct elf_reader *reader,
+                                          const struct elf_argv_image *args,
+                                          void (*progress)(void));
+
+  struct vmm_address_space *old_as = proc->address_space;
+  struct vmm_address_space *new_as = vmm_create_address_space();
+  uint64_t old_brk = proc->brk;
+  uint64_t old_heap = proc->heap_start;
+  uint64_t old_stack = proc->stack_top;
+  uint64_t old_rip = proc->main_thread->context.rip;
+  uint64_t old_rsp = proc->main_thread->context.rsp;
+  uint64_t old_cr3 = proc->main_thread->cr3;
+  uint64_t old_ctx_cr3 = proc->main_thread->context.cr3;
+  if (!new_as) return -1;
+
+  proc->address_space = new_as;
+  if (elf_load_stream_into_process(proc, reader, args, NULL) != 0) {
+    proc->address_space = old_as;
+    proc->brk = old_brk;
+    proc->heap_start = old_heap;
+    proc->stack_top = old_stack;
+    proc->main_thread->context.rip = old_rip;
+    proc->main_thread->context.rsp = old_rsp;
+    proc->main_thread->cr3 = old_cr3;
+    proc->main_thread->context.cr3 = old_ctx_cr3;
+    vmm_destroy_address_space(new_as);
+    return -1;
+  }
+
+  proc->exit_code = 0;
+  vmm_switch_address_space(new_as);
+  process_close_cloexec_fds(proc);
+  if (old_as) vmm_destroy_address_space(old_as);
+  return 0;
+}
+
 /* M5 phase B.3: full AS replacement. See header for contract. */
 int process_exec_replace(struct process *proc, const uint8_t *data,
                          size_t size) {
@@ -277,37 +349,28 @@ int process_exec_replace(struct process *proc, const uint8_t *data,
   struct vmm_address_space *new_as = vmm_create_address_space();
   if (!new_as) return -1;
 
-  /* Swap in NEW AS so elf_load_into_process maps into it and
-   * primes proc->main_thread->context.rip/rsp accordingly. */
   proc->address_space = new_as;
-
   if (elf_load_into_process(proc, data, size) != 0) {
-    /* Rollback: keep the old AS as the live one, free the
-     * half-built new AS (frees its private frames; the old AS's
-     * frames retain their refcounts because nothing CoW-shared was
-     * ever published into new_as). */
     proc->address_space = old_as;
     vmm_destroy_address_space(new_as);
     return -1;
   }
 
-  /* Reset per-process bookkeeping that the new image owns. argv
-   * packing for SYS_EXEC is deferred to a later phase; for now the
-   * fresh user stack is empty (RSP-8 sentinel from elf_loader) and
-   * the entry point will see RAX=0 (set by sys_exec just before
-   * sysret), so capylibc's crt0 forwards 0 -> rdi -> main(0). */
   proc->exit_code = 0;
-
-  /* Activate the new AS on this CPU before tearing the old one
-   * down. Order matters: while CR3 still points at old_as, the
-   * destroy walks page tables via the kernel HHDM (not user-half
-   * mappings) and frees user frames. The kernel half is shared
-   * across all ASes so this is safe, but switching first is the
-   * defensive path for future refactors that might add per-AS
-   * kernel-half state. */
   vmm_switch_address_space(new_as);
+  process_close_cloexec_fds(proc);
   if (old_as) vmm_destroy_address_space(old_as);
   return 0;
+}
+
+void process_close_cloexec_fds(struct process *proc) {
+  if (!proc) return;
+  for (int i = 0; i < PROCESS_FD_MAX; ++i) {
+    if (proc->fds[i].type != FD_TYPE_FREE &&
+        (proc->fds[i].flags & FD_FLAG_CLOEXEC)) {
+      process_fd_free(proc, i);
+    }
+  }
 }
 
 void process_exit(int code) {
@@ -338,6 +401,12 @@ void process_exit(int code) {
    * owns before it becomes a zombie (no-op unless the GUI wiring registered
    * the observer). */
   if (g_teardown_fn) g_teardown_fn(me->pid);
+  {
+    extern void shm_ipc_on_process_exit(uint32_t pid) __attribute__((weak));
+    if (shm_ipc_on_process_exit) shm_ipc_on_process_exit(me->pid);
+  }
+  /* P10: wake any parent blocked inside process_wait(me->pid). */
+  task_unblock_channel((void *)me);
   /* Etapa 4 Fase E: feed the thread-crash-survives smoke latch.
    * `code >= 128` is the POSIX-style "death by signal" encoding used
    * by `process_exit(128 + vector)` in x64_exception_dispatch when a
@@ -413,17 +482,27 @@ void process_exit(int code) {
 
 int process_wait(uint32_t pid, int *status) {
   struct process *child = process_by_pid(pid);
+  struct task *me = task_current();
   if (!child) return -1;
   while (child->state != PROC_STATE_ZOMBIE) {
 #if defined(__x86_64__) && !defined(UNIT_TEST)
-    /* The child may be running on another CPU while every other BSP task
-     * sleeps. Let the timer run even if wait was entered with IF masked. */
+    if (me && scheduler_can_sleep_current()) {
+      task_block(me, (void *)child);
+      if (child->state == PROC_STATE_ZOMBIE) {
+        task_wake(me);
+        break;
+      }
+      task_yield();
+      continue;
+    }
     if (!scheduler_can_sleep_current()) {
       uint64_t flags;
       __asm__ volatile("pushfq; popq %0; sti; hlt; cli" : "=r"(flags)
                        :: "memory");
       if (flags & (1u << 9)) __asm__ volatile("sti" ::: "memory");
     }
+#else
+    (void)me;
 #endif
     task_yield();
   }
@@ -484,6 +563,13 @@ void process_destroy(struct process *p) {
     task_kill(p->main_thread->pid);
     p->main_thread = NULL;
   }
+  while (p->extra_threads) {
+    struct task *th = p->extra_threads;
+    p->extra_threads = th->group_next;
+    th->group_next = NULL;
+    task_kill(th->pid);
+  }
+  p->thread_count = 0u;
 
   if (p->address_space) {
     vmm_destroy_address_space(p->address_space);
@@ -498,6 +584,10 @@ void process_destroy(struct process *p) {
    * pid (idempotent: a clean exit already released them in process_exit; a
    * force-destroyed/reaped owner is cleaned up here). No-op unless registered. */
   if (g_teardown_fn) g_teardown_fn(p->pid);
+  {
+    extern void shm_ipc_on_process_exit(uint32_t pid) __attribute__((weak));
+    if (shm_ipc_on_process_exit) shm_ipc_on_process_exit(p->pid);
+  }
 
   container_detach_process(p);
 
@@ -546,7 +636,7 @@ struct process *process_current(void) {
   for (int i = 0; i < PROCESS_MAX; i++) {
     struct process *p = &proc_table[i];
     if (p->state == PROC_STATE_UNUSED) continue;
-    if (p->main_thread == t) return p;
+    if (p->main_thread == t || (t->is_thread && t->tgid == p->pid)) return p;
   }
   return NULL;
 }
@@ -610,6 +700,13 @@ int process_kill(uint32_t pid, int signal) {
     task_kill(p->main_thread->pid);
     p->main_thread = NULL;
   }
+  while (p->extra_threads) {
+    struct task *th = p->extra_threads;
+    p->extra_threads = th->group_next;
+    th->group_next = NULL;
+    task_kill(th->pid);
+  }
+  p->thread_count = 0u;
   /* 2026-05-02: release FDs IMMEDIATELY on kill, even for parented
    * processes that stay ZOMBIE waiting for wait(). The slot itself
    * survives so wait() can still read exit_code, but the kernel
@@ -657,7 +754,10 @@ int process_fd_alloc(struct process *proc) {
     return -1;
   }
   for (int i = 3; i < PROCESS_FD_MAX; i++) {
-    if (proc->fds[i].type == 0) return i;
+    if (proc->fds[i].type == 0) {
+      if (proc->fds[i].fd_gen == 0u) proc->fds[i].fd_gen = 1u;
+      return i;
+    }
   }
   return -1;
 }
@@ -706,7 +806,7 @@ void process_fd_free(struct process *proc, int fd) {
   struct file_descriptor *slot = &proc->fds[fd];
   if (slot->type == FD_TYPE_VFS) {
     struct file *file = (struct file *)slot->private_data;
-    if (file) vfs_close(file);
+    if (file && vfs_ext_ofd_release(file)) vfs_close(file);
   } else if (slot->type == FD_TYPE_PIPE) {
     int pipe_id = (int)(intptr_t)slot->private_data;
     if (slot->flags & FD_PIPE_FLAG_READ) {
@@ -724,6 +824,8 @@ void process_fd_free(struct process *proc, int fd) {
   slot->private_data = NULL;
   slot->flags = 0;
   slot->offset = 0;
+  slot->fd_gen++;
+  if (slot->fd_gen == 0u) slot->fd_gen = 1u;
 }
 
 size_t process_count(void) {

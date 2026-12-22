@@ -311,18 +311,29 @@ int browser_forms_key(struct browser_form_state *st, struct capy_dom_doc *dom,
   }
   if (keycode == '\b' || keycode == 0x7fu) {
     if (st->cursor > 0u) {
-      for (i = st->cursor; i <= st->len; ++i) st->text[i - 1u] = st->text[i];
-      st->cursor--;
-      st->len--;
+      size_t del = 1u;
+      while (del < st->cursor &&
+             (((unsigned char)st->text[st->cursor - del] & 0xC0u) == 0x80u)) {
+        del++;
+      }
+      for (i = st->cursor; i <= st->len; ++i)
+        st->text[i - del] = st->text[i];
+      st->cursor -= del;
+      st->len -= del;
       fm_sync_focused_to_dom(st, dom);
     }
     return 1;
   }
   if (keycode == KEY_DELETE) {
     if (st->cursor < st->len) {
-      for (i = st->cursor + 1u; i <= st->len; ++i)
-        st->text[i - 1u] = st->text[i];
-      st->len--;
+      size_t del = 1u;
+      while (st->cursor + del < st->len &&
+             (((unsigned char)st->text[st->cursor + del] & 0xC0u) == 0x80u)) {
+        del++;
+      }
+      for (i = st->cursor + del; i <= st->len; ++i)
+        st->text[i - del] = st->text[i];
+      st->len -= del;
       fm_sync_focused_to_dom(st, dom);
     }
     return 1;
@@ -338,6 +349,26 @@ int browser_forms_key(struct browser_form_state *st, struct capy_dom_doc *dom,
     return 1;
   }
   return 0;
+}
+
+int browser_forms_insert_utf8(struct browser_form_state *st,
+                              struct capy_dom_doc *dom,
+                              const char *utf8, size_t len) {
+  size_t i;
+  if (!st || !dom || !utf8 || len == 0u ||
+      st->focused_dom_node == CAPY_DOM_NONE)
+    return 0;
+  if (len >= sizeof(st->text) || st->len + len >= sizeof(st->text)) return 0;
+  for (i = 0u; i < len; ++i) {
+    if ((unsigned char)utf8[i] < 0x20u || utf8[i] == 0x7f) return 0;
+  }
+  for (i = st->len + 1u; i > st->cursor; --i)
+    st->text[i - 1u + len] = st->text[i - 1u];
+  for (i = 0u; i < len; ++i) st->text[st->cursor + i] = utf8[i];
+  st->cursor += len;
+  st->len += len;
+  fm_sync_focused_to_dom(st, dom);
+  return 1;
 }
 
 /* ---- Overflow menu popover ---------------------------------------------- */

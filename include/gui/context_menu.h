@@ -58,6 +58,7 @@ void context_menu_close(void);
  *   - context_menu_handle_hover: idempotente, atualiza hover_index. */
 int context_menu_handle_click(int32_t screen_x, int32_t screen_y);
 void context_menu_handle_hover(int32_t screen_x, int32_t screen_y);
+int context_menu_handle_key(uint32_t keycode, char ch);
 
 /* Retorna 1 se ha um popup aberto. */
 int context_menu_is_open(void);

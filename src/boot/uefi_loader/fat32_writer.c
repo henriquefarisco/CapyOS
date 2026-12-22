@@ -150,13 +150,15 @@ static EFI_STATUS fat32_verify_chain(
   return status;
 }
 
-EFI_STATUS fat32_write_volume(EFI_BLOCK_IO_PROTOCOL *bio,
-                              UINT32 expected_media_id,
-                              UINT64 part_lba, UINT64 total_sectors,
-                                     const UINT8 *bootx64, UINTN bootx64_sz,
-                                     const UINT8 *kernel, UINTN kernel_sz,
-                                     const UINT8 *manifest, UINTN manifest_sz,
-                                     const UINT8 *bootcfg, UINTN bootcfg_sz) {
+EFI_STATUS fat32_write_volume_ex(EFI_BLOCK_IO_PROTOCOL *bio,
+                                 UINT32 expected_media_id,
+                                 UINT64 part_lba, UINT64 total_sectors,
+                                 const UINT8 *bootx64, UINTN bootx64_sz,
+                                 const UINT8 *kernel, UINTN kernel_sz,
+                                 const UINT8 *manifest, UINTN manifest_sz,
+                                 const UINT8 *bootcfg, UINTN bootcfg_sz,
+                                 const struct fat32_extra_file *extras,
+                                 UINTN extra_count) {
   if (!bio || !bio->Media)
     return EFI_INVALID_PARAMETER;
   if (bio->Media->BlockSize != 512)
@@ -229,8 +231,19 @@ EFI_STATUS fat32_write_volume(EFI_BLOCK_IO_PROTOCOL *bio,
     return EFI_OUT_OF_RESOURCES;
   }
 
+  if (extra_count > FAT32_MAX_EXTRA_FILES ||
+      (extra_count > 0u && !extras))
+    return EFI_INVALID_PARAMETER;
+  for (UINTN i = 0u; i < extra_count; ++i) {
+    if (extras[i].size > UINT32_MAX ||
+        (!extras[i].data && extras[i].size != 0u))
+      return EFI_UNSUPPORTED;
+  }
+
   UINT32 bootx64_cl = 0, kernel_cl = 0, manifest_cl = 0, bootcfg_cl = 0;
   UINT32 bootx64_need = 0, kernel_need = 0, manifest_need = 0, bootcfg_need = 0;
+  UINT32 extra_cl[FAT32_MAX_EXTRA_FILES] = {0};
+  UINT32 extra_need[FAT32_MAX_EXTRA_FILES] = {0};
   if (!fat32_alloc_contig(fat, fat_len, bytes_per_cluster, &next_free,
                           bootx64_sz, &bootx64_cl, &bootx64_need)) {
     Print(L"[UEFI] FAT32 cluster allocation failed: BOOTX64 bytes=%lu\r\n",
@@ -261,6 +274,17 @@ EFI_STATUS fat32_write_volume(EFI_BLOCK_IO_PROTOCOL *bio,
             (UINT64)bootcfg_sz);
       FreePool(fat);
       return EFI_OUT_OF_RESOURCES;
+    }
+  }
+  for (UINTN i = 0u; i < extra_count; ++i) {
+    if (extras[i].data && extras[i].size > 0u) {
+      if (!fat32_alloc_contig(fat, fat_len, bytes_per_cluster, &next_free,
+                              extras[i].size, &extra_cl[i], &extra_need[i])) {
+        Print(L"[UEFI] FAT32 cluster allocation failed: extra[%lu] bytes=%lu\r\n",
+              (UINT64)i, (UINT64)extras[i].size);
+        FreePool(fat);
+        return EFI_OUT_OF_RESOURCES;
+      }
     }
   }
 
@@ -469,6 +493,21 @@ EFI_STATUS fat32_write_volume(EFI_BLOCK_IO_PROTOCOL *bio,
   if (bootcfg && bootcfg_sz) {
     fat32_dirent83(&boot_dir[boot_file_off], "CAPYCFG ", "BIN", 0x20,
                    bootcfg_cl, (UINT32)bootcfg_sz);
+    boot_file_off += 32;
+  }
+  for (UINTN i = 0u; i < extra_count; ++i) {
+    if (extras[i].data && extras[i].size > 0u &&
+        boot_file_off + 32u <= bytes_per_cluster) {
+      char n8[9];
+      char e3[4];
+      for (UINTN k = 0u; k < 8u; ++k) n8[k] = extras[i].name8[k];
+      n8[8] = '\0';
+      for (UINTN k = 0u; k < 3u; ++k) e3[k] = extras[i].ext3[k];
+      e3[3] = '\0';
+      fat32_dirent83(&boot_dir[boot_file_off], n8, e3, 0x20,
+                     extra_cl[i], (UINT32)extras[i].size);
+      boot_file_off += 32;
+    }
   }
 
   stt = fat32_write_cluster(bio, expected_media_id, data_start_lba, spc, bytes_per_cluster,
@@ -507,8 +546,23 @@ EFI_STATUS fat32_write_volume(EFI_BLOCK_IO_PROTOCOL *bio,
     stt = fat32_write_chain_contig(bio, expected_media_id, data_start_lba, spc, bytes_per_cluster,
                                    scratch, bootcfg_cl, bootcfg_need, bootcfg,
                                    bootcfg_sz);
+  for (UINTN i = 0u; !EFI_ERROR(stt) && i < extra_count; ++i) {
+    if (extras[i].data && extras[i].size > 0u) {
+      stt = fat32_write_chain_contig(bio, expected_media_id, data_start_lba, spc,
+                                     bytes_per_cluster, scratch, extra_cl[i],
+                                     extra_need[i], extras[i].data,
+                                     extras[i].size);
+    }
+  }
   if (!EFI_ERROR(stt))
     stt = uefi_block_io_flush(bio, expected_media_id);
+  for (UINTN i = 0u; !EFI_ERROR(stt) && i < extra_count; ++i) {
+    if (extras[i].data && extras[i].size > 0u) {
+      stt = fat32_verify_chain(bio, expected_media_id, data_start_lba, spc,
+                               bytes_per_cluster, extra_cl[i], extra_need[i],
+                               extras[i].data, extras[i].size);
+    }
+  }
   if (!EFI_ERROR(stt))
     stt = fat32_verify_chain(bio, expected_media_id, data_start_lba, spc,
                              bytes_per_cluster, bootx64_cl, bootx64_need,
@@ -552,5 +606,18 @@ EFI_STATUS fat32_write_volume(EFI_BLOCK_IO_PROTOCOL *bio,
     return stt;
 
   return uefi_block_io_flush(bio, expected_media_id);
+}
+
+EFI_STATUS fat32_write_volume(EFI_BLOCK_IO_PROTOCOL *bio,
+                              UINT32 expected_media_id,
+                              UINT64 part_lba, UINT64 total_sectors,
+                              const UINT8 *bootx64, UINTN bootx64_sz,
+                              const UINT8 *kernel, UINTN kernel_sz,
+                              const UINT8 *manifest, UINTN manifest_sz,
+                              const UINT8 *bootcfg, UINTN bootcfg_sz) {
+  return fat32_write_volume_ex(bio, expected_media_id, part_lba, total_sectors,
+                               bootx64, bootx64_sz, kernel, kernel_sz,
+                               manifest, manifest_sz, bootcfg, bootcfg_sz,
+                               NULL, 0u);
 }
 

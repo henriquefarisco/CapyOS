@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "capylibc-net/capy_net.h"
+#include "capy_net_http_pool.h"
 
 /* Minimal recording transport fakes for standalone execution. */
 static const uint8_t *g_rx_buf;
@@ -16,6 +17,9 @@ static size_t g_rx_pos;
 static char g_tx_buf[8192];
 static size_t g_tx_len;
 static capy_net_err_t g_last_err;
+static int g_connect_calls;
+static int g_close_calls;
+static int g_next_fd = 7;
 
 void capy_net_internal_set_error(capy_net_err_t err) { g_last_err = err; }
 void capy_net_internal_reset_error(void) { g_last_err = CAPY_NET_OK; }
@@ -30,7 +34,8 @@ capy_net_err_t capy_net_internal_tls_error_to_net(capy_tls_err_t err) {
 }
 int capy_tcp_connect_host(const char *host, uint16_t port) {
   (void)host; (void)port;
-  return 7;
+  g_connect_calls++;
+  return g_next_fd++;
 }
 long capy_send_all(int fd, const void *buf, size_t len) {
   (void)fd;
@@ -51,7 +56,7 @@ long capy_recv_all(int fd, void *buf, size_t cap) {
   g_rx_pos += avail;
   return (long)avail;
 }
-int capy_close(int fd) { (void)fd; return 0; }
+int capy_close(int fd) { (void)fd; g_close_calls++; return 0; }
 struct capy_tls_context *capy_tls_connect_tcp(
     int fd, const char *sni, const struct capy_tls_config *cfg) {
   (void)fd; (void)sni; (void)cfg;
@@ -235,11 +240,126 @@ static void test_cookie_header_and_overflow_preserve(void) {
         "Set-Cookie preserved past 16-header cap");
 }
 
+extern int capy_http_inflate_ratio_ok(size_t in_len, size_t out_len,
+                                      size_t max_out);
+
+static void test_inflate_ratio_guard(void) {
+  CHECK(capy_http_inflate_ratio_ok(170u * 1024u, 17u * 1024u * 1024u,
+                                   32u * 1024u * 1024u) == 1,
+        "legitimate >16 MiB compressed document allowed");
+  CHECK(capy_http_inflate_ratio_ok(1024u, 17u * 1024u * 1024u,
+                                   32u * 1024u * 1024u) == 0,
+        "zip bomb ratio >200:1 rejected");
+  CHECK(capy_http_inflate_ratio_ok(200u * 1024u, 33u * 1024u * 1024u,
+                                   32u * 1024u * 1024u) == 0,
+        "output above 32 MiB cap rejected");
+  CHECK(capy_http_inflate_ratio_ok(128u, 16384u, 32u * 1024u * 1024u) == 1,
+        "small compressed document allowed");
+}
+
+static void test_keep_alive_pool(void) {
+  static const char ka_resp[] =
+      "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK";
+  static const char close_resp[] =
+      "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nBY";
+  static const char h10_close[] =
+      "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n10";
+  static const char h10_ka[] =
+      "HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nKA";
+  static const char eof_resp[] =
+      "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\n\r\nEF";
+  struct capy_http_request_opts opts;
+  struct capy_http_response resp;
+  uint8_t body[16];
+  int rc;
+
+  capy_http_pool_close_all();
+  g_connect_calls = 0;
+  g_close_calls = 0;
+  memset(&opts, 0, sizeof(opts));
+  opts.method = "GET";
+
+  reset_wire((const uint8_t *)ka_resp, strlen(ka_resp));
+  rc = capy_http_exchange("http://pool.test/1", &opts, body, sizeof(body), &resp);
+  CHECK(rc == 0 && g_connect_calls == 1 && g_close_calls == 0 &&
+            strstr(g_tx_buf, "Connection: keep-alive\r\n") != NULL,
+        "keep-alive GET keeps socket pooled");
+
+  reset_wire((const uint8_t *)ka_resp, strlen(ka_resp));
+  rc = capy_http_exchange("http://pool.test/2", &opts, body, sizeof(body), &resp);
+  CHECK(rc == 0 && g_connect_calls == 1 && g_close_calls == 0,
+        "second GET reuses pooled socket");
+
+  /* Stale idle EOF on idempotent GET retries once on a fresh socket. */
+  reset_wire((const uint8_t *)"", 0u);
+  rc = capy_http_exchange("http://pool.test/stale", &opts, body, sizeof(body), &resp);
+  CHECK(rc == -1 && g_connect_calls == 2 && g_close_calls == 2,
+        "stale pooled GET retries exactly once on fresh socket");
+
+  /* Seed pool, then POST must NOT retry on stale EOF. */
+  g_connect_calls = 0;
+  g_close_calls = 0;
+  reset_wire((const uint8_t *)ka_resp, strlen(ka_resp));
+  rc = capy_http_exchange("http://pool.test/seed", &opts, body, sizeof(body), &resp);
+  CHECK(rc == 0 && g_connect_calls == 1, "re-seed pool for POST test");
+  opts.method = "POST";
+  reset_wire((const uint8_t *)"", 0u);
+  rc = capy_http_exchange("http://pool.test/submit", &opts, body, sizeof(body), &resp);
+  CHECK(rc == -1 && g_connect_calls == 1 && g_close_calls == 1,
+        "POST does not retry on stale pooled EOF");
+
+  /* Server Connection: close evicts/closes socket immediately. */
+  opts.method = "GET";
+  g_connect_calls = 0;
+  g_close_calls = 0;
+  reset_wire((const uint8_t *)close_resp, strlen(close_resp));
+  rc = capy_http_exchange("http://pool.test/c", &opts, body, sizeof(body), &resp);
+  CHECK(rc == 0 && g_connect_calls == 1 && g_close_calls == 1,
+        "server Connection: close closes socket");
+
+  /* HTTP/1.0 defaults to close unless Connection: keep-alive is present. */
+  reset_wire((const uint8_t *)h10_close, strlen(h10_close));
+  rc = capy_http_exchange("http://pool.test/10c", &opts, body, sizeof(body), &resp);
+  CHECK(rc == 0 && g_connect_calls == 2 && g_close_calls == 2,
+        "HTTP/1.0 without keep-alive closes socket");
+
+  reset_wire((const uint8_t *)h10_ka, strlen(h10_ka));
+  rc = capy_http_exchange("http://pool.test/10k", &opts, body, sizeof(body), &resp);
+  CHECK(rc == 0 && g_connect_calls == 3 && g_close_calls == 2,
+        "HTTP/1.0 with keep-alive + Content-Length pools socket");
+
+  capy_http_pool_close_all();
+  CHECK(g_close_calls == 3, "pool_close_all closes idle socket");
+
+  /* EOF-framed response MUST close even if server sent Connection: keep-alive. */
+  reset_wire((const uint8_t *)eof_resp, strlen(eof_resp));
+  rc = capy_http_exchange("http://pool.test/eof", &opts, body, sizeof(body), &resp);
+  CHECK(rc == 0 && g_close_calls == 4,
+        "EOF-framed response never returned to pool");
+
+  /* Streaming download keeps Connection: close and closes socket. */
+  {
+    struct stream_sink sink;
+    static const char swire[] =
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nDL";
+    memset(&sink, 0, sizeof(sink));
+    reset_wire((const uint8_t *)swire, strlen(swire));
+    rc = capy_http_download_stream("http://pool.test/dl", NULL, sink_cb, &sink,
+                                   &resp);
+    CHECK(rc == 0 && g_close_calls == 5 &&
+              strstr(g_tx_buf, "Connection: close\r\n") != NULL,
+          "streaming download sends Connection: close and closes socket");
+  }
+}
+
 int main(void) {
   test_gzip_and_privacy_headers();
   test_post_json();
   test_streaming_download_chunked();
   test_cookie_header_and_overflow_preserve();
+  test_inflate_ratio_guard();
+  test_keep_alive_pool();
+  capy_http_pool_close_all();
   printf("[test_capylibc_net_http_client] runs=%d failures=%d\n",
          g_runs, g_failures);
   return g_failures == 0 ? 0 : 1;

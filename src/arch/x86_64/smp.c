@@ -12,6 +12,8 @@
 #include "drivers/serial/serial_com1.h"
 #include "kernel/scheduler_work.h"
 #include "memory/vmm.h"
+#include "kernel/spinlock.h"
+#include <stddef.h>
 
 #define AP_STACK_BYTES 16384u
 #define AP_BOOT_TIMEOUT_US 100000u
@@ -101,6 +103,16 @@ void x64_ap_main(uint32_t index) {
 int smp_wake_cpu(unsigned cpu) {
   return cpu && cpu < topology.cpu_count
       ? apic_send_fixed(slots[cpu].apic_id, SMP_IPI_VECTOR) : -1;
+}
+
+void smp_halt_other_cpus(void) {
+  if (!madt_valid || topology.cpu_count <= 1u) return;
+  for (uint32_t i = 1u; i < topology.cpu_count; ++i) {
+    if (topology.online_count > 1u || slots[i].apic_id != slots[0].apic_id) {
+      (void)apic_send_init(slots[i].apic_id);
+    }
+  }
+  x64_timebase_wait_us(5000u);
 }
 
 void smp_ipi_ack(void) {
@@ -265,4 +277,74 @@ struct cpu_info *smp_cpu_at(uint32_t index) {
 
 void smp_get_info(struct smp_info *out) {
   if (out) *out = topology;
+}
+
+static struct spinlock g_tlb_lock = SPINLOCK_INIT;
+static uint64_t g_tlb_target_cr3;
+static uint64_t g_tlb_start;
+static size_t g_tlb_pages;
+static uint32_t g_tlb_acks;
+static uint64_t g_tlb_ack_total;
+
+static inline uint64_t smp_read_cr3(void) {
+  uint64_t v;
+  __asm__ volatile("movq %%cr3, %0" : "=r"(v));
+  return v;
+}
+
+static inline void smp_write_cr3(uint64_t v) {
+  __asm__ volatile("movq %0, %%cr3" : : "r"(v) : "memory");
+}
+
+void smp_tlb_shootdown_ack(void) {
+  uint64_t target = __atomic_load_n(&g_tlb_target_cr3, __ATOMIC_ACQUIRE);
+  uint64_t cur = smp_read_cr3();
+  if (target == 0ULL || (cur & ~0xFFFULL) == target) {
+    size_t pages = __atomic_load_n(&g_tlb_pages, __ATOMIC_ACQUIRE);
+    uint64_t start = __atomic_load_n(&g_tlb_start, __ATOMIC_ACQUIRE);
+    if (pages > 0u && pages <= 16u) {
+      for (size_t i = 0u; i < pages; ++i) {
+        uint64_t va = start + (uint64_t)i * (uint64_t)VMM_PAGE_SIZE;
+        __asm__ volatile("invlpg (%0)" : : "r"(va) : "memory");
+      }
+    } else {
+      smp_write_cr3(cur);
+    }
+  }
+  apic_eoi();
+  (void)__atomic_fetch_add(&g_tlb_ack_total, 1u, __ATOMIC_RELAXED);
+  (void)__atomic_fetch_add(&g_tlb_acks, 1u, __ATOMIC_RELEASE);
+}
+
+uint64_t smp_tlb_ack_total(void) {
+  return __atomic_load_n(&g_tlb_ack_total, __ATOMIC_ACQUIRE);
+}
+
+void smp_tlb_shootdown(uint64_t cr3_phys, uint64_t start, size_t pages) {
+  uint32_t self_apic;
+  uint32_t expected = 0u;
+  uint64_t t0;
+  if (topology.online_count <= 1u) return;
+  /* Keep IF enabled while acquiring g_tlb_lock: smp_tlb_shootdown_ack() is
+   * lock-free, so two CPUs calling shootdown simultaneously can still service
+   * each other's IPI without deadlocking until timeout. */
+  spin_lock(&g_tlb_lock);
+  self_apic = apic_id();
+  __atomic_store_n(&g_tlb_target_cr3, cr3_phys & ~0xFFFULL, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_tlb_start, start, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_tlb_pages, pages, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_tlb_acks, 0u, __ATOMIC_RELEASE);
+  for (uint32_t i = 0u; i < topology.cpu_count; ++i) {
+    if (topology.cpus[i].state != CPU_STATE_ONLINE) continue;
+    if (topology.cpus[i].apic_id == self_apic) continue;
+    if (apic_send_fixed(topology.cpus[i].apic_id, SMP_TLB_VECTOR) == 0) {
+      expected++;
+    }
+  }
+  t0 = x64_timebase_now_us();
+  while (__atomic_load_n(&g_tlb_acks, __ATOMIC_ACQUIRE) < expected) {
+    __asm__ volatile("pause" ::: "memory");
+    if (x64_timebase_now_us() - t0 > 50000u) break;
+  }
+  spin_unlock(&g_tlb_lock);
 }

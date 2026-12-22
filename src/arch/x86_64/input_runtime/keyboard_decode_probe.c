@@ -67,26 +67,39 @@ static int find_us_scancode_for_char(char ch, uint8_t *out_sc, int *out_shift) {
   return 0;
 }
 
-char scancode_to_ascii(struct x64_input_runtime *runtime, uint8_t sc,
-                              int shift) {
+char scancode_to_ascii_ex(struct x64_input_runtime *runtime, uint8_t sc,
+                          int shift, int altgr, int capslock) {
   const struct keyboard_layout *layout = active_layout_map();
   if (!runtime || sc >= 128 || !layout) {
     return 0;
   }
 
-  const char *mapping = shift ? layout->shift : layout->base;
+  int is_altgr = (altgr && layout->altgr[sc]) ? 1 : 0;
+  const char *mapping = is_altgr ? layout->altgr
+                      : (shift ? layout->shift : layout->base);
   char ch = mapping[sc];
   if (!ch) {
     return 0;
   }
+  if (capslock && !is_altgr) {
+    if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
+    else if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+  }
 
   uint8_t dead_flags = layout->dead[sc];
-  int is_dead = shift ? ((dead_flags & 0x2) != 0) : ((dead_flags & 0x1) != 0);
+  int is_dead = is_altgr ? ((dead_flags & 0x4) != 0)
+              : (shift ? ((dead_flags & 0x2) != 0)
+                       : ((dead_flags & 0x1) != 0));
   if (!keyboard_compose_step(&runtime->dead_accent, &runtime->pending_char, ch,
                              is_dead, &ch)) {
     return 0;
   }
   return ch;
+}
+
+char scancode_to_ascii(struct x64_input_runtime *runtime, uint8_t sc,
+                       int shift) {
+  return scancode_to_ascii_ex(runtime, sc, shift, 0, 0);
 }
 
 uint8_t normalize_extended_scancode(uint8_t scancode) {

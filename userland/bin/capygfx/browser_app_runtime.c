@@ -10,6 +10,7 @@
 #include "browser_app_runtime.h"
 
 #include "capy_js2.h"
+#include "capy_js2_mod_run.h"
 #include "css_style.h"
 #include "drivers/input/keyboard_layout.h"
 #include "net/http_csp.h"
@@ -50,6 +51,10 @@ extern void browser_rt_storage_clr(const char *origin, int is_session,
                                    int privacy_strict);
 extern void browser_rt_cookies_save_disk(const struct http_cookie_jar *jar,
                                          int privacy_strict, long now);
+extern int browser_app_run_modules(struct j2_vm *vm, const char *base_url,
+                                   j2_mod_fetch_fn fetch_fn,
+                                   j2_mod_allow_inline_fn allow_inline_fn,
+                                   void *cb_ctx);
 
 struct rt_ctx {
   struct browser_fetch_ctx *fetch;
@@ -65,6 +70,9 @@ struct rt_ctx {
 static struct j2_vm g_j2_vm;
 static struct rt_ctx g_rt_ctx;
 static const struct capy_dl_px *g_rt_dl_px;
+static const struct capy_style_sheet *g_rt_style_sheet;
+static struct capy_style_tree *g_rt_style_tree;
+static int g_rt_style_valid;
 static int g_rt_active;
 
 #if !RT_HOST_BUILD
@@ -470,6 +478,39 @@ static int rt_check_js_redirect(const char *page_url, char *out_redirect,
                                           out_redirect_cap);
 }
 
+static int rt_mod_allow_inline_cb(void *ctx) {
+  struct rt_ctx *rc = (struct rt_ctx *)ctx;
+  if (!rc || !rc->fetch) return 1;
+  if (http_csp_allow_inline_script(&rc->fetch->csp)) return 1;
+  rc->fetch->privacy.csp_blocked++;
+  return 0;
+}
+
+static int rt_mod_fetch_cb(void *ctx, const char *url,
+                           const char **out_src, size_t *out_len) {
+  struct rt_ctx *rc = (struct rt_ctx *)ctx;
+  int res;
+  if (!rc || !rc->fetch || !rc->scratch_resp || !url || !out_src || !out_len)
+    return -1;
+  *out_src = NULL;
+  *out_len = 0u;
+  rt_yield_cb(NULL);
+  res = rt_fetch_follow(rc->fetch, rc->page_secure, rc->now_ticks,
+                        HTTP_CSP_SCRIPT_SRC, url, NULL, NULL, 0u,
+                        rc->scratch_resp);
+  if (res < 0 || rc->scratch_resp->status_code < 200 ||
+      rc->scratch_resp->status_code >= 300 || !rc->scratch_resp->body ||
+      rc->scratch_resp->body_len == 0u ||
+      rc->scratch_resp->body_len > RT_MAX_EXT_SCRIPT_BYTES)
+    return -1;
+  /* Per HTML spec, module scripts always require CORS clearance. */
+  if (!browser_fetch_cors_allowed(rc->fetch, url, rc->scratch_resp))
+    return -1;
+  *out_src = (const char *)rc->scratch_resp->body;
+  *out_len = rc->scratch_resp->body_len;
+  return 0;
+}
+
 /* ---- Public runtime entry points ---------------------------------------- */
 
 static void rt_drain_dynamic_scripts(void) {
@@ -515,6 +556,29 @@ void browser_rt_set_dl_px(const struct capy_dl_px *dl_px) {
   g_rt_dl_px = dl_px;
 }
 
+void browser_rt_set_style_ctx(const struct capy_style_sheet *sheet,
+                              struct capy_style_tree *tree) {
+  g_rt_style_sheet = sheet;
+  g_rt_style_tree = tree;
+  g_rt_style_valid = 0;
+}
+
+static int rt_computed_style_cb(void *ctx, size_t dom_node,
+                                j2_style_emit_fn emit, void *emit_ctx) {
+  (void)ctx;
+  if (!g_rt_style_sheet || !g_rt_style_tree || !g_j2_vm.doc ||
+      dom_node >= g_j2_vm.doc->node_count)
+    return 0;
+  if (!g_rt_style_valid || g_j2_vm.dom_dirty) {
+    if (capy_style_compute(g_j2_vm.doc, g_rt_style_sheet, g_rt_style_tree) != 0)
+      return 0;
+    g_rt_style_valid = 1;
+  }
+  if (dom_node >= g_rt_style_tree->node_count) return 0;
+  capy_style_emit_computed(&g_rt_style_tree->styles[dom_node], emit, emit_ctx);
+  return 1;
+}
+
 int browser_rt_take_media_dirty(void) {
   return g_rt_active ? j2_take_media_dirty(&g_j2_vm) : 0;
 }
@@ -538,6 +602,7 @@ void browser_rt_reset(void) {
     g_rt_active = 0;
   }
   g_rt_dl_px = NULL;
+  g_rt_style_valid = 0;
   rt_arena_reset();
 }
 
@@ -591,6 +656,7 @@ int browser_rt_start_page(struct capy_page *page,
   hooks.get_rect = rt_get_rect_cb;
   hooks.cookie_get = rt_cookie_get_cb;
   hooks.cookie_set = rt_cookie_set_cb;
+  hooks.get_computed_style = rt_computed_style_cb;
   hooks.user_ctx = &g_rt_ctx;
 
   if (j2_init(&g_j2_vm, &page->dom, page_url, &hooks) != 0) return 0;
@@ -604,10 +670,10 @@ int browser_rt_start_page(struct capy_page *page,
 
   {
     uint64_t start_ms = rt_now_ms();
-    /* 3. Execute inline <script> blocks when CSP permits them. */
+    /* 3. Execute inline <script> blocks when CSP permits them.
+     * Defer DOMContentLoaded/load until after external scripts finish. */
     if (!fetch || http_csp_allow_inline_script(&fetch->csp)) {
-      (void)j2_run_page_scripts(&g_j2_vm);
-      j2_drain_microtasks(&g_j2_vm);
+      (void)j2_run_inline_scripts(&g_j2_vm);
     } else {
       fetch->privacy.csp_blocked++;
     }
@@ -638,6 +704,13 @@ int browser_rt_start_page(struct capy_page *page,
         rt_yield_cb(NULL);
       }
     }
+  }
+
+  /* 5. Deferred <script type="module"> graphs run after classic scripts and
+   * before DOMContentLoaded / load (HTML spec order). */
+  if (!compatibility_mode) {
+    (void)browser_app_run_modules(&g_j2_vm, page_url, rt_mod_fetch_cb,
+                                  rt_mod_allow_inline_cb, &g_rt_ctx);
   }
 
   (void)j2_dispatch_simple(&g_j2_vm, "DOMContentLoaded", CAPY_DOM_NONE);

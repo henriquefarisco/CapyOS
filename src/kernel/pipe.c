@@ -67,15 +67,31 @@ int pipe_write(int pipe_id, const void *buf, size_t len) {
   return (int)to_write;
 }
 
+int pipe_ref_read(int pipe_id) {
+  if (pipe_id < 0 || pipe_id >= PIPE_MAX || g_pipes[pipe_id].read_open <= 0) {
+    return -1;
+  }
+  g_pipes[pipe_id].read_open++;
+  return 0;
+}
+
+int pipe_ref_write(int pipe_id) {
+  if (pipe_id < 0 || pipe_id >= PIPE_MAX || g_pipes[pipe_id].write_open <= 0) {
+    return -1;
+  }
+  g_pipes[pipe_id].write_open++;
+  return 0;
+}
+
 int pipe_close_read(int pipe_id) {
   if (pipe_id < 0 || pipe_id >= PIPE_MAX) return -1;
-  g_pipes[pipe_id].read_open = 0;
+  if (g_pipes[pipe_id].read_open > 0) g_pipes[pipe_id].read_open--;
   return 0;
 }
 
 int pipe_close_write(int pipe_id) {
   if (pipe_id < 0 || pipe_id >= PIPE_MAX) return -1;
-  g_pipes[pipe_id].write_open = 0;
+  if (g_pipes[pipe_id].write_open > 0) g_pipes[pipe_id].write_open--;
   return 0;
 }
 

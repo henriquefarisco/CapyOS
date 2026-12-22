@@ -34,8 +34,8 @@
  * (<=HTTP_MAX_PATH). */
 #define BROWSER_FETCH_URL_MAX (HTTP_MAX_HOST + HTTP_MAX_PATH + 16u)
 
-/* Per-fetch response body scratch (16 MiB lazy capy_mmap/calloc arena). */
-#define BROWSER_FETCH_BODY_MAX (16u * 1024u * 1024u)
+/* Per-fetch response body scratch (32 MiB lazy capy_mmap/calloc arena). */
+#define BROWSER_FETCH_BODY_MAX (32u * 1024u * 1024u)
 
 struct browser_fetch_header {
   const char *name;
@@ -59,6 +59,8 @@ struct browser_fetch_ctx {
   long last_now;                      /* injected clock for active transport */
   uint8_t *fetch_body;                /* lazy real-transport body scratch */
   size_t fetch_body_cap;
+  void *wire_resp;                    /* P13: lazy per-context capy_http_response */
+  char *cookie_buf;                   /* P13: lazy per-context Cookie header buf */
 };
 
 /* Reset the session (cache + jar), the HSTS store and the transport counter. */

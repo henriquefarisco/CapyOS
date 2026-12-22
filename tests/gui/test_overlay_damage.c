@@ -3,6 +3,7 @@
 #include "drivers/input/keyboard_layout.h"
 #include "gui/context_menu.h"
 #include "gui/compositor.h"
+#include "gui/compositor_v2.h"
 #include "gui/core/internal/compositor_internal.h"
 #include "gui/event.h"
 #include "gui/font.h"
@@ -24,6 +25,12 @@ static void reset_fixture(void) {
   for (uint32_t i = 0u; i < 320u * 200u; ++i) framebuffer[i] = 0u;
   gui_event_init();
   compositor_init(framebuffer, 320u, 200u, 320u * 4u);
+  {
+    const struct gui_theme_v2 *t2 = comp2_theme();
+    comp2_set_visual_prefs(t2->accent, t2->wallpaper_id, t2->reduce_transparency,
+                           t2->reduce_motion, t2->max_performance,
+                           CAPY_SHELL_CLASSIC, t2->brightness_pct);
+  }
 }
 
 static void shutdown_fixture(void) {
@@ -698,11 +705,50 @@ static void test_inline_prompt_secret_uses_input_damage(void) {
   shutdown_fixture();
 }
 
+static void test_context_menu_aguas_layout(void) {
+  struct context_menu_item items[3] = {
+    { "Abrir", 1u, 1u, 0u },
+    { "", 0u, 0u, 0u },
+    { "Apagar", 2u, 1u, 0u }
+  };
+  struct gui_window *popup;
+  const struct gui_theme_v2 *t2 = comp2_theme();
+  uint32_t prev_accent = t2->accent;
+  uint8_t prev_wp = t2->wallpaper_id, prev_rt = t2->reduce_transparency;
+  uint8_t prev_rm = t2->reduce_motion, prev_mp = t2->max_performance;
+  uint8_t prev_sm = t2->shell_mode, prev_br = t2->brightness_pct;
+  reset_fixture();
+  comp2_set_visual_prefs(prev_accent, prev_wp, prev_rt, prev_rm, prev_mp,
+                         CAPY_SHELL_AGUAS, prev_br);
+  TEST("context menu aguas: rounded layout, hover and click");
+  g_context_pick_called = 0;
+  g_context_pick_action = 0u;
+  if (context_menu_show(items, 3u, 10, 20, context_pick_cb, 0) != 0) {
+    FAIL("show");
+    comp2_set_visual_prefs(prev_accent, prev_wp, prev_rt, prev_rm, prev_mp,
+                           prev_sm, prev_br);
+    shutdown_fixture();
+    return;
+  }
+  popup = compositor_window_at(14, 24);
+  compositor_render();
+  context_menu_handle_hover(20, 34);
+  compositor_render();
+  int geom_ok = (popup && popup->frame.width == 204u && popup->corner_radius == 12u);
+  (void)context_menu_handle_click(20, 34);
+  if (geom_ok && g_context_pick_called == 1 && g_context_pick_action == 1u) PASS();
+  else FAIL("aguas geometry/click");
+  comp2_set_visual_prefs(prev_accent, prev_wp, prev_rt, prev_rm, prev_mp,
+                         prev_sm, prev_br);
+  shutdown_fixture();
+}
+
 int test_overlay_damage_run(void) {
   tests_run = 0;
   tests_passed = 0;
   printf("\n[gui] Overlay damage tests\n");
   test_context_menu_hover_uses_row_damage();
+  test_context_menu_aguas_layout();
   test_context_menu_disabled_and_separator_do_not_hover();
   test_context_menu_click_ignores_disabled_and_separator();
   test_context_menu_hover_outside_clears_row();

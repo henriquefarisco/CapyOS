@@ -136,7 +136,7 @@ A novidade da Etapa 4 é o handshake `capy-ui-widget` v1 com `CapyUI`. Isso requ
 1. Quando o scaffolding do widget contract estiver pronto no core, bumpar a sister repo `CapyUI` para uma versão que publique `capy-ui-widget` v1.
 2. Atualizar `docs/reference/integration/compatibility-matrix.md` §1 com a nova pinagem do `CapyUI`.
 3. Atualizar `docs/reference/integration/external-core-repositories.md` com nota "starts active" para `capy-ui-widget` v1.
-4. Atualizar `../CapyUI/.windsurf/` para refletir que o gate Etapa 4 está ativo (workflow `cross-repo-contract-sync`).
+4. Atualizar os metadados de governança de `../CapyUI/` para refletir que o gate Etapa 4 está ativo (workflow `cross-repo-contract-sync`).
 
 Esses passos NÃO foram executados nesta janela porque o scaffolding do contrato no core ainda não existe — eles são o sub-gate inicial da Etapa 4.
 
@@ -174,12 +174,12 @@ Itens ainda a atualizar (anti-drift pendente nesta sessão):
 
 - [ ] `docs/operations/etapa-4-external-validation-playbook.md` (criação).
 - [ ] `README.md` se mencionar a Etapa ativa.
-- [ ] `.windsurf/README.md`.
-- [ ] `.windsurf/skills/capyos-project-map/SKILL.md`.
-- [ ] `.windsurf/rules/00-project-authority.md` para refletir Etapa 4 ativa.
+- [ ] Índice de governança do repositório.
+- [ ] Mapa do projeto na governança.
+- [ ] Regras de autoridade do projeto para refletir Etapa 4 ativa.
 - [ ] `docs/reference/integration/external-core-repositories.md` (nota "starts active" para `capy-ui-widget` quando o scaffolding começar).
 
-Sister repo `../CapyUI/.windsurf/` **não** será tocado nesta janela. O gate só abre formalmente quando o scaffolding do widget contract estiver in-tree no core. Workflow `cross-repo-contract-sync` deve ser invocado na primeira alpha de scaffolding.
+Os metadados de governança de `../CapyUI/` **não** serão tocados nesta janela. O gate só abre formalmente quando o scaffolding do widget contract estiver in-tree no core. Workflow `cross-repo-contract-sync` deve ser invocado na primeira alpha de scaffolding.
 
 ---
 

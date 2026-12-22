@@ -511,6 +511,23 @@ static void tb_draw_reload(uint32_t *px, uint32_t w, uint32_t h, int32_t cx,
   tb_pixel(px, w, h, cx + 3, cy - 4, col);
 }
 
+static void tb_draw_http_info(uint32_t *px, uint32_t w, uint32_t h, int32_t x,
+                              int32_t y, uint32_t col) {
+  int32_t i, j;
+  /* Open shackle (shifted left, right side open) signals unencrypted HTTP. */
+  for (i = 0; i <= 4; ++i) tb_pixel(px, w, h, x + i, y, col);
+  for (j = 1; j <= 4; ++j) tb_pixel(px, w, h, x, y + j, col);
+  for (j = 4; j <= 10; ++j) {
+    tb_pixel(px, w, h, x, y + j, col);
+    tb_pixel(px, w, h, x + 8, y + j, col);
+  }
+  for (i = 0; i <= 8; ++i) {
+    tb_pixel(px, w, h, x + i, y + 4, col);
+    tb_pixel(px, w, h, x + i, y + 10, col);
+  }
+  tb_pixel(px, w, h, x + 4, y + 7, col);
+}
+
 static void tb_draw_padlock(uint32_t *px, uint32_t w, uint32_t h, int32_t x,
                             int32_t y, uint32_t col) {
   int32_t i, j;
@@ -763,11 +780,16 @@ int capygfx_toolbar_draw(const struct capygfx_toolbar *toolbar,
     tb_draw_reload(pixels, width, height, (int32_t)layout.reload.x + 14,
                    (int32_t)layout.reload.y + 14, fg);
 
-    /* Rounded pill address bar (H=30, r=15) + padlock + URL text + caret. */
+    /* Rounded pill address bar (H=30, r=15) + HTTPS padlock / open HTTP icon + URL text + caret. */
     tb_fill_round(pixels, width, height, &layout.address, 15u, addr_bg, addr_bd,
                   toolbar->address_focused ? 2 : 1);
-    tb_draw_padlock(pixels, width, height, (int32_t)layout.address.x + 11,
-                    (int32_t)layout.address.y + 9, lock_col);
+    if (tb_is_https_url(toolbar)) {
+      tb_draw_padlock(pixels, width, height, (int32_t)layout.address.x + 11,
+                      (int32_t)layout.address.y + 9, lock_col);
+    } else {
+      tb_draw_http_info(pixels, width, height, (int32_t)layout.address.x + 11,
+                        (int32_t)layout.address.y + 9, lock_col);
+    }
 
     start = tb_visible_start(toolbar, &layout);
     columns = layout.address.width > layout.address_text_pad + 8u

@@ -587,25 +587,36 @@ int gui_login_screen_run(struct session_context *session,
     prev_btn = ms.buttons;
 
     char ch = 0;
+    uint32_t csi_param = 0u;
+    int csi_has_digit = 0;
     while (kernel_input_trygetc(&ch)) {
       uint8_t uc = (uint8_t)ch;
       if (esc_state == 2) {
+        if (ch >= '0' && ch <= '9') {
+          csi_param = csi_param * 10u + (uint32_t)(ch - '0');
+          csi_has_digit = 1;
+          continue;
+        }
         esc_state = 0;
+        if (ch == '~' && csi_has_digit && csi_param == 91u) {
+          result = -2;
+          break;
+        }
         if (ui.user_count > 1u && (ch == 'C' || ch == 'D')) {
           if (ch == 'C') ui.selected_user = (ui.selected_user + 1u) % ui.user_count;
           else ui.selected_user = (ui.selected_user + ui.user_count - 1u) % ui.user_count;
           ui.status_msg[0] = '\0';
           need_redraw = 1;
         }
+        csi_param = 0u;
+        csi_has_digit = 0;
         continue;
       }
       if (esc_state == 1) {
         esc_state = (ch == '[') ? 2 : 0;
+        csi_param = 0u;
+        csi_has_digit = 0;
         continue;
-      }
-      if (uc == KEY_TTY_FALLBACK) {
-        result = -2;
-        break;
       }
       if (ch == 0x1B) {
         esc_state = 1;
