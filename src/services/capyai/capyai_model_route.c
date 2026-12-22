@@ -368,8 +368,7 @@ static int fg_plan_with_scratch(const char *intent, size_t bytes,
         return answer(plan, "Pode fechar as aspas do texto que voce quer usar?",
                       CAPYAI_DECISION_NEEDS_CLARIFICATION);
     if (capyai_fg_infer(intent, bytes, sc->features.bins, sc->features.flags, rank) != 0)
-        return answer(plan, "O modelo local ainda esta indisponivel. Tente novamente em instantes.",
-                      CAPYAI_DECISION_REPLY);
+        return 0; /* Fall back cleanly to the built-in CapyOS intent planner. */
     for (size_t i = 0; i < sizeof(rank); ++i) {
         const enum fg_route label = (enum fg_route)rank[i];
         if (sc->args.directory_operation && label != sc->args.directory_operation)

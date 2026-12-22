@@ -33,6 +33,7 @@
 
 /* Admin command opcodes */
 #define NVME_ADMIN_IDENTIFY 0x06
+#define NVME_ADMIN_SET_FEATURES 0x09
 #define NVME_ADMIN_CREATE_IOSQ 0x01
 #define NVME_ADMIN_CREATE_IOCQ 0x05
 #define NVME_ADMIN_DELETE_IOSQ 0x00
@@ -113,10 +114,12 @@ struct nvme_device {
 
   uint16_t next_cid; /* Next command ID */
   uint16_t abandoned_cid;
+  uint32_t io_queue_count;
   uint8_t io_queue_quarantined;
   uint8_t flush_indeterminate;
   volatile int io_busy;
   struct mutex op_lock;
+  struct mutex reset_lock;
 };
 
 /* Initialize NVMe subsystem. Returns 0 on success. */

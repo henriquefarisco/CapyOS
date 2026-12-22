@@ -126,3 +126,27 @@ int nvme_build_rw_run_cmd(struct nvme_sqe *cmd, uint8_t opcode, uint32_t nsid,
   cmd->cdw12 = (block_count - 1u) & 0xFFFFu;
   return 0;
 }
+
+int nvme_build_set_features_num_queues_cmd(struct nvme_sqe *cmd, uint16_t nsqa,
+                                           uint16_t ncqa) {
+  if (cmd == NULL) {
+    return -1;
+  }
+  nvme_zero_sqe(cmd);
+  cmd->opcode = NVME_ADMIN_SET_FEATURES_OP;
+  cmd->cdw10 = NVME_FEAT_NUM_QUEUES;
+  cmd->cdw11 = ((uint32_t)ncqa << 16) | (uint32_t)nsqa;
+  return 0;
+}
+
+void nvme_parse_num_queues_completion(uint32_t dw0, uint16_t *out_nsq,
+                                      uint16_t *out_ncq) {
+  uint32_t nsq = (dw0 & 0xFFFFu) + 1u;
+  uint32_t ncq = ((dw0 >> 16) & 0xFFFFu) + 1u;
+  if (out_nsq != NULL) {
+    *out_nsq = nsq > 0xFFFFu ? 0xFFFFu : (uint16_t)nsq;
+  }
+  if (out_ncq != NULL) {
+    *out_ncq = ncq > 0xFFFFu ? 0xFFFFu : (uint16_t)ncq;
+  }
+}

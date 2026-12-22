@@ -73,6 +73,12 @@ x64_smp_ipi_stub:
     push SMP_IPI_VECTOR
     jmp x64_exception_common
 
+.global x64_smp_tlb_stub
+x64_smp_tlb_stub:
+    push 0
+    push SMP_TLB_VECTOR
+    jmp x64_exception_common
+
 .global x64_smp_work_timer_stub
 x64_smp_work_timer_stub:
     push 0

@@ -187,9 +187,36 @@ int capy_munmap(void *addr, size_t len);
 long capy_brk(unsigned long addr);
 int capy_kill(unsigned int pid, int signal);
 
+#define CAPY_PROT_NONE  0x0u
 #define CAPY_PROT_READ  0x1u
 #define CAPY_PROT_WRITE 0x2u
 #define CAPY_PROT_EXEC  0x4u
+int capy_mprotect(void *addr, size_t len, unsigned int prot);
+
+/* Etapa 16: native VFS metadata, monotonic us clock, audio, and container ABI. */
+#include "kernel/syscall_native_abi.h"
+
+int capy_open(const char *path, unsigned int flags);
+int capy_mkdir(const char *path);
+int capy_rmdir(const char *path);
+int capy_unlink(const char *path);
+int capy_stat(const char *path, struct capy_stat *out);
+int capy_fstat(int fd, struct capy_stat *out);
+long capy_lseek(int fd, long offset, int whence);
+uint64_t capy_clock_monotonic_us(void);
+int capy_audio_tone(uint32_t freq_hz, uint32_t duration_ms, uint32_t gain_q15,
+                    uint32_t app_id);
+int capy_audio_status(struct capy_audio_status_abi *out);
+int capy_container_self(struct capy_container_info_abi *out);
+int capy_audio_play_wav(const void *wav_data, size_t wav_len, uint32_t app_id);
+int capy_query_caps(struct capy_caps_info_abi *out);
+#define CAPY_IOCTL_FIONREAD 0x541Bu
+int capy_dup(int oldfd);
+int capy_dup2(int oldfd, int newfd);
+int capy_rename(const char *oldpath, const char *newpath);
+long capy_getcwd(char *buf, size_t size);
+int capy_chdir(const char *path);
+int capy_ioctl(int fd, unsigned long req, void *arg);
 
 #ifdef __cplusplus
 }

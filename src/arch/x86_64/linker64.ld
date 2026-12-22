@@ -13,6 +13,7 @@ SECTIONS
 
     .text : ALIGN(4K) {
         *(.text)
+        KEEP(*(.text.ap_trampoline))
         *(.text.*)
         /* Fail closed if control flow ever falls through the end of executable
          * text. GNU ld emits the big-endian fill value 0x0F0B as repeated UD2. */

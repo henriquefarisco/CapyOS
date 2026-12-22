@@ -32,9 +32,29 @@ int process_exec_replace(struct process *p, const uint8_t *data, size_t size) {
     parent_task.context.rsp = 0x800000;
     return exec_fail ? -1 : 0;
 }
+int64_t elf_exec_syscall(struct syscall_frame *f, uint8_t *user_fp) {
+    const char *path = (const char *)f->rdi;
+    const uint8_t *data = NULL;
+    size_t size = 0;
+    if (!path || embedded_progs_lookup(path, &data, &size) != 0) return -1;
+    if (process_exec_replace(&parent, data, size) != 0) return -1;
+    f->rcx = parent_task.context.rip;
+    f->rsp = parent_task.context.rsp;
+    f->r11 = USER_TASK_USER_RFLAGS;
+    if (user_fp) {
+        for (size_t i = 0; i < 512u; ++i) user_fp[i] = 0;
+        user_fp[0] = 0x7f; user_fp[1] = 0x03;
+        user_fp[24] = 0x80; user_fp[25] = 0x1f;
+    }
+    return 0;
+}
 static int64_t replacement_handler(struct syscall_frame *frame) {
     return (int64_t)frame->rdi;
 }
+void syscall_vfs_ext_register(void) {}
+void syscall_futex_register(void) {}
+void syscall_shm_ipc_register(void) {}
+void syscall_poll_register(void) {}
 
 int main(void) {
     uint8_t image[512];

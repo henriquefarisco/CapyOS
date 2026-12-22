@@ -147,8 +147,14 @@ failed:
 static int queue_packets(void) {
     while (output.queue.pending < QUEUE_AHEAD) {
         uint8_t *packet = output.payload + output.queue.producer * PACKET_STRIDE;
-        for (unsigned i = 0; i < USB_AUDIO_PACKET_BYTES; ++i)
-            packet[i] = output.pcm[(output.queued + i) % output.pcm_bytes];
+        uint32_t start = output.queued % output.pcm_bytes;
+        uint32_t avail = output.pcm_bytes - start;
+        if (avail >= USB_AUDIO_PACKET_BYTES) {
+            xhci_memcpy(packet, output.pcm + start, USB_AUDIO_PACKET_BYTES);
+        } else {
+            xhci_memcpy(packet, output.pcm + start, avail);
+            xhci_memcpy(packet + avail, output.pcm, USB_AUDIO_PACKET_BYTES - avail);
+        }
         if (xhci_iso_enqueue(&output.queue, (uintptr_t)packet, USB_AUDIO_PACKET_BYTES))
             return fail();
         output.queued += USB_AUDIO_PACKET_BYTES;

@@ -112,11 +112,62 @@ static int test_dead_key_composition_runtime_style(void) {
     return fails;
 }
 
+static int test_no_special_key_collision_and_utf8(void) {
+    int fails = 0;
+    static const uint32_t special_keys[] = {
+        KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END,
+        KEY_PGUP, KEY_PGDN, KEY_INSERT, KEY_DELETE,
+        KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6,
+        KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12,
+        KEY_SUPER, KEY_TTY_FALLBACK, KEY_FORCE_QUIT, KEY_SEARCH,
+        KEY_WORKSPACES, KEY_ALT_TAB, KEY_CLOSE_WIN
+    };
+    for (size_t i = 0u; i < sizeof(special_keys) / sizeof(special_keys[0]); ++i) {
+        if (special_keys[i] < 0x100u) {
+            printf("[kbd] special key %u collides with byte range (< 0x100)\n",
+                   special_keys[i]);
+            fails++;
+        }
+    }
+    char u8[4];
+    if (keyboard_compose_cp850_to_utf8(0xA0u, u8) != 2u ||
+        (unsigned char)u8[0] != 0xC3u || (unsigned char)u8[1] != 0xA1u) {
+        printf("[kbd] CP850 0xA0 -> UTF-8 a-agudo falhou\n");
+        fails++;
+    }
+    if (keyboard_compose_cp850_to_utf8(0x87u, u8) != 2u ||
+        (unsigned char)u8[0] != 0xC3u || (unsigned char)u8[1] != 0xA7u) {
+        printf("[kbd] CP850 0x87 -> UTF-8 c-cedilha falhou\n");
+        fails++;
+    }
+    if (keyboard_compose_cp850_to_utf8(0x80u, u8) != 2u ||
+        (unsigned char)u8[0] != 0xC3u || (unsigned char)u8[1] != 0x87u) {
+        printf("[kbd] CP850 0x80 -> UTF-8 C-cedilha falhou\n");
+        fails++;
+    }
+    if (keyboard_compose_cp850_to_utf8(0xC6u, u8) != 2u ||
+        (unsigned char)u8[0] != 0xC3u || (unsigned char)u8[1] != 0xA3u) {
+        printf("[kbd] CP850 0xC6 -> UTF-8 a-til falhou\n");
+        fails++;
+    }
+    if (keyboard_compose_cp850_to_utf8(0x82u, u8) != 2u ||
+        (unsigned char)u8[0] != 0xC3u || (unsigned char)u8[1] != 0xA9u) {
+        printf("[kbd] CP850 0x82 -> UTF-8 e-agudo falhou\n");
+        fails++;
+    }
+    if (keyboard_compose_dead_key('^', 'E') != (char)0xD2) {
+        printf("[kbd] composicao ^+E falhou\n");
+        fails++;
+    }
+    return fails;
+}
+
 int run_keyboard_layout_tests(void) {
     int fails = 0;
     fails += test_br_abnt2_numpad_digits();
     fails += test_br_abnt2_accents_and_symbols();
     fails += test_dead_key_composition_runtime_style();
+    fails += test_no_special_key_collision_and_utf8();
     if (fails == 0) {
         printf("[tests] keyboard layouts OK\n");
     }

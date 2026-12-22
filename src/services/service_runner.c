@@ -10,6 +10,7 @@
 #include "kernel/process.h"
 #include "kernel/task.h"
 #ifndef UNIT_TEST
+#include "kernel/container.h"
 #include "kernel/scheduler.h"
 #endif
 #include "services/service_manager.h"
@@ -64,6 +65,7 @@ void service_runner_schedule(void) {
     scheduler_preempt_disable();
     service_runner_init();
     if (g_runner_task) {
+        g_runner_task->qos_tier = CAPY_TIER_BACKGROUND_WORKER;
         g_runner_task->quantum_ticks = 1;
         g_runner_task->quantum_remaining = 1;
         g_runner_scheduled = 1;

@@ -90,30 +90,30 @@ static char toggle_case(char c) {
   return c;
 }
 
-static char handle_extended_key(uint8_t sc) {
+static uint32_t handle_extended_key(uint8_t sc) {
   switch (sc) {
-  case 0x48: return (char)KEY_UP;
-  case 0x50: return (char)KEY_DOWN;
-  case 0x4B: return (char)KEY_LEFT;
-  case 0x4D: return (char)KEY_RIGHT;
-  case 0x47: return (char)KEY_HOME;
-  case 0x4F: return (char)KEY_END;
-  case 0x49: return (char)KEY_PGUP;
-  case 0x51: return (char)KEY_PGDN;
-  case 0x52: return (char)KEY_INSERT;
-  case 0x53: return (char)KEY_DELETE;
-  case 0x35: return '/';
-  case 0x1C: return '\n';
-  default:   return 0;
+  case 0x48: return KEY_UP;
+  case 0x50: return KEY_DOWN;
+  case 0x4B: return KEY_LEFT;
+  case 0x4D: return KEY_RIGHT;
+  case 0x47: return KEY_HOME;
+  case 0x4F: return KEY_END;
+  case 0x49: return KEY_PGUP;
+  case 0x51: return KEY_PGDN;
+  case 0x52: return KEY_INSERT;
+  case 0x53: return KEY_DELETE;
+  case 0x35: return (uint32_t)'/';
+  case 0x1C: return (uint32_t)'\n';
+  default:   return 0u;
   }
 }
 
-static char handle_fkey(uint8_t sc) {
+static uint32_t handle_fkey(uint8_t sc) {
   if (sc >= 0x3B && sc <= 0x44)
-    return (char)(KEY_F1 + (sc - 0x3B));
-  if (sc == 0x57) return (char)KEY_F11;
-  if (sc == 0x58) return (char)KEY_F12;
-  return 0;
+    return KEY_F1 + (uint32_t)(sc - 0x3B);
+  if (sc == 0x57) return KEY_F11;
+  if (sc == 0x58) return KEY_F12;
+  return 0u;
 }
 
 static void keyboard_irq(void) {
@@ -174,22 +174,24 @@ static void keyboard_irq(void) {
 
   /* Extended keys: arrows, home, end, pgup, pgdn, ins, del, numpad enter */
   if (is_extended) {
-    char special = handle_extended_key(sc);
-    if (special) {
-      tty_handle_char(special);
+    uint32_t special = handle_extended_key(sc);
+    if (special && special < 0x100u) {
+      tty_handle_char((char)special);
     }
     return;
   }
 
   /* F-keys */
   {
-    char fk = handle_fkey(sc);
+    uint32_t fk = handle_fkey(sc);
     if (fk) {
       if (sc == 0x3B && g_help_hotkey) {
         g_help_hotkey();
         return;
       }
-      tty_handle_char(fk);
+      if (fk < 0x100u) {
+        tty_handle_char((char)fk);
+      }
       return;
     }
   }

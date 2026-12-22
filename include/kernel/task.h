@@ -5,8 +5,8 @@
 #include <stddef.h>
 
 #define TASK_NAME_MAX 32
-#define TASK_MAX_COUNT 64
-#define TASK_KERNEL_STACK_SIZE 16384
+#define TASK_MAX_COUNT 256
+#define TASK_KERNEL_STACK_SIZE 65536
 #define TASK_USER_STACK_SIZE 65536
 
 enum task_state {
@@ -83,6 +83,16 @@ struct task {
   unsigned ap_user_boundary;
   uint32_t qos_tier;
   uint32_t container_id;
+  /* P10 (Etapa 16B): separate PID (tgid) from TID, per-thread user TLS
+   * (IA32_FS_BASE; privileged GS stays untouched), and thread-group list. */
+  uint32_t tid;
+  uint32_t tgid;
+  uint64_t fs_base;
+  uint8_t is_thread;
+  uint8_t detached;
+  uint8_t join_done;
+  uint8_t reserved_pad;
+  struct task *group_next;
 };
 
 typedef void (*task_entry_fn)(void *arg);

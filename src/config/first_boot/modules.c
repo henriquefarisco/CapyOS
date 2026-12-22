@@ -36,6 +36,9 @@
 #include "drivers/console/tty.h"
 #include "drivers/timer/pit.h"
 #include "arch/x86_64/framebuffer_console.h"
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+#include "boot/boot_ui.h"
+#endif
 #include "memory/kmem.h"
 #include "net/http.h"
 #include "net/stack.h"
@@ -690,9 +693,20 @@ int first_boot_module_selection_step(const char *setup_language) {
     return step_result;
 }
 
+static void modules_reveal_cli_console(void) {
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+    if (boot_ui_splash_active() || fbcon_is_visual_muted()) {
+        boot_ui_splash_end();
+        fbcon_set_visual_muted(0);
+        fbcon_clear_view();
+    }
+#endif
+}
+
 int first_boot_ensure_modules_ready(const char *setup_language) {
     if (!capypkg_bootstrap_pending()) return 0;
 
+    modules_reveal_cli_console();
     struct modules_ui_state ui = {.language = setup_language};
     kernel_capypkg_bind_runtime_adapters();
     capypkg_set_install_observer(modules_install_observer, &ui);
@@ -720,6 +734,7 @@ int first_boot_ensure_ai_model_ready(const char *setup_language) {
     if (!capyai_fg_delivery_needs_prelogin_stage()) {
         return 0;
     }
+    modules_reveal_cli_console();
     struct modules_ui_state ui;
     memory_zero(&ui, sizeof(ui));
     ui.language = setup_language ? setup_language : "en";

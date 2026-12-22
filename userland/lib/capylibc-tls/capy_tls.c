@@ -64,6 +64,7 @@ struct capy_tls_context *capy_tls_connect_tcp(
   if (backend_err == CAPY_TLS_OK) {
     /* Handshake established: hand the live context (with its BearSSL
      * engine) back to the caller, who owns it until capy_tls_free. */
+    (void)capy_tls_get_security_info(prepared, &g_capy_tls_last_info);
     capy_tls_record(CAPY_TLS_STATE_INIT, CAPY_TLS_OK);
     return prepared;
   }
@@ -197,8 +198,35 @@ int capy_tls_get_security_info(
     return -1;
   }
   capy_tls_zero_info(info);
+#ifdef CAPYOS_TLS_USERLAND_HANDSHAKE
+  if (!ctx->bearssl_connected) {
+    capy_tls_record(CAPY_TLS_STATE_ERROR, CAPY_TLS_ESTATE);
+    return -1;
+  }
+  info->protocol_version = ctx->backend.negotiated_version;
+  info->cipher_suite = ctx->backend.negotiated_cipher;
+  info->trust_anchor_count = ctx->backend.trust_anchor_count;
+  info->peer_verified = ctx->config.verify_peer ? 1 : 0;
+  info->hostname_validated = 1;
+  info->custom_anchor_loaded = ctx->config.ca_cert_len > 0u ? 1 : 0;
+  info->session_resumed = ctx->backend.session_resumed ? 1 : 0;
+  {
+    const char *alpn = br_ssl_engine_get_selected_protocol(&ctx->bearssl_client.eng);
+    if (alpn) {
+      size_t i = 0u;
+      while (i + 1u < CAPY_TLS_ALPN_MAX_LEN && alpn[i] != '\0') {
+        info->alpn[i] = alpn[i];
+        ++i;
+      }
+      info->alpn[i] = '\0';
+    }
+  }
+  g_capy_tls_last_info = *info;
+  return 0;
+#else
   capy_tls_record(CAPY_TLS_STATE_UNSUPPORTED, CAPY_TLS_EUNSUPPORTED);
   return -1;
+#endif
 }
 
 int capy_tls_get_last_security_info(struct capy_tls_security_info *info) {

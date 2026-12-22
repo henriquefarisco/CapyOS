@@ -52,6 +52,7 @@ extern struct gui_window comp_windows[COMPOSITOR_MAX_WINDOWS];
 extern struct compositor_stats comp_stats;
 extern struct gui_theme_palette g_theme;
 extern void (*comp_desktop_paint_cb)(struct gui_surface *);
+extern void (*comp_shell_overlay_paint_cb)(struct gui_surface *);
 extern int      comp_scene_dirty;
 extern int      comp_cursor_valid;
 extern int32_t  comp_cursor_x;
@@ -67,11 +68,32 @@ extern int      comp_full_redraw_pending;
 extern uint8_t  comp_cursor_kind_active;
 extern uint8_t  comp_cursor_kind_rendered;
 
+struct comp_cursor_present_state {
+  struct gui_rect old_box;
+  struct gui_rect new_box;
+  int had_old;
+  int has_new;
+  int need_redraw;
+  int prev_flush_suppressed;
+};
+
+uint32_t *comp_cursor_front_fb(uint32_t *out_stride_px);
+int  comp_cursor_is_drawn(void);
 void comp_cursor_erase(void);
+void comp_cursor_discard(void);
 void comp_cursor_draw(void);
 void comp_cursor_suspend(void);
 void comp_cursor_resume(void);
 void comp_cursor_reset(void);
+void comp_cursor_drawn_bounds(struct gui_rect *out);
+void comp_cursor_active_bounds(struct gui_rect *out);
+void comp_cursor_present_begin(const struct gui_rect *rects, uint32_t count,
+                               int full_frame,
+                               struct comp_cursor_present_state *state);
+void comp_cursor_present_redraw(struct comp_cursor_present_state *state);
+void comp_cursor_present_end(const struct gui_rect *rects, uint32_t count,
+                             int full_frame,
+                             const struct comp_cursor_present_state *state);
 void comp_record_present_tick(void);
 
 /* === Shared helpers =================================================== */
@@ -84,6 +106,9 @@ int      comp_dirty_append_rect(const struct gui_rect *rect);
 void     comp_dirty_mark_full_redraw(void);
 
 uint32_t comp_window_title_height(void);
+void     comp_window_button_rect(const struct gui_window *win, int index,
+                                 int32_t *out_x, int32_t *out_y,
+                                 int32_t *out_size);
 int      comp_window_rect_to_screen(struct gui_window *win,
                                     const struct gui_rect *rect,
                                     struct gui_rect *out);
@@ -99,5 +124,6 @@ struct gui_window *comp_find_window(uint32_t id);
 
 /* Mark the scene dirty so the next compositor_render() repaints. */
 void     comp_request_scene_redraw(void);
+void     comp_mark_all_windows_dirty(void);
 
 #endif /* GUI_CORE_INTERNAL_COMPOSITOR_INTERNAL_H */

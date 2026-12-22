@@ -9,33 +9,10 @@ struct chunk_ctx {
     struct block_device_ops ops;
     struct block_device *lower;
     uint32_t ratio;        // chunk_size / lower->block_size
-#ifndef UNIT_TEST
-    struct mutex op_lock;
-#endif
 };
 
-/* Slice 3E.4.C (2026-05-25) — local `dbg_putc`/`dbg_puts`/`dbg_hex32`
- * removed; chunk read/write failure traces now go through
- * `klog_hex(KLOG_WARN, ...)`. Each failure emits three structured
- * entries (chunked block, sub-block index, absolute lower-device
- * block) so downstream parsers can correlate the chunked address
- * with the underlying lower-device address. */
-
-static void chunk_operation_begin(struct chunk_ctx *ctx) {
-#ifndef UNIT_TEST
-    mutex_lock(&ctx->op_lock);
-#else
-    (void)ctx;
-#endif
-}
-
-static void chunk_operation_end(struct chunk_ctx *ctx) {
-#ifndef UNIT_TEST
-    mutex_unlock(&ctx->op_lock);
-#else
-    (void)ctx;
-#endif
-}
+static inline void chunk_operation_begin(struct chunk_ctx *ctx) { (void)ctx; }
+static inline void chunk_operation_end(struct chunk_ctx *ctx) { (void)ctx; }
 
 static int chunk_read(void *ctx, uint32_t block_no, void *buffer){
     struct chunk_ctx *c = (struct chunk_ctx *)ctx;
@@ -148,9 +125,6 @@ struct block_device *block_chunked_wrap(struct block_device *lower, uint32_t chu
     if (!dev || !ctx){ if (dev) kfree(dev); if (ctx) kfree(ctx); return NULL; }
     ctx->lower = lower;
     ctx->ratio = ratio;
-#ifndef UNIT_TEST
-    mutex_init(&ctx->op_lock);
-#endif
     dev->name = "chunked";
     dev->block_size = chunk_size;
     dev->block_count = lower->block_count / ctx->ratio;

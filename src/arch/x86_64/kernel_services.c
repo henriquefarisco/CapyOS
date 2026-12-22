@@ -19,6 +19,7 @@
 #include "kernel/task.h"
 #include "kernel/worker.h"
 #include "net/stack.h"
+#include "net/tcp.h"
 #include "services/service_manager.h"
 #include "services/update_agent.h"
 
@@ -59,7 +60,7 @@ static void kernel_networkd_dhcp_worker(void *ctx) {
     self->priority = TASK_PRIORITY_LOW;
   }
   uint64_t now = kernel_networkd_tick();
-  if (net_stack_dhcp_acquire(2500u) == 0) {
+  if (net_stack_dhcp_acquire(5000u) == 0) {
     g_networkd_dhcp_failures = 0;
     g_networkd_dhcp_next_tick = 0;
     g_networkd_dhcp_last_error = 0;
@@ -108,7 +109,7 @@ static void kernel_networkd_maybe_dhcp(const struct net_stack_status *status) {
     __atomic_clear(&g_networkd_dhcp_busy, __ATOMIC_RELEASE);
   }
 
-  if (net_stack_dhcp_acquire(2500u) == 0) {
+  if (net_stack_dhcp_acquire(5000u) == 0) {
     g_networkd_dhcp_failures = 0;
     g_networkd_dhcp_next_tick = 0;
     g_networkd_dhcp_last_error = 0;
@@ -169,6 +170,10 @@ int kernel_service_poll_networkd(void *ctx) {
   (void)ctx;
   kernel_maybe_refresh_network_runtime();
   if (net_stack_status(&net_status) == 0) {
+    if (net_status.ready) {
+      (void)net_stack_poll();
+      tcp_timer_tick();
+    }
     kernel_networkd_maybe_dhcp(&net_status);
   }
   kernel_update_network_service_status();

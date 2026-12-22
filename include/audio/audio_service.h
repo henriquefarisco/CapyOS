@@ -30,6 +30,15 @@ struct audio_service_status {
     uint64_t playback_id; /* New successful start; preserved across EOF/stop. */
 };
 
+struct audio_ring_telemetry {
+    uint64_t total_fragments_refilled;
+    uint64_t underrun_events;
+    uint64_t mixer_underrun_frames;
+    uint64_t irq_gate_skips;
+    uint32_t max_poll_gap_ticks;
+    uint32_t target_lead_fragments;
+};
+
 int audio_service_init(void);
 /* In-memory sources join a running ring without restarting it (they start at
  * most one ring, ~341 ms, later); a second start by the same application
@@ -84,5 +93,7 @@ int audio_service_get_status(struct audio_service_status *status);
  * no backend was selected. Struct in audio/audio_output.h. */
 struct audio_output_status;
 int audio_service_get_output_status(struct audio_output_status *status);
+int audio_service_set_low_latency(int enabled);
+int audio_service_get_telemetry(struct audio_ring_telemetry *out);
 
 #endif

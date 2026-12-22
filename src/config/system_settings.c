@@ -4,23 +4,28 @@
 /* ---- validate_theme (forward) ---- */
 static const char *validate_theme(const char *input) {
   if (!input || cstring_length(input) == 0) {
-    return "capyos";
+    return "aguas-claro";
   }
-  /* "love"/"high-contrast" adicionados em 2026-05-01 (post-M5 W4).
-   * "love" e o nome canonico; "rosa"/"pink" sao apelidos legados que
-   * existiam em builds anteriores e continuam aceitos por arquivos
-   * /system/config.ini que migraram de versao, mas sempre normalizam
-   * para "love". A UI nao expoe mais os nomes antigos. */
+  if (strings_equal(input, "aguas-claro") ||
+      strings_equal(input, "aguas-escuro") ||
+      strings_equal(input, "aguas-buriti")) {
+    return input;
+  }
+  if (strings_equal(input, "capyos-dark")) {
+    return "aguas-escuro";
+  }
   if (strings_equal(input, "love") || strings_equal(input, "rosa") ||
       strings_equal(input, "pink")) {
     return "love";
   }
   if (strings_equal(input, "capyos") || strings_equal(input, "CAPYOS") ||
       strings_equal(input, "ocean") || strings_equal(input, "forest") ||
-      strings_equal(input, "high-contrast")) {
+      strings_equal(input, "high-contrast") ||
+      strings_equal(input, "classic") ||
+      strings_equal(input, "classic-modern")) {
     return strings_equal(input, "CAPYOS") ? "capyos" : input;
   }
-  return "capyos";
+  return "aguas-claro";
 }
 
 /* ---- settings defaults ---- */
@@ -28,8 +33,9 @@ static void system_settings_set_defaults(struct system_settings *settings) {
   if (!settings) {
     return;
   }
+  memory_zero(settings, sizeof(*settings));
   cstring_copy(settings->hostname, sizeof(settings->hostname), "capyos-node");
-  cstring_copy(settings->theme, sizeof(settings->theme), "capyos");
+  cstring_copy(settings->theme, sizeof(settings->theme), "aguas-claro");
   cstring_copy(settings->keyboard_layout, sizeof(settings->keyboard_layout),
                g_boot_default_keyboard_layout);
   cstring_copy(settings->language, sizeof(settings->language),
@@ -46,12 +52,23 @@ static void system_settings_set_defaults(struct system_settings *settings) {
   settings->ipv4_dns = 0;
   settings->splash_enabled = 1;
   settings->diagnostics_enabled = 0;
-  /* Etapa F4 homepage (2026-05-03): default = wikipedia.org.
-   * O campo `browser_homepage` permanece em config.ini apos a
-   * erradicacao do browser legado na sessao 6 (2026-05-05) -- sera
-   * reusado por um adaptador de browser futuro. */
   cstring_copy(settings->browser_homepage, sizeof(settings->browser_homepage),
                "https://wikipedia.org");
+  cstring_copy(settings->wallpaper, sizeof(settings->wallpaper), "igarape");
+  settings->accent_color = 0x00006B60u;
+  settings->reduce_transparency = 0u;
+  settings->reduce_motion = 0u;
+  settings->max_performance = 0u;
+  settings->shell_mode = 0u;
+  settings->brightness_pct = 100u;
+  settings->volume_pct = 85u;
+  settings->dark_mode = 0u;
+  settings->dock_magnification = 1u;
+  settings->display_width = 0u;
+  settings->display_height = 0u;
+  for (size_t i = 0; i < sizeof(settings->dock_pins); ++i) {
+    settings->dock_pins[i] = (i < 10u) ? (uint8_t)i : 0xFFu;
+  }
 }
 
 /* ---- config line parser ---- */
@@ -307,7 +324,7 @@ int config_write_settings_file(const struct system_settings *settings) {
   /* Etapa F4 homepage (2026-05-03): bump de 512 -> 1024 para
    * acomodar `browser_homepage=` + URL ate 255 chars sem perder
    * truncation safety dos demais campos. */
-  char config_buffer[1024];
+  char config_buffer[1536];
   config_buffer[0] = '\0';
   system_ipv4_to_string(settings->ipv4_addr, ipv4_text);
   system_ipv4_to_string(settings->ipv4_mask, mask_text);
@@ -369,6 +386,93 @@ int config_write_settings_file(const struct system_settings *settings) {
       config_buffer, sizeof(config_buffer),
       settings->browser_homepage[0] ? settings->browser_homepage
                                     : "https://wikipedia.org");
+  config_buffer_append(config_buffer, sizeof(config_buffer), "\nwallpaper=");
+  config_buffer_append(config_buffer, sizeof(config_buffer),
+                       settings->wallpaper[0] ? settings->wallpaper : "igarape");
+  {
+    char hex_buf[10];
+    static const char hx[] = "0123456789ABCDEF";
+    uint32_t acc = settings->accent_color ? (settings->accent_color & 0x00FFFFFFu) : 0x00006B60u;
+    hex_buf[0] = '0'; hex_buf[1] = 'x';
+    for (int i = 0; i < 6; ++i) {
+      hex_buf[2 + i] = hx[(acc >> ((5 - i) * 4)) & 0xFu];
+    }
+    hex_buf[8] = '\0';
+    config_buffer_append(config_buffer, sizeof(config_buffer), "\naccent_color=");
+    config_buffer_append(config_buffer, sizeof(config_buffer), hex_buf);
+  }
+  config_buffer_append(config_buffer, sizeof(config_buffer), "\nreduce_transparency=");
+  config_buffer_append(config_buffer, sizeof(config_buffer), settings->reduce_transparency ? "1" : "0");
+  config_buffer_append(config_buffer, sizeof(config_buffer), "\nreduce_motion=");
+  config_buffer_append(config_buffer, sizeof(config_buffer), settings->reduce_motion ? "1" : "0");
+  config_buffer_append(config_buffer, sizeof(config_buffer), "\nmax_performance=");
+  config_buffer_append(config_buffer, sizeof(config_buffer), settings->max_performance ? "1" : "0");
+  config_buffer_append(config_buffer, sizeof(config_buffer), "\nshell_mode=");
+  config_buffer_append(config_buffer, sizeof(config_buffer), settings->shell_mode ? "classic" : "aguas");
+  {
+    char pct[8];
+    uint8_t b = (settings->brightness_pct >= 25u && settings->brightness_pct <= 100u) ? settings->brightness_pct : 100u;
+    size_t pi = 0u;
+    if (b >= 100u) pct[pi++] = '1';
+    if (b >= 10u) pct[pi++] = (char)('0' + (b / 10u) % 10u);
+    pct[pi++] = (char)('0' + (b % 10u));
+    pct[pi] = '\0';
+    config_buffer_append(config_buffer, sizeof(config_buffer), "\nbrightness=");
+    config_buffer_append(config_buffer, sizeof(config_buffer), pct);
+  }
+  {
+    char pct[8];
+    uint8_t v = settings->volume_pct <= 100u ? settings->volume_pct : 85u;
+    size_t pi = 0u;
+    if (v >= 100u) pct[pi++] = '1';
+    if (v >= 10u) pct[pi++] = (char)('0' + (v / 10u) % 10u);
+    pct[pi++] = (char)('0' + (v % 10u));
+    pct[pi] = '\0';
+    config_buffer_append(config_buffer, sizeof(config_buffer), "\nvolume=");
+    config_buffer_append(config_buffer, sizeof(config_buffer), pct);
+  }
+  config_buffer_append(config_buffer, sizeof(config_buffer), "\ndark_mode=");
+  config_buffer_append(config_buffer, sizeof(config_buffer),
+                       settings->dark_mode ? "1" : "0");
+  config_buffer_append(config_buffer, sizeof(config_buffer),
+                       "\ndock_magnification=");
+  config_buffer_append(config_buffer, sizeof(config_buffer),
+                       settings->dock_magnification ? "1" : "0");
+  if (settings->display_width >= 640u && settings->display_height >= 480u) {
+    char dbuf[16];
+    uint32_t vals[2] = {settings->display_width, settings->display_height};
+    const char *keys[2] = {"\ndisplay_width=", "\ndisplay_height="};
+    for (int k = 0; k < 2; ++k) {
+      uint32_t dv = vals[k];
+      size_t di = 0u;
+      char rev[8];
+      size_t ri = 0u;
+      while (dv > 0u && ri < sizeof(rev)) {
+        rev[ri++] = (char)('0' + (dv % 10u));
+        dv /= 10u;
+      }
+      while (ri > 0u) dbuf[di++] = rev[--ri];
+      dbuf[di] = '\0';
+      config_buffer_append(config_buffer, sizeof(config_buffer), keys[k]);
+      config_buffer_append(config_buffer, sizeof(config_buffer), dbuf);
+    }
+  }
+  {
+    char pbuf[48];
+    size_t pi = 0u;
+    for (size_t i = 0u;
+         i < sizeof(settings->dock_pins) && pi + 4u < sizeof(pbuf); ++i) {
+      uint8_t v = settings->dock_pins[i];
+      if (v == 0xFFu || v >= 10u) break;
+      if (pi > 0u) pbuf[pi++] = ',';
+      pbuf[pi++] = (char)('0' + v);
+    }
+    pbuf[pi] = '\0';
+    if (pi > 0u) {
+      config_buffer_append(config_buffer, sizeof(config_buffer), "\ndock_pins=");
+      config_buffer_append(config_buffer, sizeof(config_buffer), pbuf);
+    }
+  }
   config_buffer_append(config_buffer, sizeof(config_buffer), "\n");
 
   return config_write_text_file("/system/config.ini", config_buffer);
@@ -487,12 +591,83 @@ static void apply_config_line(struct system_settings *settings,
       settings->ipv4_dns = parsed;
     }
   } else if (strings_equal(key, "browser_homepage")) {
-    /* URL inicial do browser. Validacao de esquema/comprimento
-     * acontecera no adaptador futuro (sessao 6 erradicou o browser
-     * legado; o campo persiste para o sucessor). */
     if (value[0] != '\0') {
       cstring_copy(settings->browser_homepage,
                    sizeof(settings->browser_homepage), value);
+    }
+  } else if (strings_equal(key, "wallpaper")) {
+    cstring_copy(settings->wallpaper, sizeof(settings->wallpaper), value);
+  } else if (strings_equal(key, "accent_color")) {
+    uint32_t acc = 0u;
+    const char *hp = (value[0] == '0' && (value[1] == 'x' || value[1] == 'X')) ? value + 2 : value;
+    int valid_hex = 0;
+    while (*hp) {
+      char c = *hp++;
+      uint32_t d = 0u;
+      if (c >= '0' && c <= '9') d = (uint32_t)(c - '0');
+      else if (c >= 'a' && c <= 'f') d = 10u + (uint32_t)(c - 'a');
+      else if (c >= 'A' && c <= 'F') d = 10u + (uint32_t)(c - 'A');
+      else { valid_hex = 0; break; }
+      acc = (acc << 4) | d;
+      valid_hex = 1;
+    }
+    if (valid_hex) settings->accent_color = acc & 0x00FFFFFFu;
+  } else if (strings_equal(key, "reduce_transparency")) {
+    settings->reduce_transparency = (value[0] == '1') ? 1u : 0u;
+  } else if (strings_equal(key, "reduce_motion")) {
+    settings->reduce_motion = (value[0] == '1') ? 1u : 0u;
+  } else if (strings_equal(key, "max_performance")) {
+    settings->max_performance = (value[0] == '1') ? 1u : 0u;
+  } else if (strings_equal(key, "shell_mode")) {
+    settings->shell_mode = strings_equal(value, "classic") ? 1u : 0u;
+  } else if (strings_equal(key, "brightness")) {
+    uint32_t val = 0u;
+    for (size_t k = 0; value[k] >= '0' && value[k] <= '9'; ++k) {
+      val = val * 10u + (uint32_t)(value[k] - '0');
+    }
+    if (val >= 25u && val <= 100u) settings->brightness_pct = (uint8_t)val;
+  } else if (strings_equal(key, "volume")) {
+    uint32_t val = 0u;
+    for (size_t k = 0; value[k] >= '0' && value[k] <= '9'; ++k) {
+      val = val * 10u + (uint32_t)(value[k] - '0');
+    }
+    if (val <= 100u) settings->volume_pct = (uint8_t)val;
+  } else if (strings_equal(key, "dark_mode")) {
+    settings->dark_mode = (value[0] == '1') ? 1u : 0u;
+  } else if (strings_equal(key, "dock_magnification")) {
+    settings->dock_magnification = (value[0] == '0') ? 0u : 1u;
+  } else if (strings_equal(key, "display_width")) {
+    uint32_t val = 0u;
+    for (size_t k = 0; value[k] >= '0' && value[k] <= '9'; ++k) {
+      val = val * 10u + (uint32_t)(value[k] - '0');
+    }
+    if (val >= 640u && val <= 4096u) settings->display_width = (uint16_t)val;
+  } else if (strings_equal(key, "display_height")) {
+    uint32_t val = 0u;
+    for (size_t k = 0; value[k] >= '0' && value[k] <= '9'; ++k) {
+      val = val * 10u + (uint32_t)(value[k] - '0');
+    }
+    if (val >= 480u && val <= 4096u) settings->display_height = (uint16_t)val;
+  } else if (strings_equal(key, "dock_pins")) {
+    size_t out_i = 0u;
+    uint32_t cur = 0u;
+    int in_num = 0;
+    for (size_t i = 0; i < sizeof(settings->dock_pins); ++i)
+      settings->dock_pins[i] = 0xFFu;
+    for (size_t k = 0;; ++k) {
+      char c = value[k];
+      if (c >= '0' && c <= '9') {
+        cur = cur * 10u + (uint32_t)(c - '0');
+        in_num = 1;
+      } else {
+        if (in_num && cur < 10u &&
+            out_i < sizeof(settings->dock_pins)) {
+          settings->dock_pins[out_i++] = (uint8_t)cur;
+        }
+        cur = 0u;
+        in_num = 0;
+        if (c == '\0') break;
+      }
     }
   }
 }

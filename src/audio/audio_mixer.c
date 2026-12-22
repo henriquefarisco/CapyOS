@@ -132,6 +132,11 @@ size_t audio_mixer_mix_stereo_s16(struct audio_mixer *mixer,
             int64_t sample_right;
             if (!stream->active || stream->frame_cursor >= stream->frame_count)
                 continue;
+            if (stream->volume == 0u) {
+                stream->frame_cursor++;
+                contributed = 1;
+                continue;
+            }
             if (stream->channels == 1) {
                 sample_left = stream->samples[stream->frame_cursor];
                 sample_right = sample_left;
@@ -140,13 +145,23 @@ size_t audio_mixer_mix_stereo_s16(struct audio_mixer *mixer,
                 sample_left = stream->samples[sample];
                 sample_right = stream->samples[sample + 1u];
             }
-            left += (sample_left * stream->volume) / AUDIO_MIXER_VOLUME_MAX;
-            right += (sample_right * stream->volume) / AUDIO_MIXER_VOLUME_MAX;
+            if (stream->volume == AUDIO_MIXER_VOLUME_MAX) {
+                left += sample_left;
+                right += sample_right;
+            } else {
+                left += (sample_left * stream->volume) / AUDIO_MIXER_VOLUME_MAX;
+                right += (sample_right * stream->volume) / AUDIO_MIXER_VOLUME_MAX;
+            }
             stream->frame_cursor++;
             contributed = 1;
         }
-        left = (left * mixer->global_volume) / AUDIO_MIXER_VOLUME_MAX;
-        right = (right * mixer->global_volume) / AUDIO_MIXER_VOLUME_MAX;
+        if (mixer->global_volume == 0u) {
+            left = 0;
+            right = 0;
+        } else if (mixer->global_volume != AUDIO_MIXER_VOLUME_MAX) {
+            left = (left * mixer->global_volume) / AUDIO_MIXER_VOLUME_MAX;
+            right = (right * mixer->global_volume) / AUDIO_MIXER_VOLUME_MAX;
+        }
         output[frame * 2u] = clamp_s16(left);
         output[frame * 2u + 1u] = clamp_s16(right);
         mixer->mixed_frames++;

@@ -319,4 +319,4 @@ feedback de desenvolvimento, não aceite de release.
 - `docs/architecture/libcapy-tls-bearssl-adapter.md` — adaptador BearSSL.
 - `docs/architecture/smoke-marker-pattern.md` — pattern canônico para os markers novos.
 - `docs/operations/etapa-4-external-validation-playbook.md` — template para este playbook.
-- `.windsurf/workflows/etapa-transition.md` — workflow usado para fechar a Etapa 5 quando o smoke + release-check passarem.
+- `governance/workflows/` (transição de etapa) — workflow usado para fechar a Etapa 5 quando o smoke + release-check passarem.

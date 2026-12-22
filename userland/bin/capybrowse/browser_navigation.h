@@ -14,6 +14,8 @@
 #include <stdint.h>
 
 #define BROWSER_NAVIGATION_URL_MAX 2048u
+#define BROWSER_NAVIGATION_SEARCH_TEMPLATE_MAX 256u
+#define BROWSER_NAVIGATION_DEFAULT_SEARCH_TEMPLATE "https://duckduckgo.com/?q="
 #define BROWSER_NAVIGATION_CONTENT_TYPE_MAX 128u
 #define BROWSER_NAVIGATION_HISTORY_MAX 16u
 #define BROWSER_NAVIGATION_REDIRECT_MAX 8u
@@ -90,6 +92,25 @@ void browser_navigation_init(struct browser_navigation *nav);
  * failure. Returns the byte length (>0), or -1. */
 int browser_navigation_normalize_input(const char *input, char *out,
                                        size_t out_cap);
+
+/* Configure the search URL template used for free-text omnibox queries.
+ * If the template contains `%s`, `%s` is replaced by the percent-encoded query;
+ * otherwise the encoded query is appended to the template. Passing NULL or an
+ * empty string resets to BROWSER_NAVIGATION_DEFAULT_SEARCH_TEMPLATE.
+ * Returns 0 on success, -1 if the template is not a valid http(s) URL. */
+int browser_navigation_set_search_template(const char *tmpl);
+const char *browser_navigation_get_search_template(void);
+
+/* Smart Omnibox resolver: handles internal `capy://` pages, URLs/domains
+ * (promoted to HTTPS + canonicalized), and free-text search queries (routed to
+ * the configured search URL template).
+ * Returns byte length (>0) on success, or -1 on invalid/empty input. */
+int browser_navigation_omnibox_resolve(const char *input, char *out,
+                                       size_t out_cap);
+int browser_navigation_omnibox_resolve_with_template(const char *input,
+                                                     const char *search_tmpl,
+                                                     char *out,
+                                                     size_t out_cap);
 
 /* Resolve one redirect Location against an already absolute base URL using the
  * same canonical representation as normalize_input. Supports absolute,

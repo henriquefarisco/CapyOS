@@ -1,4 +1,5 @@
 #include "gui/core/internal/compositor_internal.h"
+#include "gui/compositor_v2.h"
 
 #include <stdint.h>
 
@@ -86,10 +87,14 @@ static void merge_dirty_rect_neighbors(uint32_t index) {
 void comp_dirty_mark_full_redraw(void) {
   comp_dirty_rect_count = 0;
   comp_full_redraw_pending = 1;
+  comp2_blur_cache_invalidate_all();
+  comp2_buffers_note_damage(NULL);
 }
 
 int comp_dirty_append_rect(const struct gui_rect *rect) {
   if (rect_empty(rect)) return 0;
+  comp2_blur_cache_invalidate_rect(rect);
+  comp2_buffers_note_damage(rect);
   for (uint32_t i = 0u; i < comp_dirty_rect_count; ++i) {
     if (rects_touch_or_overlap(&comp_dirty_rects[i], rect)) {
       if (rect_union_changed(&comp_dirty_rects[i], rect)) {

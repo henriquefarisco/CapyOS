@@ -144,9 +144,9 @@ nesta janela (somente documentação):
    `capyos-master-plan.md` (Etapa 3 → Concluída, Etapa 4 → Em andamento);
    §9 da matriz (audit atual passa a ser `2026-05-23`).
 
-5. **`.windsurf` desatualizado** corrigido: regras do `CapyUI`
+5. **Metadados de governança desatualizados** corrigidos: regras do `CapyUI`
    (`capy-ui-widget` `v0.6`/schema `2` → `v2.13`/schema `7`) e o
-   `.windsurf` do workspace (skill `workspace-overview` + regras
+   governança do workspace (skill `workspace-overview` + regras
    `00-workspace-authority`/`10-workspace-layout`: core, Etapa ativa e
    versões irmãs).
 
@@ -198,7 +198,7 @@ ABI/manifest/quota/assinatura** — `services/capypkg`,
 - `STATUS.md`, `capyos-master-plan.md`, `README.md`: versão bumpada.
 - Pins do CapyOS core nos 6 sisters (`docs/compatibility.md` + READMEs +
   guias): `alpha.260 → alpha.261`.
-- `.windsurf` (workspace + CapyUI): versão/ABI atualizadas.
+- Governança (workspace + CapyUI): versão/ABI atualizadas.
 - Nova release note `docs/releases/capyos-0.8.0-alpha.261+20260529.md`.
 
 **Pendente (fora desta máquina, política review/edit-only):** `make test`,

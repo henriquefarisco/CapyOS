@@ -1,6 +1,14 @@
 /* system_setup.c: normalizers, runtime platform, theme/keyboard/splash apply,
    login. */
 #include "internal/first_boot_internal.h"
+#include "auth/user_home.h"
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+#include "arch/x86_64/framebuffer_console.h"
+#include "boot/boot_ui.h"
+#endif
+#if !defined(CAPYOS_PROFILE_CORE_ONLY) && !defined(UNIT_TEST)
+#include "gui/login_screen.h"
+#endif
 
 /* ---- globals ---- */
 char g_boot_default_keyboard_layout[16] = "us";
@@ -275,19 +283,30 @@ system_platform_sync_theme(const struct system_settings *settings) {
 
 void system_apply_theme(const struct system_settings *settings) {
   const char *theme = settings ? settings->theme : NULL;
-  if (!theme) {
+  if (!theme || !theme[0]) {
     vga_set_color(7, 0);
-    system_platform_apply_theme("capyos");
+    system_platform_apply_theme("aguas-claro");
     system_platform_sync_theme(settings);
     return;
   }
   if (strings_equal(theme, "ocean")) {
     vga_set_color(11, 1);
-  } else if (strings_equal(theme, "forest")) {
+  } else if (strings_equal(theme, "forest") ||
+             strings_equal(theme, "aguas-claro")) {
     vga_set_color(10, 2);
+  } else if (strings_equal(theme, "aguas-escuro")) {
+    vga_set_color(11, 0);
+  } else if (strings_equal(theme, "aguas-buriti")) {
+    vga_set_color(14, 4);
+  } else if (strings_equal(theme, "love") ||
+             strings_equal(theme, "high-contrast") ||
+             strings_equal(theme, "classic") ||
+             strings_equal(theme, "classic-modern") ||
+             strings_equal(theme, "capyos")) {
+    vga_set_color(7, 0);
   } else {
     vga_set_color(7, 0);
-    theme = "capyos";
+    theme = "aguas-claro";
   }
   system_platform_apply_theme(theme);
   system_platform_sync_theme(settings);
@@ -325,6 +344,16 @@ void system_show_splash(const struct system_settings *settings) {
   vga_clear();
 }
 
+static void setup_reveal_cli_console(void) {
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+  if (boot_ui_splash_active() || fbcon_is_visual_muted()) {
+    boot_ui_splash_end();
+    fbcon_set_visual_muted(0);
+    fbcon_clear_view();
+  }
+#endif
+}
+
 /* ---- login ---- */
 int system_login(struct session_context *session,
                  const struct system_settings *settings) {
@@ -335,6 +364,7 @@ int system_login(struct session_context *session,
   }
   while (system_detect_first_boot() != 0) {
     char retry_setup[8];
+    setup_reveal_cli_console();
     config_print_line(localization_select(
         language,
         "A configuracao inicial precisa ser concluida antes do login.",
@@ -364,6 +394,26 @@ int system_login(struct session_context *session,
   const char *proc_login = "autenticacao de usuario";
   config_log_process_begin(proc_login);
   config_log_process_begin_success(proc_login);
+#if !defined(CAPYOS_PROFILE_CORE_ONLY) && !defined(UNIT_TEST)
+  if (gui_login_screen_available(settings) &&
+      gui_login_screen_run(session, settings, language) == 0) {
+    const struct user_record *gui_user = session_user(session);
+    if (gui_user && gui_user->username[0]) {
+      char success_msg[160];
+      success_msg[0] = '\0';
+      config_buffer_append(success_msg, sizeof(success_msg),
+                           "Login grafico bem-sucedido: usuario=");
+      config_buffer_append(success_msg, sizeof(success_msg),
+                           gui_user->username);
+      config_log_event(success_msg);
+    }
+    config_log_process_conclude(proc_login);
+    config_log_process_finalize(proc_login);
+    config_log_process_finalize_success(proc_login);
+    return 0;
+  }
+#endif
+  setup_reveal_cli_console();
   vga_newline();
   config_print_line(system_ui_text(language, SYS_UI_LOGIN_TITLE));
   if (settings) {
@@ -403,6 +453,7 @@ int system_login(struct session_context *session,
     int auth_rc = userdb_authenticate_with_policy(username, password, &record);
     memory_zero(password, sizeof(password));
     if (auth_rc == USERDB_AUTH_OK) {
+      (void)user_home_prepare(record.home, record.uid, record.gid);
       session_begin(session, &record, language);
       char welcome[160];
       language = session_language(session);

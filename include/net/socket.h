@@ -22,7 +22,9 @@
 #define SO_SNDBUF   7
 #define SO_ERROR    4
 
-#define SOCKET_MAX 16
+#define SOCKET_MAX 64
+#define SOCKET_SYSTEM_RESERVE 8u
+#define SOCKET_MAX_PER_OWNER 24u
 #define SOCKET_BUF_SIZE 512
 
 #define MSG_DONTWAIT 0x40
@@ -74,6 +76,7 @@ struct socket {
   uint32_t timeout_ms;
   int error;
   int backlog;
+  uint32_t owner_id;
   void *protocol_data;
 };
 
@@ -87,6 +90,9 @@ struct socket_stats {
 
 void socket_system_init(void);
 int socket_create(int domain, int type, int protocol);
+int socket_create_owned(int domain, int type, int protocol, uint32_t owner_id);
+uint32_t socket_count_owned(uint32_t owner_id);
+void socket_set_owner_quota(uint32_t max_per_owner);
 int socket_bind(int fd, const struct sockaddr_in *addr);
 int socket_listen(int fd, int backlog);
 int socket_accept(int fd, struct sockaddr_in *addr);
@@ -102,6 +108,7 @@ int socket_sendto(int fd, const void *buf, size_t len, int flags,
                   const struct sockaddr_in *addr);
 int socket_recvfrom(int fd, void *buf, size_t len, int flags,
                     struct sockaddr_in *addr);
+int socket_ref(int fd);
 int socket_close(int fd);
 int socket_setsockopt(int fd, int level, int optname, const void *optval,
                       uint32_t optlen);
@@ -110,6 +117,7 @@ int socket_getsockopt(int fd, int level, int optname, void *optval,
 int socket_shutdown(int fd, int how);
 void socket_stats_get(struct socket_stats *out);
 int socket_poll_ready(int fd, int events, uint32_t timeout_ms);
+uint32_t socket_poll_events(int fd);
 int socket_tcp_is_idle_established(int fd);
 void socket_receive_packet(uint8_t protocol, uint32_t src_ip, uint16_t src_port,
                            uint16_t dst_port, const uint8_t *data, size_t len);

@@ -189,12 +189,14 @@ static int bn_absolute(const char *raw, size_t raw_len, char *out,
       fragment = i;
       break;
     }
-    if (c <= 0x20u || c == 0x7fu || c == '\\' || c == '@') return -1;
+    if (c <= 0x20u || c == 0x7fu || c == '\\') return -1;
   }
   authority_end = authority_start;
   while (authority_end < fragment && raw[authority_end] != '/' &&
-         raw[authority_end] != '?')
+         raw[authority_end] != '?') {
+    if (raw[authority_end] == '@') return -1; /* reject userinfo only */
     authority_end++;
+  }
   if (!bn_valid_host(raw + authority_start, authority_end - authority_start,
                      &host_len))
     return -1;
@@ -274,6 +276,168 @@ int browser_navigation_normalize_input(const char *input, char *out,
   }
   raw[pos] = '\0';
   return bn_absolute(raw, pos, out, out_cap);
+}
+
+static int bn_is_url_unreserved(unsigned char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+         (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~';
+}
+
+static int bn_hex_digit(unsigned int v) {
+  return (v < 10u) ? (char)('0' + v) : (char)('A' + (v - 10u));
+}
+
+static char g_search_template[BROWSER_NAVIGATION_SEARCH_TEMPLATE_MAX] =
+    BROWSER_NAVIGATION_DEFAULT_SEARCH_TEMPLATE;
+
+static int bn_valid_search_template(const char *tmpl) {
+  size_t len, i;
+  if (!tmpl) return 0;
+  len = bn_len(tmpl);
+  if (len == 0u || len >= BROWSER_NAVIGATION_SEARCH_TEMPLATE_MAX) return 0;
+  if (!bn_prefix_ci(tmpl, len, "https://") &&
+      !bn_prefix_ci(tmpl, len, "http://"))
+    return 0;
+  for (i = 0u; i < len; ++i) {
+    unsigned char c = (unsigned char)tmpl[i];
+    if (c <= 0x20u || c == 0x7fu || c == '\\' || c == '#') return 0;
+  }
+  return 1;
+}
+
+int browser_navigation_set_search_template(const char *tmpl) {
+  if (!tmpl || tmpl[0] == '\0') {
+    (void)bn_copy(g_search_template, sizeof(g_search_template),
+                  BROWSER_NAVIGATION_DEFAULT_SEARCH_TEMPLATE);
+    return 0;
+  }
+  if (!bn_valid_search_template(tmpl)) return -1;
+  return bn_copy(g_search_template, sizeof(g_search_template), tmpl) ? 0 : -1;
+}
+
+const char *browser_navigation_get_search_template(void) {
+  return g_search_template;
+}
+
+static int bn_append_encoded_query(char *out, size_t cap, size_t *pos,
+                                   const char *q, size_t len) {
+  size_t i;
+  for (i = 0u; i < len; ++i) {
+    unsigned char c = (unsigned char)q[i];
+    if (c == ' ') {
+      if (!bn_append_char(out, cap, pos, '+')) return 0;
+    } else if (bn_is_url_unreserved(c)) {
+      if (!bn_append_char(out, cap, pos, (char)c)) return 0;
+    } else {
+      if (!bn_append_char(out, cap, pos, '%') ||
+          !bn_append_char(out, cap, pos,
+                          (char)bn_hex_digit((c >> 4u) & 0x0Fu)) ||
+          !bn_append_char(out, cap, pos, (char)bn_hex_digit(c & 0x0Fu)))
+        return 0;
+    }
+  }
+  return 1;
+}
+
+int browser_navigation_omnibox_resolve_with_template(const char *input,
+                                                     const char *search_tmpl,
+                                                     char *out,
+                                                     size_t out_cap) {
+  size_t start = 0u, end, len, i;
+  int has_space = 0, has_dot = 0, has_scheme = 0;
+
+  if (!out || out_cap == 0u) return -1;
+  out[0] = '\0';
+  if (!input) return -1;
+  end = bn_len(input);
+  while (start < end && bn_is_space(input[start])) start++;
+  while (end > start && bn_is_space(input[end - 1u])) end--;
+  len = end - start;
+  if (len == 0u) return -1;
+
+  if (bn_prefix_ci(input + start, len, "capy://")) {
+    size_t pos = 0u;
+    if (!bn_append_range(out, out_cap, &pos, "capy://", 7u)) return -1;
+    for (i = 7u; i < len; ++i) {
+      unsigned char c = (unsigned char)input[start + i];
+      if (c <= 0x20u || c == 0x7fu) return -1;
+      if (!bn_append_char(out, out_cap, &pos, bn_lower((char)c))) return -1;
+    }
+    out[pos] = '\0';
+    return (int)pos;
+  }
+
+  if (bn_prefix_ci(input + start, len, "http://") ||
+      bn_prefix_ci(input + start, len, "https://") ||
+      (len >= 2u && input[start] == '/' && input[start + 1u] == '/'))
+    has_scheme = 1;
+
+  /* Explicit non-http(s) schemes (javascript:, file:, ftp:, data:) must STILL
+   * fail closed rather than turning into a search query! */
+  if (!has_scheme) {
+    for (i = 0u; i < len; ++i) {
+      char c = input[start + i];
+      if (c == ' ' || c == '\t') { has_space = 1; break; }
+      if (c == ':' && i > 0u) {
+        size_t p = i + 1u;
+        int all_digits = (p < len);
+        while (p < len && input[start + p] != '/' && input[start + p] != '?') {
+          if (input[start + p] < '0' || input[start + p] > '9') {
+            all_digits = 0;
+            break;
+          }
+          p++;
+        }
+        if (!all_digits) return -1; /* reject dangerous/unknown scheme */
+        break;
+      }
+      if (c == '.') has_dot = 1;
+      if (c == '/' || c == '?') break;
+    }
+  }
+
+  if (has_scheme ||
+      (!has_space && (has_dot ||
+                      bn_prefix_ci(input + start, len, "localhost")))) {
+    int rc = browser_navigation_normalize_input(input, out, out_cap);
+    if (rc > 0) return rc;
+    if (has_scheme) return -1;
+  }
+
+  /* Bare search query -> route safely via configurable search URL template. */
+  {
+    const char *tmpl =
+        bn_valid_search_template(search_tmpl) ? search_tmpl : g_search_template;
+    size_t tlen = bn_len(tmpl);
+    size_t pos = 0u;
+    int replaced = 0;
+    for (i = 0u; i < tlen; ++i) {
+      if (!replaced && i + 1u < tlen && tmpl[i] == '%' && tmpl[i + 1u] == 's') {
+        if (!bn_append_encoded_query(out, out_cap, &pos, input + start, len)) {
+          out[0] = '\0';
+          return -1;
+        }
+        replaced = 1;
+        i++;
+      } else if (!bn_append_char(out, out_cap, &pos, tmpl[i])) {
+        out[0] = '\0';
+        return -1;
+      }
+    }
+    if (!replaced &&
+        !bn_append_encoded_query(out, out_cap, &pos, input + start, len)) {
+      out[0] = '\0';
+      return -1;
+    }
+    out[pos] = '\0';
+    return (int)pos;
+  }
+}
+
+int browser_navigation_omnibox_resolve(const char *input, char *out,
+                                       size_t out_cap) {
+  return browser_navigation_omnibox_resolve_with_template(
+      input, g_search_template, out, out_cap);
 }
 
 static int bn_url_secure(const char *url) {

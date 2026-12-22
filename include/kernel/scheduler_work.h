@@ -30,6 +30,9 @@ int scheduler_work_submit(struct scheduler_work *work, void *stack,
 int scheduler_work_submit_tier(struct scheduler_work *work, void *stack,
                                task_entry_fn entry, void *argument,
                                uint8_t priority_tier);
+int scheduler_work_submit_idle_ap(struct scheduler_work *work, void *stack,
+                                  task_entry_fn entry, void *argument,
+                                  uint8_t priority_tier);
 /* Only the BSP submits, collects or cancels task contexts. On an AP, the
  * first syscall or user exception returns that task to the BSP before any
  * shared kernel state can be touched. */

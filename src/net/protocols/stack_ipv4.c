@@ -131,13 +131,28 @@ int net_stack_ipv4_send_frame(struct net_stack_ipv4_runtime *runtime,
                               uint32_t dst_ip, const uint8_t dst_mac[6],
                               const uint8_t *payload, size_t payload_len,
                               net_stack_ipv4_send_frame_fn send_frame) {
-  uint8_t frame[NET_FRAME_MAX];
+  return net_stack_ipv4_send_frame_zc(runtime, protocol, src_ip, dst_ip,
+                                      dst_mac, payload, payload_len, NULL, NULL,
+                                      send_frame);
+}
+
+int net_stack_ipv4_send_frame_zc(struct net_stack_ipv4_runtime *runtime,
+                                 uint8_t protocol, uint32_t src_ip,
+                                 uint32_t dst_ip, const uint8_t dst_mac[6],
+                                 const uint8_t *payload, size_t payload_len,
+                                 net_stack_ipv4_tx_acquire_fn tx_acquire,
+                                 net_stack_ipv4_tx_commit_fn tx_commit,
+                                 net_stack_ipv4_send_frame_fn fallback_send) {
+  uint8_t stack_frame[NET_FRAME_MAX];
+  uint8_t *frame = NULL;
   size_t frame_len;
   struct net_eth_hdr *eth;
   struct net_ipv4_hdr *ip;
+  int using_zc = 0;
 
   if (!runtime_ready(runtime) || !runtime->initialized || !runtime->ready ||
-      !dst_mac || !payload || payload_len == 0 || !send_frame) {
+      !dst_mac || !payload || payload_len == 0 ||
+      (!(tx_acquire && tx_commit) && !fallback_send)) {
     if (runtime && runtime->stats) {
       runtime->stats->frames_drop++;
     }
@@ -146,9 +161,23 @@ int net_stack_ipv4_send_frame(struct net_stack_ipv4_runtime *runtime,
 
   frame_len = sizeof(struct net_eth_hdr) + sizeof(struct net_ipv4_hdr) +
               payload_len;
-  if (frame_len > sizeof(frame)) {
+  if (frame_len > sizeof(stack_frame)) {
     runtime->stats->frames_drop++;
     return -1;
+  }
+
+  if (tx_acquire && tx_commit) {
+    frame = tx_acquire((uint16_t)frame_len);
+    if (frame) {
+      using_zc = 1;
+    }
+  }
+  if (!frame) {
+    if (!fallback_send) {
+      runtime->stats->frames_drop++;
+      return -1;
+    }
+    frame = stack_frame;
   }
 
   eth = (struct net_eth_hdr *)frame;
@@ -162,7 +191,12 @@ int net_stack_ipv4_send_frame(struct net_stack_ipv4_runtime *runtime,
   net_stack_mem_copy((uint8_t *)ip + sizeof(struct net_ipv4_hdr), payload,
                      payload_len);
 
-  if (send_frame(frame, (uint16_t)frame_len) != 0) {
+  if (using_zc) {
+    if (tx_commit((uint16_t)frame_len) != 0) {
+      runtime->stats->frames_drop++;
+      return -1;
+    }
+  } else if (fallback_send(frame, (uint16_t)frame_len) != 0) {
     runtime->stats->frames_drop++;
     return -1;
   }

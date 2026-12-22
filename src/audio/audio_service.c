@@ -3,9 +3,11 @@
 #include "audio/audio_mixer.h"
 #include "audio/audio_output.h"
 #include "audio/audio_limits.h"
+#include "audio/audio_ring.h"
 #include "drivers/audio/hda_core.h"
 #include "fs/vfs.h"
 #include "kernel/log/klog.h"
+#include "kernel/media_stream_abi.h"
 #include "kernel/scheduler.h"
 #include "memory/kmem.h"
 #include "util/kstring.h"
@@ -59,6 +61,7 @@ static struct audio_service_status g_status = {
     .global_volume = AUDIO_MIXER_VOLUME_MAX
 };
 static int16_t g_mix_buffer[AUDIO_SERVICE_MAX_PCM_BYTES / sizeof(int16_t)];
+static int16_t g_irq_frag_buffer[AUDIO_SERVICE_FRAGMENT_BYTES / sizeof(int16_t)];
 static int16_t g_source_buffer[AUDIO_SERVICE_MAX_PCM_BYTES / sizeof(int16_t)];
 static struct audio_service_source g_sources[AUDIO_SERVICE_MAX_SOURCES];
 static size_t g_primary = AUDIO_SERVICE_NO_SOURCE;
@@ -77,8 +80,14 @@ static uint32_t g_drain_frames;
 static uint32_t g_last_position;
 static uint32_t g_last_wallclock;
 static uint32_t g_last_progress_clock;
+static int g_low_latency_mode;
+static uint32_t g_lead_fragments =
+    AUDIO_SERVICE_MAX_PCM_BYTES / AUDIO_SERVICE_FRAGMENT_BYTES;
+static uint32_t g_refill_fail_streak;
 static struct audio_service_app_volume
     g_app_volumes[AUDIO_SERVICE_MAX_APP_VOLUMES];
+
+static void audio_service_publish_snapshot(void);
 
 static uint16_t audio_service_app_volume(uint32_t app_id) {
     size_t i;
@@ -175,6 +184,7 @@ static void audio_service_error(int error, const char *message) {
     g_status.playing = 0;
     g_status.active_app_id = 0;
     if (message) klog(KLOG_WARN, message);
+    audio_service_publish_snapshot();
 }
 
 #ifdef CAPYOS_HAVE_CAPYCODECS_AUDIO
@@ -182,6 +192,7 @@ static void audio_service_error(int error, const char *message) {
 static void audio_service_reject(int error, const char *message) {
     g_status.last_error = error;
     if (message) klog(KLOG_WARN, message);
+    audio_service_publish_snapshot();
 }
 
 static size_t audio_service_source_alloc(void) {
@@ -233,6 +244,7 @@ static int audio_service_render(uint32_t app_id, size_t frames) {
     g_status.source_frames = frames;
     g_status.played_frames = 0;
     g_status.completed = 0;
+    audio_service_publish_snapshot();
     return 0;
 }
 
@@ -263,6 +275,7 @@ int audio_engine_init(void) {
                         : g_output->kind == AUDIO_OUTPUT_USB
                         ? "[audio] system mixer ready at 48 kHz stereo S16LE via usb-uac1"
                         : "[audio] system mixer ready at 48 kHz stereo S16LE via ac97");
+    audio_service_publish_snapshot();
     return 0;
 }
 
@@ -309,8 +322,10 @@ static int audio_service_fill_fragment(int16_t *output) {
             return -1;
     }
     if (audio_mixer_mix_stereo_s16(&g_mixer, output, frames) != frames) return -1;
+    (void)capy_astream_mix_all_additive(output, (uint32_t)frames);
     for (i = 0; i < AUDIO_SERVICE_MAX_SOURCES; ++i)
         g_sources[i].cursor += consumed[i];
+    audio_ring_note_refill(1u, g_mixer.underrun_frames, g_lead_fragments);
     return 0;
 }
 
@@ -404,9 +419,10 @@ int audio_engine_start_prepared(uint32_t app_id,
     g_status.last_error = 0;
     if (g_streaming) {
         /* Join a running ring: this source starts at the next fragment queued,
-         * at most one ring (about 341 ms) after the call. */
+         * bounded by `g_lead_fragments` (~64 ms low-latency, 341 ms legacy). */
         source->start_bytes = g_queued_bytes;
         audio_service_primary_sync();
+        audio_service_publish_snapshot();
         return 0;
     }
     /* Fresh ring: stream offsets restart at zero before the legacy fields are
@@ -419,14 +435,22 @@ int audio_engine_start_prepared(uint32_t app_id,
         audio_service_error(-3, "[audio] invalid output latency contract");
         return -1;
     }
+    uint32_t ring_frags =
+        AUDIO_SERVICE_MAX_PCM_BYTES / AUDIO_SERVICE_FRAGMENT_BYTES;
+    uint32_t sp_frags =
+        hardware.startup_padding_bytes / AUDIO_SERVICE_FRAGMENT_BYTES;
+    uint32_t dp_frags =
+        hardware.drain_padding_bytes / AUDIO_SERVICE_FRAGMENT_BYTES;
+    g_lead_fragments = audio_ring_compute_lead_fragments(
+        ring_frags, sp_frags, dp_frags, g_low_latency_mode);
     source->start_bytes = hardware.startup_padding_bytes;
     g_drain_frames = hardware.drain_padding_bytes / AUDIO_SERVICE_FRAME_BYTES;
     g_played_bytes = 0;
     g_queued_bytes = 0;
     g_refilled_fragments = 0;
     audio_service_primary_sync();
-    for (i = 0; i < AUDIO_SERVICE_MAX_PCM_BYTES / AUDIO_SERVICE_FRAGMENT_BYTES; ++i) {
-        if (i < hardware.startup_padding_bytes / AUDIO_SERVICE_FRAGMENT_BYTES) {
+    for (i = 0; i < ring_frags; ++i) {
+        if (i < sp_frags || i >= g_lead_fragments) {
             kmemzero(g_mix_buffer + i * AUDIO_SERVICE_FRAGMENT_BYTES / sizeof(int16_t),
                       AUDIO_SERVICE_FRAGMENT_BYTES);
             continue;
@@ -445,13 +469,14 @@ int audio_engine_start_prepared(uint32_t app_id,
     }
     g_streaming = 1;
     g_dma_running = 1;
-    g_queued_bytes = AUDIO_SERVICE_MAX_PCM_BYTES;
+    g_queued_bytes = (uint64_t)g_lead_fragments * AUDIO_SERVICE_FRAGMENT_BYTES;
     g_last_position = 0;
     g_last_wallclock = hardware.wallclock_ticks;
     g_last_progress_clock = hardware.wallclock_ticks;
 #ifdef CAPYOS_MEDIA_PLAYER_SMOKE
     klog_dec(KLOG_INFO, "[audio] stream started wallclock=", g_last_wallclock);
 #endif
+    audio_service_publish_snapshot();
     return 0;
 }
 #else
@@ -538,6 +563,7 @@ int audio_engine_play_test_tone(uint32_t app_id) {
     }
     if (audio_service_render(app_id, AUDIO_SERVICE_TONE_FRAMES) != 0) return -1;
     (void)audio_service_next_playback_id();
+    audio_service_publish_snapshot();
     return 0;
 }
 
@@ -550,7 +576,7 @@ void audio_engine_expect_next(uint64_t playback_id) {
 void audio_engine_stop(void) {
     g_expect_next = 0;
     g_silence_until = 0;
-    g_pending_result = 0;
+    g_pending_result = 0; g_refill_fail_streak = 0u;
     if (g_output) g_output->stop();
     audio_service_sources_release_all();
     g_primary = AUDIO_SERVICE_NO_SOURCE;
@@ -559,6 +585,7 @@ void audio_engine_stop(void) {
     g_status.playing = 0;
     g_status.active_app_id = 0;
     g_status.completed = 0;
+    audio_service_publish_snapshot();
 }
 
 int audio_engine_stop_app(uint32_t app_id) {
@@ -587,6 +614,7 @@ int audio_engine_stop_app(uint32_t app_id) {
         if (completed) {
             /* Already at EOF, only not reaped yet: report it like the pump. */
             audio_service_primary_complete();
+            audio_service_publish_snapshot();
             return 0;
         }
         g_primary = audio_service_source_latest();
@@ -598,6 +626,7 @@ int audio_engine_stop_app(uint32_t app_id) {
             audio_service_primary_sync();
         }
     }
+    audio_service_publish_snapshot();
     return 0;
 }
 
@@ -605,7 +634,9 @@ int audio_engine_set_global_volume(uint16_t volume) {
     if (audio_mixer_set_global_volume(&g_mixer, volume) != AUDIO_MIXER_OK)
         return -1;
     g_status.global_volume = volume;
-    return audio_service_refresh_volume();
+    int rc = audio_service_refresh_volume();
+    audio_service_publish_snapshot();
+    return rc;
 }
 
 int audio_engine_set_app_volume(uint32_t app_id, uint16_t volume) {
@@ -616,8 +647,10 @@ int audio_engine_set_app_volume(uint32_t app_id, uint16_t volume) {
         if (g_app_volumes[i].used && g_app_volumes[i].app_id == app_id) {
             g_app_volumes[i].volume = volume;
             (void)audio_mixer_set_app_volume(&g_mixer, app_id, volume);
-            return g_status.active_app_id == app_id ?
+            int rc = g_status.active_app_id == app_id ?
                 audio_service_refresh_volume() : 0;
+            audio_service_publish_snapshot();
+            return rc;
         }
         if (!g_app_volumes[i].used && free_slot == AUDIO_SERVICE_MAX_APP_VOLUMES)
             free_slot = i;
@@ -627,7 +660,9 @@ int audio_engine_set_app_volume(uint32_t app_id, uint16_t volume) {
     g_app_volumes[free_slot].app_id = app_id;
     g_app_volumes[free_slot].volume = volume;
     (void)audio_mixer_set_app_volume(&g_mixer, app_id, volume);
-    return g_status.active_app_id == app_id ? audio_service_refresh_volume() : 0;
+    int rc = g_status.active_app_id == app_id ? audio_service_refresh_volume() : 0;
+    audio_service_publish_snapshot();
+    return rc;
 }
 
 static void audio_request_finish(int result) {
@@ -651,12 +686,17 @@ void audio_engine_poll_irq(void) {
          * interpreting modulo positions or touching retired DMA fragments.
          * hda_ring_advance() is backend-neutral ring arithmetic: both backends
          * report positions under the audio_output.h CBL rule. */
+        uint32_t gap = (uint32_t)(status.wallclock_ticks - g_last_wallclock);
+        uint32_t ring_frags =
+            AUDIO_SERVICE_MAX_PCM_BYTES / AUDIO_SERVICE_FRAGMENT_BYTES;
+        audio_ring_note_poll_gap(gap);
         if (status.buffer_bytes != AUDIO_SERVICE_MAX_PCM_BYTES ||
-            (uint32_t)(status.wallclock_ticks - g_last_wallclock) >=
-                AUDIO_SERVICE_POLL_GAP_TICKS ||
+            gap >= AUDIO_SERVICE_POLL_GAP_TICKS ||
             hda_ring_advance(g_last_position, status.position_bytes,
                              status.buffer_bytes, &advance) != 0) {
+            audio_ring_note_underrun();
             audio_request_finish(-5);
+            audio_service_publish_snapshot();
             return;
         }
         g_last_position = status.position_bytes;
@@ -689,23 +729,33 @@ void audio_engine_poll_irq(void) {
             audio_request_finish(1);
             return;
         }
+        uint64_t prev_refilled = g_refilled_fragments;
         retired = g_played_bytes / AUDIO_SERVICE_FRAGMENT_BYTES;
-        if (retired - g_refilled_fragments >
-            AUDIO_SERVICE_MAX_PCM_BYTES / AUDIO_SERVICE_FRAGMENT_BYTES) {
+        if (retired - g_refilled_fragments > ring_frags) {
+            audio_ring_note_underrun();
             audio_request_finish(-5);
+            audio_service_publish_snapshot();
             return;
         }
         while (g_refilled_fragments < retired) {
-            uint32_t fragment = (uint32_t)(g_refilled_fragments %
-                (AUDIO_SERVICE_MAX_PCM_BYTES / AUDIO_SERVICE_FRAGMENT_BYTES));
-            if (audio_service_fill_fragment(g_mix_buffer) != 0 ||
-                g_output->refill_fragment(fragment, g_mix_buffer) != 0) {
+            uint32_t fragment = (uint32_t)((g_lead_fragments + g_refilled_fragments) % ring_frags);
+            if (audio_service_fill_fragment(g_irq_frag_buffer) != 0) {
                 audio_request_finish(-5);
+                audio_service_publish_snapshot();
                 return;
             }
+            if (g_output->refill_fragment(fragment, g_irq_frag_buffer) != 0) {
+                audio_ring_note_underrun();
+                if (++g_refill_fail_streak >= 4u) {
+                    audio_request_finish(-5);
+                    audio_service_publish_snapshot();
+                    return;
+                }
+            } else { g_refill_fail_streak = 0u; }
             ++g_refilled_fragments;
             g_queued_bytes += AUDIO_SERVICE_FRAGMENT_BYTES;
         }
+        if (advance > 0u || g_refilled_fragments != prev_refilled) audio_service_publish_snapshot();
     }
 #endif
 }
@@ -717,11 +767,14 @@ void audio_engine_poll(void) {
     if (g_streaming && !g_pending_result) {
         /* Reap sources that finished while others keep playing. */
         size_t i;
+        int reaped = 0;
         for (i = 0; i < AUDIO_SERVICE_MAX_SOURCES; ++i) {
             if (!g_sources[i].used || !g_sources[i].completed) continue;
             if (i == g_primary) audio_service_primary_complete();
             audio_service_source_release(i);
+            reaped = 1;
         }
+        if (reaped) audio_service_publish_snapshot();
     }
     result = g_pending_result;
     if (!result) return;
@@ -736,6 +789,7 @@ void audio_engine_poll(void) {
         g_status.last_error = result;
         klog(KLOG_WARN, "[audio] deferred DMA/stream failure; playback stopped");
     }
+    audio_service_publish_snapshot();
 }
 
 int audio_engine_get_status(struct audio_service_status *status) {
@@ -810,4 +864,37 @@ int audio_engine_get_app_status(uint32_t app_id,
     status->played_frames = 0;
     status->playback_id = 0;
     return 0;
+}
+
+int audio_engine_set_low_latency(int enabled) {
+    g_low_latency_mode = enabled ? 1 : 0;
+    audio_service_publish_snapshot();
+    return 0;
+}
+
+static void audio_service_publish_snapshot(void) {
+    struct audio_ring_app_slot slots[AUDIO_SERVICE_MAX_SOURCES];
+    uint32_t count = 0u;
+    if (g_streaming) {
+        for (size_t i = 0; i < AUDIO_SERVICE_MAX_SOURCES; ++i) {
+            if (!g_sources[i].used) continue;
+            uint32_t app = g_sources[i].app_id;
+            slots[count].app_id = app;
+            (void)audio_engine_get_app_status(app, &slots[count].status);
+            slots[count].left = 0u;
+            slots[count].right = 0u;
+            (void)audio_engine_get_app_levels(app, &slots[count].left,
+                                              &slots[count].right);
+            count++;
+        }
+    } else if (g_status.playing && g_status.active_app_id) {
+        slots[0].app_id = g_status.active_app_id;
+        slots[0].status = g_status;
+        slots[0].left = 0u;
+        slots[0].right = 0u;
+        (void)audio_engine_get_app_levels(g_status.active_app_id,
+                                          &slots[0].left, &slots[0].right);
+        count = 1u;
+    }
+    audio_ring_snapshot_publish(&g_status, slots, count);
 }

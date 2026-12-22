@@ -56,11 +56,20 @@ int net_cmd_mode(struct shell_context *ctx, int argc, char **argv) {
 
   if (shell_string_equal(argv[1], "dhcp")) {
     struct system_settings *mutable_settings = NULL;
-    if (net_stack_dhcp_acquire(2500u) != 0) {
+    if (!net_stack_ready()) {
+      (void)net_stack_refresh_runtime();
+    }
+    if (net_stack_dhcp_acquire(6000u) != 0) {
+      struct net_stack_status st;
       shell_print_error(localization_select(language,
                                             "falha ao obter lease DHCP",
                                             "failed to acquire DHCP lease",
                                             "fallo al obtener lease DHCP"));
+      if (net_stack_status(&st) == 0 && st.dhcp_last_error != 0) {
+        shell_print(" (err=");
+        shell_print_number((uint32_t)(-st.dhcp_last_error));
+        shell_print(")\n");
+      }
       return -1;
     }
     if (ctx && ctx->settings) {

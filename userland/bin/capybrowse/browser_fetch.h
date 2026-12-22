@@ -27,25 +27,47 @@
 #include "net/http_session.h"  /* struct http_session */
 #include "net/http_fetch_policy.h" /* HTTPS-first nav + mixed-content gate */
 #include "net/http_hsts.h"     /* Strict-Transport-Security store */
+#include "net/http_privacy.h"  /* Anti-tracking, SSRF, Referrer-Policy */
+#include "net/http_csp.h"      /* Content-Security-Policy enforcement */
 
 /* Absolute-URL scratch: scheme + Host (<=HTTP_MAX_HOST) + ":port" + path
  * (<=HTTP_MAX_PATH). */
 #define BROWSER_FETCH_URL_MAX (HTTP_MAX_HOST + HTTP_MAX_PATH + 16u)
 
-/* Per-fetch response body scratch. Static pages may be larger than one cache
- * entry: they remain renderable up to this bound while the cache independently
- * declines to store bodies above HTTP_CACHE_BODY_MAX. */
-#define BROWSER_FETCH_BODY_MAX (512u * 1024u)
+/* Per-fetch response body scratch (32 MiB lazy capy_mmap/calloc arena). */
+#define BROWSER_FETCH_BODY_MAX (32u * 1024u * 1024u)
+
+struct browser_fetch_header {
+  const char *name;
+  const char *value;
+};
+
+typedef int (*browser_fetch_stream_fn)(const uint8_t *chunk, size_t len,
+                                       size_t total_received,
+                                       size_t content_length, void *ctx);
 
 struct browser_fetch_ctx {
   struct http_session session;        /* persistent cache + cookie jar */
   struct http_hsts_store hsts;        /* Strict-Transport-Security store */
+  struct http_csp_policy csp;         /* Active document CSP policy */
+  struct http_privacy_stats privacy;  /* Live anti-tracking / security counters */
+  enum http_privacy_mode privacy_mode;/* Standard vs Strict/Private mode */
+  char page_origin_host[HTTP_MAX_HOST];
+  char page_url[BROWSER_FETCH_URL_MAX];
+  char last_content_disposition[256];
   uint32_t transport_calls;           /* REAL network fetches actually issued */
-  uint8_t fetch_body[BROWSER_FETCH_BODY_MAX]; /* real-transport body scratch */
+  long last_now;                      /* injected clock for active transport */
+  uint8_t *fetch_body;                /* lazy real-transport body scratch */
+  size_t fetch_body_cap;
+  void *wire_resp;                    /* P13: lazy per-context capy_http_response */
+  char *cookie_buf;                   /* P13: lazy per-context Cookie header buf */
 };
 
 /* Reset the session (cache + jar), the HSTS store and the transport counter. */
 void browser_fetch_init(struct browser_fetch_ctx *ctx);
+
+/* Ensure ctx->fetch_body is lazily mapped (16 MiB). Returns pointer or NULL. */
+uint8_t *browser_fetch_ensure_body(struct browser_fetch_ctx *ctx);
 
 /* Plan a top-level navigation to `url`: classify its scheme, consult the HSTS
  * store (a known HSTS host forces https), then apply the HTTPS-first navigation
@@ -108,5 +130,54 @@ int browser_fetch_get(struct browser_fetch_ctx *ctx, const char *url,
 /* Exact-cache-entry reload over the real ring-3 transport. */
 int browser_fetch_get_reload(struct browser_fetch_ctx *ctx, const char *url,
                              struct http_response *resp, long now);
+
+/* Set active document context for first-party cookie isolation, Referer
+ * computation, SSRF checking, and Content-Security-Policy enforcement. */
+void browser_fetch_set_document_context(struct browser_fetch_ctx *ctx,
+                                        const char *page_url,
+                                        const struct http_response *resp);
+
+/* Extended subresource gate: checks mixed-content, dangerous schemes,
+ * anti-tracking domain blocklist, SSRF/Private-Network-Access, and CSP. */
+int browser_fetch_subresource_allowed_ex(struct browser_fetch_ctx *ctx,
+                                         int page_secure,
+                                         enum http_csp_directive directive,
+                                         const char *suburl);
+
+/* HTTP POST over the real ring-3 transport (HTML forms & JSON/REST APIs). */
+int browser_fetch_post(struct browser_fetch_ctx *ctx, const char *url,
+                       const char *content_type, const uint8_t *body,
+                       size_t body_len, struct http_response *resp, long now);
+
+/* Extended POST/GET/stream helpers allowing caller-supplied headers (such as
+ * custom API headers or Range) and custom User-Agent. */
+int browser_fetch_post_ex(struct browser_fetch_ctx *ctx, const char *url,
+                          const char *content_type, const uint8_t *body,
+                          size_t body_len,
+                          const struct browser_fetch_header *extra_headers,
+                          int extra_header_count, const char *user_agent,
+                          struct http_response *resp, long now);
+
+int browser_fetch_get_ex(struct browser_fetch_ctx *ctx, const char *url,
+                         const struct browser_fetch_header *extra_headers,
+                         int extra_header_count, const char *user_agent,
+                         struct http_response *resp, long now);
+
+int browser_fetch_stream(struct browser_fetch_ctx *ctx, const char *url,
+                         const struct browser_fetch_header *extra_headers,
+                         int extra_header_count, const char *user_agent,
+                         browser_fetch_stream_fn on_chunk, void *chunk_ctx,
+                         struct http_response *resp);
+
+/* Serialize a web origin for storage, clearing output on error. */
+int browser_fetch_origin(const char *url, char *out, size_t cap);
+
+/* Compare parsed (scheme, host, port) tuples, rejecting invalid origins. */
+int browser_fetch_same_origin(const char *a, const char *b);
+
+/* Check CORS Access-Control-Allow-Origin for a JS fetch/XHR response. */
+int browser_fetch_cors_allowed(const struct browser_fetch_ctx *ctx,
+                               const char *target_url,
+                               const struct http_response *resp);
 
 #endif /* CAPYOS_BROWSER_FETCH_H */

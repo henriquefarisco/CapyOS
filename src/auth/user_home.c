@@ -10,7 +10,7 @@
  * the familiar desktop layout (Windows/Ubuntu-like). "Desktop" is the folder
  * the graphical desktop session renders; the others organize user content. */
 static const char *const k_home_subdirs[] = {
-    "Desktop", "Documents", "Personal", "Professional"};
+    "Desktop", "Documentos", "Downloads", "Imagens", "Musicas", "Videos"};
 
 /* Join `<base>/<name>` into `out` (bounded). Returns 0 on success, -1 if the
  * result would not fit. `base` is an absolute home path without trailing

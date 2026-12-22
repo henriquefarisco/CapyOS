@@ -11,11 +11,20 @@
 #include <stdint.h>
 
 #include "arch/x86_64/kernel_main_internal.h"
+#include "arch/x86_64/framebuffer_console.h"
 #include "drivers/serial/serial_com1.h"
 #include "gui/font8x8.h"
 #include "kernel/log/klog.h"
 #include "arch/x86_64/kernel_platform_runtime.h"
 #include "memory/kmem.h"
+#if !defined(CAPYOS_PROFILE_CORE_ONLY)
+#include "drivers/gpu/gpu_core.h"
+#include "drivers/gpu/virtio_gpu.h"
+#include "drivers/gpu/vmware_svga.h"
+#include "gui/compositor.h"
+#include "gui/compositor_v2.h"
+#include "gui/login_screen.h"
+#endif
 
 /* ── global state (owned here, extern'd via internal header) ─────────── */
 
@@ -110,7 +119,40 @@ void fbcon_init(const struct boot_handoff *h) {
 /* ── theme ───────────────────────────────────────────────────────────── */
 
 void system_platform_apply_theme(const char *theme) {
-  if (!theme || streq(theme, "capyos")) {
+  if (!theme || streq(theme, "aguas-claro")) {
+    g_con.bg = 0x0007565Bu;
+    g_con.fg = 0x00EFFAF8u;
+    g_theme_splash_bg = 0x0007565Bu;
+    g_theme_splash_icon = 0x00006B60u;
+    g_theme_splash_bar_border = 0x0066EDD2u;
+    g_theme_splash_bar_bg = 0x00102F31u;
+    g_theme_splash_bar_fill = 0x0066EDD2u;
+    return;
+  }
+
+  if (streq(theme, "aguas-escuro")) {
+    g_con.bg = 0x000B183Bu;
+    g_con.fg = 0x00EFFAF8u;
+    g_theme_splash_bg = 0x000B183Bu;
+    g_theme_splash_icon = 0x0066EDD2u;
+    g_theme_splash_bar_border = 0x002B3D54u;
+    g_theme_splash_bar_bg = 0x00151F30u;
+    g_theme_splash_bar_fill = 0x0066EDD2u;
+    return;
+  }
+
+  if (streq(theme, "aguas-buriti")) {
+    g_con.bg = 0x00743C52u;
+    g_con.fg = 0x00FAF6F4u;
+    g_theme_splash_bg = 0x00743C52u;
+    g_theme_splash_icon = 0x00006B60u;
+    g_theme_splash_bar_border = 0x00F7C761u;
+    g_theme_splash_bar_bg = 0x003A1B27u;
+    g_theme_splash_bar_fill = 0x00F7C761u;
+    return;
+  }
+
+  if (streq(theme, "capyos")) {
     g_con.bg = 0x00102030;
     g_con.fg = 0x00F0F0F0;
     g_theme_splash_bg = 0x000A1713;
@@ -158,13 +200,38 @@ void system_platform_apply_theme(const char *theme) {
   system_platform_apply_theme("capyos");
 }
 
+#if !defined(CAPYOS_PROFILE_CORE_ONLY)
+#include "core/system_init.h"
+#include "gui/compositor_v2.h"
+#endif
+
 void system_platform_sync_theme(const struct system_settings *settings) {
+#if !defined(CAPYOS_PROFILE_CORE_ONLY)
+  if (settings) {
+    uint8_t wp_id = CAPY_WALLPAPER_IGARAPE;
+    if (streq(settings->wallpaper, "vazante")) wp_id = CAPY_WALLPAPER_VAZANTE;
+    else if (streq(settings->wallpaper, "buriti")) wp_id = CAPY_WALLPAPER_BURITI;
+    else if (streq(settings->theme, "aguas-escuro")) wp_id = CAPY_WALLPAPER_VAZANTE;
+    else if (streq(settings->theme, "aguas-buriti")) wp_id = CAPY_WALLPAPER_BURITI;
+    comp2_set_visual_prefs(
+        settings->accent_color, wp_id, settings->reduce_transparency,
+        settings->reduce_motion, settings->max_performance,
+        settings->shell_mode,
+        settings->brightness_pct ? settings->brightness_pct : 100u);
+    comp2_set_dark_mode(settings->dark_mode ||
+                        streq(settings->theme, "aguas-escuro"));
+    comp2_set_dock_magnification(settings->dock_magnification);
+  }
+#else
   (void)settings;
+#endif
   if (!g_con.fb || g_con.width == 0 || g_con.height == 0) {
     return;
   }
-  fbcon_fill_rect_px(0, 0, g_con.width, g_con.height, g_con.bg);
-  ui_draw_bars();
+  if (!g_fbcon_visual_muted) {
+    fbcon_fill_rect_px(0, 0, g_con.width, g_con.height, g_con.bg);
+    ui_draw_bars();
+  }
   g_con.col = 0;
   g_con.row = 0;
 }
@@ -326,6 +393,14 @@ static void login_window_layout_text(uint32_t x, uint32_t y, const char *text,
 }
 
 void login_render_window_layout(void) {
+  if (g_fbcon_visual_muted) {
+    return;
+  }
+#if !defined(CAPYOS_PROFILE_CORE_ONLY) && !defined(UNIT_TEST)
+  if (gui_login_screen_available(NULL)) {
+    return;
+  }
+#endif
   uint32_t panel_w = g_con.width / 2u;
   uint32_t panel_h = g_con.height / 3u;
   uint32_t panel_x = 0;
@@ -441,6 +516,31 @@ void fbcon_set_visual_muted(int muted) {
   g_fbcon_visual_muted = muted ? 1 : 0;
 }
 
+int fbcon_is_visual_muted(void) {
+  return g_fbcon_visual_muted ? 1 : 0;
+}
+
+void fbcon_unmute_for_input(void) {
+  char pending[sizeof(g_fbcon_muted_line)];
+  size_t pending_len = 0u;
+  if (g_fbcon_visual_muted && g_fbcon_muted_len > 0u) {
+    pending_len = g_fbcon_muted_len;
+    if (pending_len >= sizeof(pending)) {
+      pending_len = sizeof(pending) - 1u;
+    }
+    for (size_t i = 0u; i < pending_len; ++i) {
+      pending[i] = g_fbcon_muted_line[i];
+    }
+    pending[pending_len] = '\0';
+  }
+  fbcon_set_visual_muted(0);
+  if (pending_len > 0u) {
+    for (size_t i = 0u; i < pending_len; ++i) {
+      fbcon_putc(pending[i]);
+    }
+  }
+}
+
 /* ── main character output ───────────────────────────────────────────── */
 
 static void fbcon_mirror_char(char c) {
@@ -522,8 +622,10 @@ void fbcon_clear_view(void) {
   if (!g_con.fb || g_con.height <= g_con.origin_y) {
     return;
   }
-  fbcon_fill_rect_px(0, g_con.origin_y, g_con.width,
-                     g_con.height - g_con.origin_y, g_con.bg);
+  if (!g_fbcon_visual_muted) {
+    fbcon_fill_rect_px(0, g_con.origin_y, g_con.width,
+                       g_con.height - g_con.origin_y, g_con.bg);
+  }
   g_con.col = 0;
   g_con.row = 0;
 }
@@ -606,3 +708,92 @@ uint32_t *kernel_desktop_get_fb(void) { return g_con.fb; }
 uint32_t kernel_desktop_get_width(void) { return g_con.width; }
 uint32_t kernel_desktop_get_height(void) { return g_con.height; }
 uint32_t kernel_desktop_get_pitch(void) { return g_con.stride * 4u; }
+
+uint32_t kernel_desktop_list_resolutions(struct kernel_display_mode *out,
+                                         uint32_t max_modes) {
+  if (!out || max_modes == 0u) return 0u;
+  uint32_t count = 0u;
+  if (g_con.width >= 640u && g_con.height >= 480u) {
+    out[count].width = g_con.width;
+    out[count].height = g_con.height;
+    count++;
+  }
+#if !defined(CAPYOS_PROFILE_CORE_ONLY)
+  int can_switch = virtio_gpu_is_active() || vmware_svga_is_available() ||
+                   vmware_svga_is_active() || gpu_bochs_vbe_available();
+  if (can_switch) {
+    static const struct kernel_display_mode k_presets[] = {
+        {1024u, 768u},  {1280u, 720u},  {1280u, 800u},  {1366u, 768u},
+        {1440u, 900u},  {1600u, 900u},  {1920u, 1080u},
+    };
+    uint32_t max_w = 1920u;
+    uint32_t max_h = 1080u;
+    if (vmware_svga_is_available() && !virtio_gpu_is_active()) {
+      vmware_svga_get_limits(&max_w, &max_h);
+    }
+    for (size_t i = 0u; i < sizeof(k_presets) / sizeof(k_presets[0]); ++i) {
+      if (count >= max_modes) break;
+      uint32_t pw = k_presets[i].width;
+      uint32_t ph = k_presets[i].height;
+      if (pw > max_w || ph > max_h) continue;
+      int dup = 0;
+      for (uint32_t j = 0u; j < count; ++j) {
+        if (out[j].width == pw && out[j].height == ph) {
+          dup = 1;
+          break;
+        }
+      }
+      if (!dup) {
+        out[count++] = k_presets[i];
+      }
+    }
+  }
+#endif
+  return count;
+}
+
+int kernel_desktop_set_resolution(uint32_t width, uint32_t height) {
+  if (width < 640u || height < 480u) return -1;
+  if (width == g_con.width && height == g_con.height) return 0;
+#if !defined(CAPYOS_PROFILE_CORE_ONLY)
+  uint32_t *new_fb = NULL;
+  uint32_t new_pitch = width * 4u;
+  int switched = -1;
+
+  if (virtio_gpu_is_active()) {
+    if (virtio_gpu_set_mode(width, height) == 0) {
+      new_fb = virtio_gpu_backing_fb();
+      new_pitch = width * 4u;
+      switched = 0;
+    }
+  } else if (vmware_svga_is_available()) {
+    if (vmware_svga_set_mode(width, height) == 0) {
+      new_fb = vmware_svga_fb();
+      new_pitch = vmware_svga_pitch();
+      switched = 0;
+    }
+  } else if (gpu_bochs_vbe_available()) {
+    switched = gpu_bochs_vbe_set_mode(width, height, &new_fb, &new_pitch);
+  }
+
+  if (switched == 0 && new_fb && new_pitch >= width * 4u) {
+    g_con.fb = new_fb;
+    g_con.width = width;
+    g_con.height = height;
+    g_con.stride = new_pitch / 4u;
+    g_con.size_bytes = (uint64_t)new_pitch * (uint64_t)height;
+    g_con.cols = width / CELL_W;
+    g_con.rows = height / CELL_H;
+    return compositor_resize_display(new_fb, width, height, new_pitch);
+  }
+#endif
+  return -1;
+}
+
+const char *kernel_desktop_gpu_backend_name(void) {
+#if !defined(CAPYOS_PROFILE_CORE_ONLY)
+  return gpu_driver_name();
+#else
+  return "uefi-gop";
+#endif
+}

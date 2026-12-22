@@ -87,6 +87,8 @@ int net_stack_receive_frame(const uint8_t *frame, size_t len);
 int net_stack_poll(void);
 int net_stack_send_ipv4(uint8_t protocol, uint32_t dst_ip,
                         const uint8_t *payload, size_t payload_len);
+int net_stack_send_ipv6(uint8_t next_hdr, const uint8_t dst_ip[16],
+                        const uint8_t *payload, size_t payload_len);
 int net_stack_ping(uint32_t dst_ip, uint32_t timeout_ms, uint32_t *rtt_ms,
                    uint32_t *reply_ip);
 int net_stack_protocol_selftest(void);

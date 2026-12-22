@@ -34,6 +34,8 @@ void pipe_system_init(void);
 int pipe_create(int fds[2]);
 int pipe_read(int pipe_id, void *buf, size_t len);
 int pipe_write(int pipe_id, const void *buf, size_t len);
+int pipe_ref_read(int pipe_id);
+int pipe_ref_write(int pipe_id);
 int pipe_close_read(int pipe_id);
 int pipe_close_write(int pipe_id);
 int pipe_read_end_open(int pipe_id);

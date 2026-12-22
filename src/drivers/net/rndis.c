@@ -288,13 +288,12 @@ static void rndis_memzero(void *dst, size_t len) {
   }
 }
 
-size_t rndis_build_data_packet(uint8_t *out, size_t cap, const uint8_t *frame,
-                               size_t frame_len) {
+size_t rndis_build_data_packet_header(uint8_t *out, size_t cap,
+                                      size_t frame_len) {
   struct rndis_data_packet_msg *msg = (struct rndis_data_packet_msg *)out;
   size_t total_len = sizeof(*msg) + frame_len;
 
-  if (!out || !frame || frame_len == 0u || total_len < frame_len ||
-      cap < total_len) {
+  if (!out || frame_len == 0u || total_len < frame_len || cap < total_len) {
     return 0u;
   }
   rndis_memzero(msg, sizeof(*msg));
@@ -302,6 +301,17 @@ size_t rndis_build_data_packet(uint8_t *out, size_t cap, const uint8_t *frame,
   msg->len = (uint32_t)total_len;
   msg->data_offset = (uint32_t)(sizeof(*msg) - 8u);
   msg->data_len = (uint32_t)frame_len;
+  return total_len;
+}
+
+size_t rndis_build_data_packet(uint8_t *out, size_t cap, const uint8_t *frame,
+                               size_t frame_len) {
+  struct rndis_data_packet_msg *msg = (struct rndis_data_packet_msg *)out;
+  size_t total_len = rndis_build_data_packet_header(out, cap, frame_len);
+
+  if (total_len == 0u || !frame) {
+    return 0u;
+  }
   rndis_memcpy(msg + 1, frame, frame_len);
   return total_len;
 }

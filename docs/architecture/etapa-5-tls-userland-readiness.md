@@ -234,4 +234,4 @@ Registrar a decisão antes do slice 5.4.
 - `userland/lib/capylibc-net/capy_net_http.c` — seam de transporte HTTP/HTTPS (slice 5.5).
 - `docs/architecture/libcapy-tls-userland-contract.md` — contrato userland.
 - `include/kernel/syscall_numbers.h` — superfície de syscalls (gap G1).
-- `.windsurf/skills/capyos-network-stack` — mapa do stack de rede/TLS.
+- `governance/skills/` (mapa de rede/TLS) — mapa do stack de rede/TLS.

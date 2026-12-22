@@ -90,6 +90,7 @@ struct virtio_net_state {
 
   uint16_t rx_last_used;
   uint16_t rx_pending_notify;
+  uint32_t rx_peek_desc;
   uint16_t tx_next;
   uint16_t tx_last_used;
 };
@@ -216,23 +217,28 @@ int virtio_net_ready(void) {
   return g_vnet.initialized && g_vnet.ready;
 }
 
-int virtio_net_send_frame(const uint8_t *frame, uint16_t len) {
-  if (!g_vnet.ready || !frame || len == 0) return -1;
-  if (len + VIRTIO_NET_HDR_SIZE > TX_BUF_SIZE) return -2;
-
+uint8_t *virtio_net_tx_acquire(uint16_t len) {
+  if (!g_vnet.ready || len == 0u || len + VIRTIO_NET_HDR_SIZE > TX_BUF_SIZE) {
+    return NULL;
+  }
   for (uint32_t spin = 0u;
        (uint16_t)(g_vnet.tx_next - g_vnet.tx_last_used) >= QUEUE_SIZE;
        ++spin) {
     g_vnet.tx_last_used = *(volatile uint16_t *)&g_vnet.txq.used.idx;
     if ((uint16_t)(g_vnet.tx_next - g_vnet.tx_last_used) < QUEUE_SIZE) break;
-    if (spin >= 200000u) return -1;
+    if (spin >= 200000u) return NULL;
     __asm__ volatile("pause");
   }
-
   uint16_t idx = g_vnet.tx_next % QUEUE_SIZE;
   vnet_zero(g_vnet.tx_bufs[idx], VIRTIO_NET_HDR_SIZE);
-  vnet_copy(g_vnet.tx_bufs[idx] + VIRTIO_NET_HDR_SIZE, frame, len);
+  return g_vnet.tx_bufs[idx] + VIRTIO_NET_HDR_SIZE;
+}
 
+int virtio_net_tx_commit(uint16_t len) {
+  if (!g_vnet.ready || len == 0u || len + VIRTIO_NET_HDR_SIZE > TX_BUF_SIZE) {
+    return -1;
+  }
+  uint16_t idx = g_vnet.tx_next % QUEUE_SIZE;
   g_vnet.txq.desc[idx].addr = (uint64_t)(uintptr_t)g_vnet.tx_bufs[idx];
   g_vnet.txq.desc[idx].len = (uint32_t)(len + VIRTIO_NET_HDR_SIZE);
   g_vnet.txq.desc[idx].flags = 0;
@@ -248,47 +254,66 @@ int virtio_net_send_frame(const uint8_t *frame, uint16_t len) {
   return 0;
 }
 
-int virtio_net_poll_frame(uint8_t *out, uint16_t cap, uint16_t *len) {
-  if (!g_vnet.ready || !out || !len) return -1;
+int virtio_net_send_frame(const uint8_t *frame, uint16_t len) {
+  if (!g_vnet.ready || !frame || len == 0) return -1;
+  if (len + VIRTIO_NET_HDR_SIZE > TX_BUF_SIZE) return -2;
+  uint8_t *dst = virtio_net_tx_acquire(len);
+  if (!dst) return -1;
+  vnet_copy(dst, frame, len);
+  return virtio_net_tx_commit(len);
+}
 
-  uint16_t used_idx = *(volatile uint16_t *)&g_vnet.rxq.used.idx;
-  if (g_vnet.rx_last_used == used_idx) {
-    if (g_vnet.rx_pending_notify > 0u) {
-      vnet_write16(VIRTIO_PCI_QUEUE_NOTIFY, VIRTIO_RX_QUEUE);
-      g_vnet.rx_pending_notify = 0u;
+int virtio_net_rx_peek(const uint8_t **out_frame, uint16_t *out_len) {
+  if (!g_vnet.ready || !out_frame || !out_len) return -1;
+
+  for (;;) {
+    uint16_t used_idx = *(volatile uint16_t *)&g_vnet.rxq.used.idx;
+    if (g_vnet.rx_last_used == used_idx) {
+      if (g_vnet.rx_pending_notify > 0u) {
+        vnet_write16(VIRTIO_PCI_QUEUE_NOTIFY, VIRTIO_RX_QUEUE);
+        g_vnet.rx_pending_notify = 0u;
+      }
+      return 0;
     }
-    return 0;
-  }
 
-  uint16_t ring_idx = g_vnet.rx_last_used % QUEUE_SIZE;
-  uint32_t desc_idx = g_vnet.rxq.used.ring[ring_idx].id;
-  uint32_t frame_len = g_vnet.rxq.used.ring[ring_idx].len;
+    uint16_t ring_idx = g_vnet.rx_last_used % QUEUE_SIZE;
+    uint32_t desc_idx = g_vnet.rxq.used.ring[ring_idx].id;
+    uint32_t frame_len = g_vnet.rxq.used.ring[ring_idx].len;
 
-  if (desc_idx >= QUEUE_SIZE) {
-    g_vnet.rx_last_used++;
-    return -1;
-  }
-
-  if (frame_len <= VIRTIO_NET_HDR_SIZE) {
-    g_vnet.rx_last_used++;
-    g_vnet.rxq.avail.ring[g_vnet.rxq.avail.idx % QUEUE_SIZE] = (uint16_t)desc_idx;
-    __asm__ volatile("mfence" ::: "memory");
-    g_vnet.rxq.avail.idx++;
-    g_vnet.rx_pending_notify++;
-    if (g_vnet.rx_pending_notify >= VIRTIO_RX_NOTIFY_BATCH) {
-      vnet_write16(VIRTIO_PCI_QUEUE_NOTIFY, VIRTIO_RX_QUEUE);
-      g_vnet.rx_pending_notify = 0u;
+    if (desc_idx >= QUEUE_SIZE) {
+      g_vnet.rx_last_used++;
+      return -1;
     }
-    return 0;
+
+    if (frame_len <= VIRTIO_NET_HDR_SIZE) {
+      g_vnet.rx_last_used++;
+      g_vnet.rxq.avail.ring[g_vnet.rxq.avail.idx % QUEUE_SIZE] =
+          (uint16_t)desc_idx;
+      __asm__ volatile("mfence" ::: "memory");
+      g_vnet.rxq.avail.idx++;
+      g_vnet.rx_pending_notify++;
+      if (g_vnet.rx_pending_notify >= VIRTIO_RX_NOTIFY_BATCH) {
+        vnet_write16(VIRTIO_PCI_QUEUE_NOTIFY, VIRTIO_RX_QUEUE);
+        g_vnet.rx_pending_notify = 0u;
+      }
+      continue;
+    }
+
+    uint32_t payload_len = frame_len - VIRTIO_NET_HDR_SIZE;
+    if (payload_len > RX_BUF_SIZE - VIRTIO_NET_HDR_SIZE) {
+      payload_len = RX_BUF_SIZE - VIRTIO_NET_HDR_SIZE;
+    }
+    g_vnet.rx_peek_desc = desc_idx;
+    *out_frame = g_vnet.rx_bufs[desc_idx] + VIRTIO_NET_HDR_SIZE;
+    *out_len = (uint16_t)payload_len;
+    return 1;
   }
+}
 
-  uint32_t payload_len = frame_len - VIRTIO_NET_HDR_SIZE;
-  if (payload_len > cap) payload_len = cap;
-  vnet_copy(out, g_vnet.rx_bufs[desc_idx] + VIRTIO_NET_HDR_SIZE, payload_len);
-  *len = (uint16_t)payload_len;
-
+void virtio_net_rx_release(void) {
+  uint32_t desc_idx = g_vnet.rx_peek_desc;
   g_vnet.rx_last_used++;
-
+  if (desc_idx >= QUEUE_SIZE) return;
   g_vnet.rxq.desc[desc_idx].addr = (uint64_t)(uintptr_t)g_vnet.rx_bufs[desc_idx];
   g_vnet.rxq.desc[desc_idx].len = RX_BUF_SIZE;
   g_vnet.rxq.desc[desc_idx].flags = VRING_DESC_F_WRITE;
@@ -300,6 +325,18 @@ int virtio_net_poll_frame(uint8_t *out, uint16_t cap, uint16_t *len) {
     vnet_write16(VIRTIO_PCI_QUEUE_NOTIFY, VIRTIO_RX_QUEUE);
     g_vnet.rx_pending_notify = 0u;
   }
+}
 
+int virtio_net_poll_frame(uint8_t *out, uint16_t cap, uint16_t *len) {
+  const uint8_t *src = NULL;
+  uint16_t payload_len = 0u;
+  int rc;
+  if (!out || !len) return -1;
+  rc = virtio_net_rx_peek(&src, &payload_len);
+  if (rc <= 0) return rc;
+  if (payload_len > cap) payload_len = cap;
+  vnet_copy(out, src, payload_len);
+  *len = payload_len;
+  virtio_net_rx_release();
   return 1;
 }

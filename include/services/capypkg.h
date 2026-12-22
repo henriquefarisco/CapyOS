@@ -89,7 +89,7 @@
 #define CAPYPKG_MAX_INSTALLED  64u
 #define CAPYPKG_MAX_AVAILABLE  128u
 #define CAPYPKG_MAX_REPOS      4u
-#define CAPYPKG_PAYLOAD_MAX    (8u * 1024u * 1024u)
+#define CAPYPKG_PAYLOAD_MAX    (64u * 1024u * 1024u)
 #define CAPYPKG_REPO_NAME_MAX  32u
 #define CAPYPKG_ABI_NAME       "capyos-base"
 #define CAPYPKG_ABI_VERSION    3u

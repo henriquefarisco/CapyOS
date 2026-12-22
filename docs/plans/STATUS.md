@@ -5,7 +5,7 @@
 [Aceite Etapa 14 (Containers & Anti-Travamento)](../operations/etapa14-containers-antifreeze-20261213.md) |
 [Master Plan 1.0 Autônomo](active/capyos-master-plan.md).
 
-**Data:** 2026-12-13 | **Versao alvo:** `0.16.0+20261213` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop moderno (autonomo, estilo macOS via CapyUI)
+**Data:** 2026-12-21 | **Versao alvo:** `0.16.0+20261213` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop moderno (autonomo, estilo macOS via CapyUI, com navegador web 1.0 completo)
 
 > **Fonte de verdade:** [`active/capyos-master-plan.md`](active/capyos-master-plan.md).
 > **Implementação finalizada (alpha.93):**
@@ -23,6 +23,22 @@
 ---
 
 ## Progresso global
+
+- **Checkpoint de Estabilização Pré-Commit (2026-12-21 — 7 correções sem stage/commit):**
+  Corrigidos e verificados em host (`CapyUI validate`/`lint-desktop-session`, `CapyOS test`/`layout-audit --strict` sem warnings/`version-audit`/`all64`/`iso-uefi`), QEMU 2 GiB/4 vCPUs/UEFI/E1000/HDA e boot descartável VMware 2 GiB (`boot_ok=True`, `7.59 s`, `0` falhas em `vmware.log`): fallback nativo do `CapyAI` (`capyai_model_route.c`), estabilidade DHCP/TCP/`E1000` (`stack.c`, `stack_services.c`, `tcp.c`, `e1000.c`, `kernel_services.c`, `network_config.c`), desligamento ACPI S5 + `smp_halt_other_cpus()` sem `0x604`/`0xB004` no VMware (`acpi.c`, `smp.c`; `shutdown-off` `rc=0` validado ao vivo no QEMU), menu de contexto **Águas do Brasil** (`context_menu.c`), áudio multi-app (`audio_service.c`, `audio_runtime.c`, `audio_stream_client.c`; `hda.wav` `352341` frames / `48 kHz`), resize sem tela escura (`compositor.c`, `browser_app_input.c`) e hover contínuo no vão do Dock (`CapyUI/src/desktop/dock.c`, `DOCK_GAP=12`). Artefatos locais: `capyos64.bin` (`00f2fb01704e...`), `CAPYBRW.ELF` (`d25928b89955...`, `LOAD RW` fim `0x014eed10 < 0x04000000`), `CapyOS-Installer-UEFI.iso` (`c404fface8d9...`, `37251` setores). Capturas oficiais em [`docs/screenshots/CapyUI/aguas-2.0/`](../screenshots/CapyUI/aguas-2.0/).
+
+- **Etapa 16B (Ativa — 2026-12-21): Navegador Web Autônomo 1.0 & Remoção de Tetos Monolíticos.**
+  Plano mestre e contratos cross-repo atualizados para o ciclo até o **CapyOS 1.0** com quatro diretrizes estruturais:
+  1. **Separação estrita OS vs. Browser genérico:** `CapyOS` entrega exclusivamente primitivas genéricas de SO (`capy-container-v1`, VMM/PMM/`capy_mmap`, `CapyFS v3` cifrado, TCP/UDP/DNS/TLS/HTTP, compositor/input/clipboard/IME UTF-8, ring-buffer de áudio PCM e carga ELF em disco); `CapyBrowser` + `CapyCodecs` implementam padrões web genéricos sem qualquer código, script, UA ou heurística específica de site e sem bypass de CAPTCHA.
+  2. **Autonomia total até 1.0:** `/home/henrique/src/firefox-ref` é usado exclusivamente como referência técnica externa e oráculo de testes; zero acoplamento em runtime com Linux, macOS ou Windows.
+  3. **Remoção de tetos artificiais de tamanho e memória:** substituição do embedding monolítico (`capyos64.bin <= 8 MiB`, `efiboot.img 16 MiB`, `0x04000000` user-AS, tetos `8 MiB` OTA/`capypkg`/HTTP) por entrega em disco no `CapyFS v3` cifrado (`/system/bin/capybrowser.elf`, `/system/share/fonts/noto_sans.bin`), carga ELF em streaming (`O(1)` kheap), lazy PD splitting até `0x10000000`, arenas `capy_mmap` sob demanda e staging streaming sem limite monolítico (escala limpa até GiB em disco mantendo boot/RAM rápidos).
+  4. **Escopo produtivo 1.0 completo:** tree builder HTML5, CSS3 completo (Flexbox, Grid, posicionamento, variáveis, `@media`, `@font-face`), `CapyJS 2.0` ES6+/TS-compat + DOM/Observers/Web APIs, streaming progressivo/fMP4/WebM (`H.264/VP8/VP9/AAC/Opus/Vorbis` + ring-buffer PCM contínuo), BearSSL TLS + RFC 6265 cookies + CORS + OAuth2 persistente, edição rica estilo Office online (`contentEditable`, `Range`/`Selection`, clipboard, UTF-8/IME, Canvas 2D, SVG) e isolamento `capy-container-v1` por aba/origem.
+
+- **Etapa 16 concluída e validada localmente em host, QEMU/KVM e VMware Workstation (2026-12-15).**
+  Entrega do ecossistema nativo autônomo (`CapyLang v0.2.0` / `capy-lang-host v1` em containers `Tier 2` com `Snake` e `Asteroids`, `CapyBenchmark v0.0.13` com coletor nativo, **SDK Nativo v1** `sdk-capyos-v1` com `SYSCALL_COUNT = 55`, e maximização de hardware em NVMe multi-queue, AHCI NCQ, cache/read-ahead `CapyFS v3`, TCP WSCALE + zero-copy e cache de sessão BearSSL). [Evidência Etapa 16](../operations/etapa16-native-ecosystem-sdk-perf-20261215.md).
+
+- **Etapa 15 concluída e validada localmente em QEMU (`virtio-2d` e `gop-fb`) e VMware Workstation 26.0.1 (2026-12-14).**
+  Motor gráfico nativo **`CapyDisplay 2.0`** (`capy-compositor-v2` retido, triple-buffer PMM, regiões de dano, culling por oclusão, sombras/bordas SDF em SSE2, blur multi-resolução cacheado, composição por tiles nos APs, animações 60 FPS de janelas/Espaços, fonte proporcional Noto Sans AA 8 bits, ícones vetoriais Q8.8 `CPYV v2`, ponteiros HD `CPYC v2`, login gráfico `Águas do Brasil`, troca ao vivo de resolução com `VirtIO-GPU 2D`, `VMware SVGA II`, `Bochs VBE` e `GOP`) integrado ao desktop **`Águas do Brasil`** do `CapyUI` (Barra Global, Dock com ampliação macOS, edição persistente, preview e contexto, Central de Controle, `CapySearch`, Espaços, Menu Capivara, tema Claro/Escuro estritamente ortogonal e papéis de parede `Igarapé`, `Vazante` e `Buriti`). Validado sem acoplamento externo (`avx2=0`, `348` contratos `capy-ui-widget v2.22` preservados) em host (`make test`, `audio-selftest`, `layout-audit`, `version-audit`, `PROFILE=core-only` e ISO `full` `7.974.768` bytes <= 8 MiB), no gate 60 FPS em QEMU TCG puro (`paint_max_us = 12857` / `p95 = 5966` / `cursor = 12956` no `virtio-2d`; `12857` / `5782` / `12944` no `gop-fb`; `dropped = 0`, `blur_hits = 24`, `smp_tiles = 249`), em VMware Workstation (`paint_max_us = 3176` / `p95 = 1225` / `cursor = 3130`, `dropped = 0`, `blur_hits = 21`, `smp_tiles = 240`) e na não-regressão anti-travamento (`qemu-kvm` `force-kill = 302 us` / `paint = 2620 us`; `vmware` `force-kill = 426 us` / `paint = 2539 us` com `0` vazamentos). [Aceite e evidências](../operations/etapa15-capydisplay2-aguas-do-brasil-20261214.md).
 
 - **Etapa 14 concluída e validada em QEMU e VMware (2026-12-13).**
   Containers `capy-container-v1`, reservas físicas obrigatórias de Core (`Tier 0`)
@@ -472,7 +488,7 @@ Extensões posteriores:
   chamavam, então o usuário de instalação ficava com home vazio e nada
   aparecia no desktop nem no file manager). Compliance cross-repo: CapyUI
   `2.13.1` → `2.19.0` (ABI `capy-ui-widget` v2.13 → v2.19; display-list schema
-  7 inalterado) propagado na matriz/STATUS/pins/.windsurf; pins do core nos 6
+  7 inalterado) propagado na matriz/STATUS/pins/governança; pins do core nos 6
   sisters movidos para `alpha.261`. Bundla o trabalho in-tree de alpha.259/260.
 - `alpha.262` — **release histórica; lote coordenado de 7 repos**:
   fecha a Etapa 4 via Fase F (validação externa em VMware + UEFI + E1000) +

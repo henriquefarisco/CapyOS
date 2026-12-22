@@ -14,6 +14,7 @@
 #include "../internal/stack_services.h"
 #include "../internal/stack_selftest.h"
 #include "../internal/stack_utils.h"
+#include "net/stack_ipv6.h"
 
 #include "core/system_init.h"
 
@@ -50,9 +51,13 @@ struct net_state {
   struct net_dns_state dns;
   struct net_icmp_state icmp;
   struct net_hyperv_runtime_state hyperv_runtime;
+  struct ipv6_iface ipv6;
+  uint8_t ipv6_ready;
 };
 
 static struct net_state g_net;
+static unsigned char g_poll_busy;
+static unsigned char g_dhcp_busy;
 
 static int ip_is_broadcast(uint32_t ip) {
   return ip == NET_IPV4_ADDR(255, 255, 255, 255);
@@ -78,6 +83,14 @@ static void set_default_config(void) {
 
 static int arp_send_frame_cb(const uint8_t *frame, uint16_t len) {
   return net_stack_driver_send_frame(&g_net.nic, frame, len);
+}
+
+static uint8_t *ipv4_tx_acquire_cb(uint16_t len) {
+  return net_stack_driver_tx_acquire(&g_net.nic, len);
+}
+
+static int ipv4_tx_commit_cb(uint16_t len) {
+  return net_stack_driver_tx_commit(&g_net.nic, len);
 }
 
 static int arp_poll_cb(void) { return net_stack_poll(); }
@@ -321,6 +334,21 @@ int net_stack_receive_frame(const uint8_t *frame, size_t len) {
       return net_stack_ipv4_handle(&runtime, payload, payload_len, eth->src,
                                    net_stack_send_ipv4);
     }
+  case ETHERTYPE_IPV6:
+    {
+      static uint8_t v6_tx[NET_FRAME_MAX];
+      int rlen;
+      if (!g_net.ipv6_ready) {
+        ipv6_iface_init(&g_net.ipv6, g_net.ipv4.mac);
+        g_net.ipv6_ready = 1u;
+      }
+      rlen = ipv6_handle_eth_frame(&g_net.ipv6, frame, len, v6_tx,
+                                   sizeof(v6_tx));
+      if (rlen > 0 && rlen <= (int)sizeof(v6_tx)) {
+        (void)arp_send_frame_cb(v6_tx, (uint16_t)rlen);
+      }
+      return (rlen >= 0) ? 0 : -1;
+    }
   default:
     g_net.stats.eth_unknown++;
     g_net.stats.frames_drop++;
@@ -332,19 +360,34 @@ int net_stack_poll(void) {
   if (!g_net.initialized || !g_net.ready) {
     return 0;
   }
+  if (__atomic_test_and_set(&g_poll_busy, __ATOMIC_ACQUIRE)) {
+    return 0;
+  }
 
   uint8_t frame[NET_FRAME_MAX];
   uint16_t frame_len = 0;
   int processed = 0;
   for (uint32_t i = 0; i < NET_POLL_BUDGET; ++i) {
-    int rc = net_stack_driver_poll_frame(&g_net.nic, frame, sizeof(frame),
-                                         &frame_len);
+    const uint8_t *zc_frame = NULL;
+    int rc = net_stack_driver_rx_peek(&g_net.nic, &zc_frame, &frame_len);
+    if (rc == 1) {
+      (void)net_stack_receive_frame(zc_frame, frame_len);
+      net_stack_driver_rx_release(&g_net.nic);
+      processed++;
+      continue;
+    }
+    if (rc == 0) {
+      break;
+    }
+    rc = net_stack_driver_poll_frame(&g_net.nic, frame, sizeof(frame),
+                                     &frame_len);
     if (rc <= 0) {
       break;
     }
     (void)net_stack_receive_frame(frame, frame_len);
     processed++;
   }
+  __atomic_clear(&g_poll_busy, __ATOMIC_RELEASE);
   if (processed > 0 && tcp_flush_acks) {
     tcp_flush_acks();
   }
@@ -370,9 +413,10 @@ static int net_stack_send_ipv4_from(uint8_t protocol, uint32_t src_ip,
 
   if (ip_is_broadcast(dst_ip)) {
     struct net_stack_ipv4_runtime runtime = stack_ipv4_runtime();
-    return net_stack_ipv4_send_frame(&runtime, protocol, src_ip, dst_ip,
-                                     net_broadcast_mac, payload,
-                                     payload_len, arp_send_frame_cb);
+    return net_stack_ipv4_send_frame_zc(&runtime, protocol, src_ip, dst_ip,
+                                        net_broadcast_mac, payload,
+                                        payload_len, ipv4_tx_acquire_cb,
+                                        ipv4_tx_commit_cb, arp_send_frame_cb);
   }
 
   uint32_t next_hop =
@@ -392,9 +436,10 @@ static int net_stack_send_ipv4_from(uint8_t protocol, uint32_t src_ip,
   g_net.stats.arp_hits++;
   {
     struct net_stack_ipv4_runtime runtime = stack_ipv4_runtime();
-    return net_stack_ipv4_send_frame(&runtime, protocol, src_ip, dst_ip,
-                                     g_net.arp[arp_idx].mac, payload,
-                                     payload_len, arp_send_frame_cb);
+    return net_stack_ipv4_send_frame_zc(&runtime, protocol, src_ip, dst_ip,
+                                        g_net.arp[arp_idx].mac, payload,
+                                        payload_len, ipv4_tx_acquire_cb,
+                                        ipv4_tx_commit_cb, arp_send_frame_cb);
   }
 }
 
@@ -402,6 +447,26 @@ int net_stack_send_ipv4(uint8_t protocol, uint32_t dst_ip,
                         const uint8_t *payload, size_t payload_len) {
   return net_stack_send_ipv4_from(protocol, g_net.ipv4.addr, dst_ip, payload,
                                   payload_len);
+}
+
+int net_stack_send_ipv6(uint8_t next_hdr, const uint8_t dst_ip[16],
+                        const uint8_t *payload, size_t payload_len) {
+  static uint8_t v6_out[NET_FRAME_MAX];
+  int rlen;
+  if (!g_net.ready || !dst_ip) return -1;
+  if (!g_net.ipv6_ready) {
+    ipv6_iface_init(&g_net.ipv6, g_net.ipv4.mac);
+    g_net.ipv6_ready = 1u;
+  }
+  rlen = ipv6_build_eth_packet(&g_net.ipv6, dst_ip, next_hdr, 64u, payload,
+                               payload_len, v6_out, sizeof(v6_out));
+  if (rlen == 0) {
+    int nslen = ipv6_build_ns(&g_net.ipv6, dst_ip, v6_out, sizeof(v6_out));
+    if (nslen > 0) (void)arp_send_frame_cb(v6_out, (uint16_t)nslen);
+    return -2; /* NDP resolution initiated */
+  }
+  if (rlen < 0) return -1;
+  return arp_send_frame_cb(v6_out, (uint16_t)rlen);
 }
 
 static int net_stack_send_service_ipv4(uint8_t protocol, uint32_t src_ip,
@@ -500,13 +565,25 @@ int net_stack_dhcp_acquire(uint32_t timeout_ms) {
   uint32_t fallback_gateway = 0;
   uint32_t fallback_dns = 0;
   uint32_t stage_timeout = 0;
+  int had_lease = 0;
+  int rc = -1;
 
-  g_net.dhcp_attempts++;
-  if (!g_net.initialized || !g_net.ready || timeout_ms < 200u) {
-    g_net.dhcp_last_error = -1;
+  if (__atomic_test_and_set(&g_dhcp_busy, __ATOMIC_ACQUIRE)) {
     return -1;
   }
-  g_net.dhcp_lease_acquired = 0;
+  g_net.dhcp_attempts++;
+  if (!g_net.initialized || timeout_ms < 200u) {
+    g_net.dhcp_last_error = -1;
+    goto out;
+  }
+  if (!g_net.ready) {
+    (void)net_stack_refresh_runtime();
+  }
+  if (!g_net.ready) {
+    g_net.dhcp_last_error = -1;
+    goto out;
+  }
+  had_lease = g_net.dhcp_lease_acquired;
 
   fallback_addr = g_net.ipv4.addr;
   fallback_mask = g_net.ipv4.mask;
@@ -527,7 +604,7 @@ int net_stack_dhcp_acquire(uint32_t timeout_ms) {
                             net_stack_send_service_ipv4) != 0) {
     net_dhcp_reset(&g_net.dhcp);
     g_net.dhcp_last_error = -2;
-    return -1;
+    goto out;
   }
 
   {
@@ -550,7 +627,7 @@ int net_stack_dhcp_acquire(uint32_t timeout_ms) {
       g_net.dhcp.server_id == 0u) {
     net_dhcp_reset(&g_net.dhcp);
     g_net.dhcp_last_error = -3;
-    return -1;
+    goto out;
   }
 
   g_net.dhcp.waiting_offer = 0;
@@ -563,7 +640,7 @@ int net_stack_dhcp_acquire(uint32_t timeout_ms) {
                             net_stack_send_service_ipv4) != 0) {
     net_dhcp_reset(&g_net.dhcp);
     g_net.dhcp_last_error = -4;
-    return -1;
+    goto out;
   }
 
   {
@@ -588,31 +665,33 @@ int net_stack_dhcp_acquire(uint32_t timeout_ms) {
       g_net.dhcp.ack_ip == 0u) {
     net_dhcp_reset(&g_net.dhcp);
     g_net.dhcp_last_error = -5;
-    return -1;
+    goto out;
   }
 
-  if (g_net.dhcp.subnet_mask == 0u) {
-    g_net.dhcp.subnet_mask = fallback_mask;
+  {
+    uint32_t mask = g_net.dhcp.subnet_mask ? g_net.dhcp.subnet_mask : fallback_mask;
+    uint32_t gw = g_net.dhcp.router ? g_net.dhcp.router : fallback_gateway;
+    uint32_t dns = g_net.dhcp.dns ? g_net.dhcp.dns : fallback_dns;
+    uint32_t ip = g_net.dhcp.ack_ip;
+    if (ip == fallback_addr && mask == fallback_mask &&
+        gw == fallback_gateway && dns == fallback_dns) {
+      net_dhcp_reset(&g_net.dhcp);
+    } else {
+      (void)net_stack_set_ipv4(ip, mask, gw, dns);
+    }
   }
-  if (g_net.dhcp.router == 0u) {
-    g_net.dhcp.router = fallback_gateway;
-  }
-  if (g_net.dhcp.dns == 0u) {
-    g_net.dhcp.dns = fallback_dns;
-  }
-
-  (void)net_stack_set_ipv4(g_net.dhcp.ack_ip,
-                           g_net.dhcp.subnet_mask ? g_net.dhcp.subnet_mask
-                                                  : fallback_mask,
-                           g_net.dhcp.router, g_net.dhcp.dns);
   if (g_net.ipv4.addr == 0u) {
     g_net.ipv4.addr = fallback_addr;
+    g_net.dhcp_lease_acquired = (uint8_t)had_lease;
     g_net.dhcp_last_error = -6;
-    return -1;
+    goto out;
   }
   g_net.dhcp_lease_acquired = 1;
   g_net.dhcp_last_error = 0;
-  return 0;
+  rc = 0;
+out:
+  __atomic_clear(&g_dhcp_busy, __ATOMIC_RELEASE);
+  return rc;
 }
 
 /* Sessão 44 (2026-05-08): tristate via signed-rc + optional out_neg_ttl.

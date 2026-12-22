@@ -1,4 +1,6 @@
 #include "kernel/syscall.h"
+#include "kernel/syscall_native.h"
+#include "kernel/syscall_vfs_ext.h"
 #include "kernel/container.h"
 #ifdef CAPYOS_DESKTOP_LOAD_SMOKE
 #include "kernel/scheduler_work.h"
@@ -18,8 +20,9 @@
 #include "drivers/rtc/rtc.h"
 #include "auth/session.h"
 #include "memory/vmm.h"
+#include "memory/vmm_protect.h"
 #include <stddef.h>
-#if defined(CAPYOS_FP_CONTEXT_SMOKE) && !defined(UNIT_TEST)
+#if (defined(CAPYOS_FP_CONTEXT_SMOKE) || defined(CAPYOS_DESKTOP_LOAD_SMOKE) || defined(CAPYOS_CAPYLANG_SMOKE)) && !defined(UNIT_TEST)
 #include "drivers/serial/serial_com1.h"
 #endif
 
@@ -111,6 +114,15 @@ int64_t sys_read(struct syscall_frame *f) {
       int kernel_fd = (int)(intptr_t)slot->private_data;
       return syscall_net_fd_read(kernel_fd, buf, len);
     }
+    if (slot->type == FD_TYPE_VFS) {
+      struct file *file = (struct file *)slot->private_data;
+      if (!file || len > 0x7FFFFFFFu) return -1;
+      if (len == 0u) return 0;
+      if (!vmm_prepare_user_write(f->rsi, len)) return -1;
+      long rd = vfs_read(file, buf, len);
+      if (rd > 0) slot->offset = file->position;
+      return (int64_t)rd;
+    }
   }
 
   /* Legacy fd 0 stdin_buf shortcut: only fires if the caller did NOT
@@ -192,6 +204,22 @@ int64_t sys_write(struct syscall_frame *f) {
       }
       return (int64_t)written;
     }
+    if (slot->type == FD_TYPE_VFS) {
+      struct file *file = (struct file *)slot->private_data;
+      if (!file || !(slot->flags & VFS_OPEN_WRITE)) return -1;
+      if (proc->container_id != 0u &&
+          !container_check_cap(proc->container_id, CONTAINER_CAP_VFS_WRITE)) {
+        return -1;
+      }
+      if (len > 0x7FFFFFFFu) return -1;
+      if (proc->address_space &&
+          !vmm_user_range_accessible(proc->address_space, f->rsi, len, 0)) {
+        return -1;
+      }
+      long wr = vfs_write(file, buf, len);
+      if (wr > 0) slot->offset = file->position;
+      return (int64_t)wr;
+    }
   }
 
   /* Legacy fd 1/2 debugcon shortcut: only fires if the caller did NOT
@@ -211,7 +239,7 @@ int64_t sys_write(struct syscall_frame *f) {
     for (size_t i = 0; i < len; i++) {
       __asm__ volatile("outb %0, %1"
                        : : "a"((uint8_t)s[i]), "Nd"((uint16_t)0xE9));
-#if defined(CAPYOS_FP_CONTEXT_SMOKE) || defined(CAPYOS_DESKTOP_LOAD_SMOKE)
+#if defined(CAPYOS_FP_CONTEXT_SMOKE) || defined(CAPYOS_DESKTOP_LOAD_SMOKE) || defined(CAPYOS_CAPYLANG_SMOKE)
       /* Diagnostic-only bridge: VMware has COM1 but no QEMU debugcon sink.
        * The normal stdout contract stays unchanged. The smoke boot hook
        * initializes this bounded, polling UART before entering ring 3. */
@@ -251,20 +279,43 @@ int64_t sys_write(struct syscall_frame *f) {
 static int64_t sys_open(struct syscall_frame *f) {
   const char *path = (const char *)f->rdi;
   uint32_t flags = (uint32_t)f->rsi;
+  uint32_t vfs_flags = flags & (VFS_OPEN_READ | VFS_OPEN_WRITE);
   struct process *proc = process_current();
-  if (!proc) return -1;
+  if (!proc || !path) return -1;
+  if (vfs_flags == 0u) vfs_flags = VFS_OPEN_READ;
   if (proc->container_id != 0u &&
       !container_check_cap(proc->container_id, CONTAINER_CAP_VFS_READ)) {
     return -1;
   }
-  struct file *file = vfs_open(path, flags);
+  if ((vfs_flags & VFS_OPEN_WRITE) && proc->container_id != 0u &&
+      !container_check_cap(proc->container_id, CONTAINER_CAP_VFS_WRITE)) {
+    return -1;
+  }
+  struct file *file = vfs_open(path, vfs_flags);
+  if (!file && (flags & CAPY_O_CREAT)) {
+    if (proc->container_id != 0u &&
+        !container_check_cap(proc->container_id, CONTAINER_CAP_VFS_WRITE)) {
+      return -1;
+    }
+    struct vfs_metadata meta = {proc->uid, proc->gid,
+                                VFS_PERM_READ | VFS_PERM_WRITE};
+    if (vfs_create(path, VFS_MODE_FILE, &meta) == 0) {
+      file = vfs_open(path, vfs_flags);
+    }
+  }
   if (!file) return -1;
+  if ((flags & CAPY_O_TRUNC) && (vfs_flags & VFS_OPEN_WRITE)) {
+    (void)vfs_truncate(path, 0u);
+    (void)vfs_seek(file, 0u);
+  } else if ((flags & CAPY_O_APPEND) && file->dentry && file->dentry->inode) {
+    (void)vfs_seek(file, file->dentry->inode->size);
+  }
   int fd = process_fd_alloc(proc);
   if (fd < 0) { vfs_close(file); return -1; }
   proc->fds[fd].private_data = file;
   proc->fds[fd].type = FD_TYPE_VFS;
-  proc->fds[fd].flags = flags;
-  proc->fds[fd].offset = 0;
+  proc->fds[fd].flags = vfs_flags;
+  proc->fds[fd].offset = file->position;
   return fd;
 }
 
@@ -287,23 +338,9 @@ static int64_t sys_close(struct syscall_frame *f) {
   struct file_descriptor *slot = &proc->fds[fd];
   if (slot->type == FD_TYPE_FREE) return -1;
 
-  if (slot->type == FD_TYPE_VFS) {
-    struct file *file = (struct file *)slot->private_data;
-    if (file) vfs_close(file);
-  } else if (slot->type == FD_TYPE_PIPE) {
-    int pipe_id = (int)(intptr_t)slot->private_data;
-    if (slot->flags & FD_PIPE_FLAG_READ) {
-      pipe_close_read(pipe_id);
-    } else if (slot->flags & FD_PIPE_FLAG_WRITE) {
-      pipe_close_write(pipe_id);
-    }
-  }
-  /* FD_TYPE_SOCKET cleanup is handled inside `process_fd_free` via
-   * the registered close hook (process_fd_register_socket_close).
-   * sys_close therefore does NOT call socket_close directly here:
-   * doing so would either double-close (process_fd_free runs the
-   * hook again) or require a flag to skip the second call. The
-   * single-source-of-truth in process_fd_free is simpler. */
+  /* Single source of truth: process_fd_free releases FD_TYPE_VFS (via
+   * vfs_ext_ofd_release + vfs_close), FD_TYPE_PIPE, and FD_TYPE_SOCKET so
+   * closing an FD never double-releases OFD refcounts or pipe ends. */
   process_fd_free(proc, fd);
   return 0;
 }
@@ -379,6 +416,9 @@ static int64_t sys_mmap(struct syscall_frame *f) {
   struct process *proc = process_current();
   if (!proc || !proc->address_space || len == 0u) return -1;
   if (len > (512ULL * 1024ULL * 1024ULL)) return -1;
+  if (prot > 0xFFFFFFFFULL || vmm_prot_validate_wx((uint32_t)prot) != 0) {
+    return CAPY_ERR_ACCESS;
+  }
   size_t pages = (size_t)((len + VMM_PAGE_SIZE - 1u) / VMM_PAGE_SIZE);
   if (pages == 0u) return -1;
 
@@ -387,16 +427,15 @@ static int64_t sys_mmap(struct syscall_frame *f) {
     return -1;
   }
 
-  uint64_t base = (addr_hint >= VMM_USER_BASE && addr_hint < VMM_USER_TOP)
+  uint64_t base = (addr_hint >= VMM_USER_MMAP_BASE && addr_hint < VMM_USER_TOP)
                       ? (addr_hint & ~((uint64_t)VMM_PAGE_SIZE - 1u))
                       : proc->mmap_next;
-  if (base < 0x0000000010000000ULL) base = 0x0000000010000000ULL;
+  if (base < VMM_USER_MMAP_BASE) base = VMM_USER_MMAP_BASE;
   uint64_t span = (uint64_t)pages * (uint64_t)VMM_PAGE_SIZE;
   if (base + span <= base || base + span > VMM_USER_TOP) return -1;
+  if (!vmm_low_range_allowed_user(base, base + span)) return CAPY_ERR_ACCESS;
 
-  uint64_t vmm_flags = VMM_PAGE_USER;
-  if (prot & 0x2u) vmm_flags |= VMM_PAGE_WRITE;
-  if (!(prot & 0x4u)) vmm_flags |= VMM_PAGE_NX;
+  uint64_t vmm_flags = vmm_prot_to_flags((uint32_t)prot);
 
   while (vmm_register_anon_region(proc->address_space, base, pages, vmm_flags) != 0) {
     if (addr_hint != 0u) return -1;
@@ -405,6 +444,30 @@ static int64_t sys_mmap(struct syscall_frame *f) {
   }
   if (base + span > proc->mmap_next) proc->mmap_next = base + span;
   return (int64_t)base;
+}
+
+static int64_t sys_mprotect(struct syscall_frame *f) {
+  uint64_t addr = f->rdi;
+  size_t len = (size_t)f->rsi;
+  uint64_t prot64 = f->rdx;
+  uint64_t end = 0ULL;
+  size_t pages = 0u;
+  int rc;
+  int allow_exec = 0;
+  struct process *proc = process_current();
+  if (!proc || !proc->address_space) return CAPY_ERR_INVAL;
+  if (prot64 > 0xFFFFFFFFULL) return CAPY_ERR_FLAGS;
+  rc = vmm_prot_validate_wx((uint32_t)prot64);
+  if (rc != 0) return rc;
+  rc = vmm_range_validate_user(addr, len, &end, &pages);
+  if (rc != 0) return rc;
+  if (!vmm_low_range_allowed_user(addr, end)) return CAPY_ERR_ACCESS;
+  if (proc->container_id != 0u) {
+    allow_exec = container_check_cap(proc->container_id,
+                                     CONTAINER_CAP_EXEC_TRANSITION);
+  }
+  return vmm_protect_range(proc->address_space, addr, pages, (uint32_t)prot64,
+                           allow_exec);
 }
 
 static int64_t sys_munmap(struct syscall_frame *f) {
@@ -696,36 +759,8 @@ static int64_t sys_wait(struct syscall_frame *f) {
  *   - lookup miss              -> -1
  *   - process_exec_replace fail-> -1 (rolled back; AS untouched) */
 static int64_t sys_exec_fp(struct syscall_frame *f, uint8_t *user_fp) {
-  const char *path = (const char *)f->rdi;
-  /* (const char **)f->rsi is argv; intentionally unused this phase. */
-  if (!path) return -1;
-
-  struct process *proc = process_current();
-  if (!proc || !proc->main_thread) return -1;
-
-  const uint8_t *data = NULL;
-  size_t size = 0;
-  if (embedded_progs_lookup(path, &data, &size) != 0) return -1;
-
-  if (process_exec_replace(proc, data, size) != 0) return -1;
-
-  /* Override the syscall return so sysret lands at the new image's
-   * entry point with a fresh user RSP. The asm tail of
-   * syscall_entry pops user RIP from frame->rcx, RFLAGS from
-   * frame->r11, and user RSP from frame->rsp. */
-  f->rcx = proc->main_thread->context.rip;
-  f->rsp = proc->main_thread->context.rsp;
-  f->r11 = (uint64_t)USER_TASK_USER_RFLAGS;  /* IF=1, IOPL=0 */
-  if (user_fp) {
-    /* Replace the caller image restored by the assembly boundary, not the
-     * live kernel FP registers. Failed exec leaves that image untouched. */
-    for (size_t i = 0; i < 512u; ++i) user_fp[i] = 0;
-    user_fp[0] = 0x7f;
-    user_fp[1] = 0x03;
-    user_fp[24] = 0x80;
-    user_fp[25] = 0x1f;
-  }
-  return 0;
+  extern int64_t elf_exec_syscall(struct syscall_frame *f, uint8_t *user_fp);
+  return elf_exec_syscall(f, user_fp);
 }
 
 static int64_t sys_exec(struct syscall_frame *f) { return sys_exec_fp(f, NULL); }
@@ -741,6 +776,7 @@ void syscall_init(void) {
   syscall_table[SYS_BRK]     = sys_brk;
   syscall_table[SYS_MMAP]    = sys_mmap;
   syscall_table[SYS_MUNMAP]  = sys_munmap;
+  syscall_table[SYS_MPROTECT] = sys_mprotect;
   syscall_table[SYS_KILL]    = sys_kill;
   syscall_table[SYS_GETPID]  = sys_getpid;
   syscall_table[SYS_GETPPID] = sys_getppid;
@@ -773,6 +809,19 @@ void syscall_init(void) {
    * (syscall_gfx_install_default_ops) so the table entries fail with -1 until
    * that runs; host tests inject a fake backend instead. */
   syscall_gfx_register_handlers();
+
+  /* Etapa 16: wire native VFS stat/fstat/lseek, monotonic clock, audio,
+   * and container self-telemetry syscalls (SYS_CLOCK_MONOTONIC_US..54). */
+  syscall_native_register_handlers();
+  syscall_vfs_ext_register();
+  {
+    extern void syscall_futex_register(void);
+    extern void syscall_shm_ipc_register(void);
+    extern void syscall_poll_register(void);
+    syscall_futex_register();
+    syscall_shm_ipc_register();
+    syscall_poll_register();
+  }
 
   syscall_init_msr();
 }

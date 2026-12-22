@@ -32,7 +32,7 @@
 #define TCP_MAX_RETRIES        5
 #define TCP_RTO_INIT_MS        1000
 #define TCP_RTO_MAX_MS         60000
-#define TCP_MAX_CONNECTIONS    8
+#define TCP_MAX_CONNECTIONS    64
 
 struct tcp_ooo_span {
   uint32_t seq;
@@ -86,6 +86,8 @@ struct tcp_connection {
   uint32_t fin_seq;
   struct tcp_ooo_span ooo[TCP_OOO_MAX_SPANS];
   int socket_fd;
+  int parent_conn_id;
+  uint8_t accepted;
   int active;
 };
 
@@ -97,10 +99,16 @@ struct tcp_stats {
   uint32_t active_connections;
 };
 
+uint8_t tcp_compute_wscale_for_buf(uint32_t recv_cap);
+size_t tcp_effective_send_chunk(uint32_t snd_wnd, uint32_t inflight,
+                                uint16_t mss, size_t remaining);
+
 void tcp_init(void);
 int tcp_open(uint32_t local_ip, uint16_t local_port,
              uint32_t remote_ip, uint16_t remote_port, int socket_fd);
 int tcp_listen(uint32_t local_ip, uint16_t local_port, int socket_fd);
+int tcp_accept_ready(int listener_id);
+int tcp_accept(int listener_id, uint32_t *remote_ip, uint16_t *remote_port);
 int tcp_send(int conn_id, const void *data, size_t len);
 int tcp_recv(int conn_id, void *buf, size_t len);
 int tcp_close(int conn_id);
@@ -112,6 +120,7 @@ int tcp_connection_state(int conn_id);
 size_t tcp_available(int conn_id);
 int tcp_retransmit_syn(int conn_id);
 void tcp_flush_acks(void);
+int tcp_send_window_ack(int conn_id);
 int tcp_is_healthy_idle(int conn_id);
 
 #endif /* NET_TCP_H */

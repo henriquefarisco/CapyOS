@@ -23,6 +23,8 @@
 /* FIS length in dwords for the H2D Register FIS (5 dwords = 20 bytes
  * of the 64-byte CFIS area are meaningful). */
 #define AHCI_H2D_FIS_LEN_DW 5u
+#define ATA_CMD_READ_FPDMA_QUEUED 0x60u
+#define ATA_CMD_WRITE_FPDMA_QUEUED 0x61u
 /* Command Header flags layout (AHCI §4.2.3 PxCLB[i].DW0). */
 #define AHCI_CMD_HEADER_FLAG_WRITE (1u << 6)
 /* PRDT entry interrupt-on-complete bit (AHCI §4.2.3.3). */
@@ -81,6 +83,10 @@ struct ahci_cmd_table {
  * Returns 0 on success or -1 if `cfis` is NULL. */
 int ahci_build_h2d_fis(uint8_t *cfis, uint8_t command, uint64_t lba,
                        uint16_t sector_count);
+
+/* Build an H2D Register FIS for an FPDMA Queued (NCQ) command. */
+int ahci_build_ncq_fis(uint8_t *cfis, uint8_t command, uint64_t lba,
+                       uint16_t sector_count, uint8_t tag);
 
 /* Populate a Command Header for the per-port Command List.
  * `header` MUST point to a 32-byte command header slot. `ctba` is the

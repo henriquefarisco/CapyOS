@@ -40,10 +40,62 @@ struct gfx_handle {
   int in_use;
   uint32_t owner_pid;
   int32_t backend_id;
+  struct capy_surface_slot surf;
 };
 
 static struct gfx_handle g_handles[GFX_MAX_HANDLES];
 static const struct syscall_gfx_ops *g_ops;
+
+static void gfx_surf_zero(struct capy_surface_slot *s) {
+  s->width = 0u;
+  s->height = 0u;
+  s->stride = 0u;
+  s->generation = 0u;
+  s->state = CAPY_SURF_FREE;
+  s->damage_x = 0u;
+  s->damage_y = 0u;
+  s->damage_w = 0u;
+  s->damage_h = 0u;
+  s->frames_presented = 0u;
+}
+
+static void gfx_clamp_damage(const struct capy_surface_slot *s,
+                             uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                             uint32_t *ox, uint32_t *oy,
+                             uint32_t *ow, uint32_t *oh) {
+  if (x >= s->width || y >= s->height || w == 0u || h == 0u) {
+    *ox = 0u; *oy = 0u; *ow = 0u; *oh = 0u;
+    return;
+  }
+  *ox = x;
+  *oy = y;
+  *ow = (w > s->width - x) ? (s->width - x) : w;
+  *oh = (h > s->height - y) ? (s->height - y) : h;
+}
+
+static void gfx_surf_mark_dirty(struct capy_surface_slot *s, int started,
+                                uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+  uint32_t cx = 0u, cy = 0u, cw = 0u, ch = 0u;
+  gfx_clamp_damage(s, x, y, w, h, &cx, &cy, &cw, &ch);
+  if (started) {
+    (void)capy_surf_commit_ready(s, cx, cy, cw, ch);
+  } else if (cw > 0u && ch > 0u) {
+    if (s->damage_w == 0u || s->damage_h == 0u) {
+      s->damage_x = cx; s->damage_y = cy; s->damage_w = cw; s->damage_h = ch;
+    } else {
+      uint32_t x0 = s->damage_x < cx ? s->damage_x : cx;
+      uint32_t y0 = s->damage_y < cy ? s->damage_y : cy;
+      uint32_t x1a = s->damage_x + s->damage_w, x1b = cx + cw;
+      uint32_t y1a = s->damage_y + s->damage_h, y1b = cy + ch;
+      uint32_t x1 = x1a > x1b ? x1a : x1b;
+      uint32_t y1 = y1a > y1b ? y1a : y1b;
+      s->damage_x = x0; s->damage_y = y0;
+      s->damage_w = x1 - x0; s->damage_h = y1 - y0;
+    }
+    s->generation++;
+    if (s->generation == 0u) s->generation = 1u;
+  }
+}
 
 /* ---- handle table helpers ------------------------------------------------ */
 
@@ -53,6 +105,7 @@ void syscall_gfx_reset(void) {
     g_handles[i].in_use = 0;
     g_handles[i].owner_pid = 0u;
     g_handles[i].backend_id = 0;
+    gfx_surf_zero(&g_handles[i].surf);
   }
 }
 
@@ -168,6 +221,8 @@ int64_t sys_window_create(struct syscall_frame *f) {
   g_handles[i].in_use = 1;
   g_handles[i].owner_pid = pid;
   g_handles[i].backend_id = backend_id;
+  gfx_surf_zero(&g_handles[i].surf);
+  (void)capy_surf_resize_reset(&g_handles[i].surf, w, h, w * 4u);
   container_set_window_count(pid, owned + 1u);
   container_record_heartbeat(pid, gfx_tick_now());
   return (int64_t)(i + 1u); /* public handle = index + 1 */
@@ -192,9 +247,23 @@ int64_t sys_surface_fill(struct syscall_frame *f) {
       hgt > CAPY_GFX_MAX_DIM)
     return -1;
   if (g_ops == NULL || g_ops->surface_fill == NULL) return -1;
-  return g_ops->surface_fill(g_handles[idx].backend_id, x, y, w, hgt, argb) == 0
-             ? 0
-             : -1;
+  {
+    struct capy_surface_slot *s = &g_handles[idx].surf;
+    int started = 0, rc;
+    if (s->state == CAPY_SURF_DISPLAYING) return -1;
+    if (s->state == CAPY_SURF_FREE) {
+      if (capy_surf_begin_write(s, s->width, s->height, s->stride) != 0)
+        return -1;
+      started = 1;
+    }
+    rc = g_ops->surface_fill(g_handles[idx].backend_id, x, y, w, hgt, argb);
+    if (rc == 0) {
+      gfx_surf_mark_dirty(s, started, x, y, w, hgt);
+      return 0;
+    }
+    if (started) s->state = CAPY_SURF_FREE;
+    return -1;
+  }
 }
 
 int64_t sys_surface_blit(struct syscall_frame *f) {
@@ -218,9 +287,23 @@ int64_t sys_surface_blit(struct syscall_frame *f) {
   pixels = (uint64_t)sw * (uint64_t)sh;
   if (pixels > (uint64_t)CAPY_GFX_BLIT_MAX_PIXELS) return -1;
   if (g_ops == NULL || g_ops->surface_blit == NULL) return -1;
-  return g_ops->surface_blit(g_handles[idx].backend_id, src, sw, sh, dx, dy) == 0
-             ? 0
-             : -1;
+  {
+    struct capy_surface_slot *s = &g_handles[idx].surf;
+    int started = 0, rc;
+    if (s->state == CAPY_SURF_DISPLAYING) return -1;
+    if (s->state == CAPY_SURF_FREE) {
+      if (capy_surf_begin_write(s, s->width, s->height, s->stride) != 0)
+        return -1;
+      started = 1;
+    }
+    rc = g_ops->surface_blit(g_handles[idx].backend_id, src, sw, sh, dx, dy);
+    if (rc == 0) {
+      gfx_surf_mark_dirty(s, started, dx, dy, sw, sh);
+      return 0;
+    }
+    if (started) s->state = CAPY_SURF_FREE;
+    return -1;
+  }
 }
 
 int64_t sys_window_poll_event(struct syscall_frame *f) {
@@ -258,7 +341,18 @@ int64_t sys_window_present(struct syscall_frame *f) {
   if (idx < 0) return -1;
   if (g_ops == NULL || g_ops->win_present == NULL) return -1;
   container_record_heartbeat(pid, gfx_tick_now());
-  g_ops->win_present(g_handles[idx].backend_id);
+  {
+    struct capy_surface_slot *s = &g_handles[idx].surf;
+    if (s->state == CAPY_SURF_DISPLAYING) return -1;
+    if (s->state == CAPY_SURF_READY) {
+      uint32_t gen = s->generation;
+      if (capy_surf_acquire_display(s, gen) != 0) return -1;
+      g_ops->win_present(g_handles[idx].backend_id);
+      (void)capy_surf_release_display(s, gen);
+      return 0;
+    }
+    g_ops->win_present(g_handles[idx].backend_id);
+  }
   return 0;
 }
 
@@ -275,6 +369,7 @@ int64_t sys_window_destroy(struct syscall_frame *f) {
   g_handles[idx].in_use = 0;
   g_handles[idx].owner_pid = 0u;
   g_handles[idx].backend_id = 0;
+  gfx_surf_zero(&g_handles[idx].surf);
   container_set_window_count(pid, gfx_owner_window_count(pid));
   return 0;
 }
@@ -291,9 +386,20 @@ void syscall_gfx_release_owner(uint32_t pid) {
       g_handles[i].in_use = 0;
       g_handles[i].owner_pid = 0u;
       g_handles[i].backend_id = 0;
+      gfx_surf_zero(&g_handles[i].surf);
     }
   }
   container_set_window_count(pid, 0u);
+}
+
+int syscall_gfx_get_surface_status(uint64_t handle, uint32_t pid,
+                                   struct capy_surface_slot *out) {
+  int idx;
+  if (pid == 0u || !out) return -1;
+  idx = gfx_resolve_owned(handle, pid);
+  if (idx < 0) return -1;
+  *out = g_handles[idx].surf;
+  return 0;
 }
 
 int syscall_gfx_focus_owner(uint32_t pid) {

@@ -30,6 +30,19 @@ ahci_dispatch_classify_tick(uint32_t ci, uint32_t is, uint32_t tfd,
   return AHCI_DISPATCH_INFLIGHT;
 }
 
+enum ahci_dispatch_observation
+ahci_dispatch_classify_ncq_tick(uint32_t sact, uint32_t ci, uint32_t is,
+                                uint32_t tfd, uint32_t slot_bit) {
+  if (((sact | ci) & slot_bit) == 0u) {
+    return AHCI_DISPATCH_COMPLETED;
+  }
+  if ((is & AHCI_DISPATCH_IS_TFES_MASK) != 0u ||
+      (tfd & AHCI_DISPATCH_TFD_ERR_MASK) != 0u) {
+    return AHCI_DISPATCH_ABORTED;
+  }
+  return AHCI_DISPATCH_INFLIGHT;
+}
+
 uint32_t ahci_dispatch_completed_slots(uint32_t prev_ci, uint32_t cur_ci,
                                        uint32_t inflight_mask) {
   /* A slot completes when its bit was set in prev_ci and is now

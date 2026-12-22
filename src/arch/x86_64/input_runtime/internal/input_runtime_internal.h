@@ -52,6 +52,8 @@ int ps2_poll_scancode(uint8_t *out_scancode);
 int com1_poll_char(char *out_char);
 char scancode_to_ascii(struct x64_input_runtime *runtime, uint8_t sc,
                        int shift);
+char scancode_to_ascii_ex(struct x64_input_runtime *runtime, uint8_t sc,
+                          int shift, int altgr, int capslock);
 uint8_t normalize_extended_scancode(uint8_t scancode);
 int decode_prefixed_scancode(int *prefix_flag, uint8_t raw_scancode,
                              uint8_t *out_scancode, int *out_break);

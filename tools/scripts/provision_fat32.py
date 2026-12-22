@@ -140,6 +140,18 @@ def fat32_write_volume(
     if bootcfg_data is not None:
         bootcfg_start, bootcfg_chain = alloc(len(bootcfg_data))
 
+    standard_keys = {"BOOTX64.EFI", "CAPYOS64.BIN", "MANIFEST.BIN", "CAPYCFG.BIN"}
+    extra_entries: list[tuple[str, str, int, list[int], bytes]] = []
+    for key, payload in files.items():
+        if key in standard_keys:
+            continue
+        if "." in key:
+            stem, ext = key.split(".", 1)
+        else:
+            stem, ext = key, ""
+        st, ch = alloc(len(payload))
+        extra_entries.append((stem[:8], ext[:3], st, ch, payload))
+
     root = bytearray(cluster_bytes)
     root[0:32] = dirent("EFI", "", 0x10, efi_cl, 0)
     root[32:64] = dirent("BOOT", "", 0x10, bootdir_cl, 0)
@@ -173,6 +185,10 @@ def fat32_write_volume(
         bootdir[off:off + 32] = dirent(
             "CAPYCFG", "BIN", 0x20, bootcfg_start, len(bootcfg_data)
         )
+        off += 32
+    for stem, ext, st, _ch, payload in extra_entries:
+        bootdir[off:off + 32] = dirent(stem, ext, 0x20, st, len(payload))
+        off += 32
 
     bs = fat32_build_boot_sector(
         total_sectors, spc, reserved, num_fats, fat_size, root_cluster, label
@@ -219,3 +235,5 @@ def fat32_write_volume(
         write_chain(manifest_chain, manifest_data)
     if bootcfg_data is not None:
         write_chain(bootcfg_chain, bootcfg_data)
+    for _stem, _ext, _st, ch, payload in extra_entries:
+        write_chain(ch, payload)

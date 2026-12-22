@@ -595,6 +595,41 @@ static void test_focus_owner_isolated_and_lifecycle_safe(void) {
         "focus_owner rejects the kernel pseudo-owner");
 }
 
+static void test_surface_state_lifecycle(void) {
+  struct process *p;
+  struct capy_surface_slot st;
+  struct syscall_frame f;
+  uint32_t px[4] = {0xFF112233u, 0xFF445566u, 0xFF778899u, 0xFFAABBCCu};
+  int64_t h;
+  reset_world();
+  p = process_create("gfx-sm", 0, 0);
+  process_set_current(p);
+  h = make_window(64, 32);
+  CHECK(h > 0 && syscall_gfx_get_surface_status((uint64_t)h, p->pid, &st) == 0,
+        "surface status readable by owner");
+  CHECK(st.state == CAPY_SURF_FREE && st.frames_presented == 0u,
+        "fresh surface starts FREE with 0 frames");
+  f = frame6((uint64_t)h, 2, 4, 10, 6, 0xFF00FF00u);
+  CHECK(sys_surface_fill(&f) == 0, "fill transitions FREE->READY");
+  CHECK(syscall_gfx_get_surface_status((uint64_t)h, p->pid, &st) == 0 &&
+        st.state == CAPY_SURF_READY && st.damage_x == 2u && st.damage_y == 4u &&
+        st.damage_w == 10u && st.damage_h == 6u,
+        "fill records clamped damage rect in READY");
+  f = frame6((uint64_t)h, (uint64_t)px, 2, 2, 20, 10);
+  CHECK(sys_surface_blit(&f) == 0, "coalesced blit stays READY");
+  CHECK(syscall_gfx_get_surface_status((uint64_t)h, p->pid, &st) == 0 &&
+        st.state == CAPY_SURF_READY && st.damage_x == 2u && st.damage_w == 20u &&
+        st.damage_h == 8u,
+        "coalesced blit unions damage rect");
+  f = frame6((uint64_t)h, 0, 0, 0, 0, 0);
+  CHECK(sys_window_present(&f) == 0, "present transitions READY->DISPLAYING->FREE");
+  CHECK(syscall_gfx_get_surface_status((uint64_t)h, p->pid, &st) == 0 &&
+        st.state == CAPY_SURF_FREE && st.frames_presented == 1u,
+        "present increments frames_presented once and returns FREE");
+  CHECK(syscall_gfx_get_surface_status((uint64_t)h, p->pid + 1u, &st) == -1,
+        "surface status rejects non-owner");
+}
+
 int test_syscall_gfx_run(void) {
   printf("[test_syscall_gfx]\n");
   tests_run = 0;
@@ -622,6 +657,7 @@ int test_syscall_gfx_run(void) {
   test_title_sanitized();
   test_release_owner_zero_is_noop();
   test_focus_owner_isolated_and_lifecycle_safe();
+  test_surface_state_lifecycle();
 
   syscall_gfx_install_ops(NULL); /* leave a clean state for the next suite */
   printf("  %d/%d checks passed\n", tests_passed, tests_run);

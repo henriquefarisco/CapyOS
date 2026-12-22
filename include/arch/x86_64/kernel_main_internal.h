@@ -154,6 +154,8 @@ void fbcon_print_hex16(uint16_t v);
 void fbcon_print_ipv4(uint32_t ip);
 void fbcon_print_mac(const uint8_t mac[6]);
 void fbcon_set_visual_muted(int muted);
+int fbcon_is_visual_muted(void);
+void fbcon_unmute_for_input(void);
 void fbcon_muted_flush_line(void);
 void kernel_platform_diag_io_init(struct x64_platform_diag_io *out);
 
@@ -310,6 +312,7 @@ void kernel_boot_probe_acpi_power(void);
 void kernel_boot_stage_keyboard_setup(void);
 void kernel_boot_stage_input(struct boot_warnings *warnings);
 void kernel_boot_stage_network_and_policy(struct boot_warnings *warnings);
+int kernel_boot_keep_gui_splash(int boot_splash_enabled);
 void kernel_boot_build_login_ops(struct login_runtime_ops *out);
 
 /* ── kernel_boot_audio_smoke.c ───────────────────────────────────────── */

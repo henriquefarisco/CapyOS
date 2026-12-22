@@ -316,7 +316,7 @@ Bloqueia:
 
 Status:
 
-- em andamento na branch `codex/network-b1-stage1`
+- em andamento na branch `feat/network-b1-stage1`
 - primeira fatia priorizada: separar `NIC detectada` de `backend operacional`
 - probe agora deve preferir drivers realmente implementados, preservando
   observabilidade quando apenas hardware conhecido sem backend existir

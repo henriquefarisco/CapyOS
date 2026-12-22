@@ -117,8 +117,8 @@ if [[ "$mode" == "linked" || "$mode" == "all" ]]; then
   nm_tool="$(command -v x86_64-linux-gnu-nm || command -v nm || true)"
   [[ -n "$nm_tool" ]] || fail "nm is required to verify the linked browser"
   symbols="$($nm_tool "$capygfx_elf")"
-  grep -Eq '[[:space:]]capy_page_render$' <<<"$symbols" || \
-    fail "compiled capygfx does not contain CapyBrowser capy_page_render"
+  grep -Eq '[[:space:]]capy_page_render(_for_runtime)?$' <<<"$symbols" || \
+    fail "compiled capygfx does not contain CapyBrowser capy_page_render(_for_runtime)"
   grep -Eq '[[:space:]]capy_image_decode_memory$' <<<"$symbols" || \
     fail "compiled capygfx does not contain CapyCodecs capy_image_decode_memory"
 

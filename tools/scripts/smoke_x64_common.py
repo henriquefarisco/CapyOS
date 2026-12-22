@@ -289,6 +289,13 @@ def provision_disk(
     volume_key: str,
 ) -> None:
     disk_path.parent.mkdir(parents=True, exist_ok=True)
+    extra_args: list[str] = []
+    pkg_dir = repo_root / "build" / "system-pkg"
+    if (pkg_dir / "BRWMAN.CFG").is_file():
+        for fname in ("CAPYBRW.ELF", "NOTO.BIN", "BRWMAN.CFG"):
+            fpath = pkg_dir / fname
+            if fpath.is_file():
+                extra_args += ["--extra-esp-file", f"{fname}={fpath}"]
     run_command(
         [
             "python3",
@@ -311,6 +318,7 @@ def provision_disk(
             volume_key,
             "--allow-plain-volume-key",
             "--allow-existing",
+            *extra_args,
             "--confirm",
         ],
         cwd=repo_root,

@@ -135,6 +135,22 @@ int      v3_inode_clone_fork(struct capyfs_v3_mount *mnt,
                              uint64_t src_ino, struct capy_inode_v3 *src,
                              uint64_t dst_ino, struct capy_inode_v3 *dst);
 
+/* Verified Extent LRU Cache & Adaptive Read-Ahead (capyfs_v3_readahead.c) */
+int      v3_extent_cache_lookup(const struct capyfs_v3_mount *mnt,
+                                const struct capy_extent_v3 *ext,
+                                uint8_t *out_buf);
+void     v3_extent_cache_store(const struct capyfs_v3_mount *mnt,
+                               const struct capy_extent_v3 *ext,
+                               const uint8_t *verified_buf);
+void     v3_extent_cache_invalidate_range(const struct capyfs_v3_mount *mnt,
+                                          uint64_t phys_block,
+                                          uint32_t block_count);
+void     v3_extent_cache_invalidate_mount(const struct capyfs_v3_mount *mnt);
+void     v3_extent_cache_maybe_prefetch(struct capyfs_v3_mount *mnt,
+                                        uint64_t ino,
+                                        const struct capy_inode_v3 *inode,
+                                        const struct capy_extent_v3 *current_ext);
+
 /* Keyed SipHash-2-4 Directory Operations (capyfs_v3_dir_htree.c) */
 int      v3_dir_lookup(struct capyfs_v3_mount *mnt, uint64_t dir_ino,
                        const struct capy_inode_v3 *dir_inode,

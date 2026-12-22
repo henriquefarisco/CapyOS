@@ -441,5 +441,162 @@ capy_kill:
     ret
 .size capy_kill, .-capy_kill
 
+# int capy_stat(const char *path, struct capy_stat *out);
+.global capy_stat
+capy_stat:
+    movq $SYS_STAT, %rax
+    syscall
+    ret
+.size capy_stat, .-capy_stat
+
+# int capy_open(const char *path, unsigned int flags);
+.global capy_open
+capy_open:
+    movq $SYS_OPEN, %rax
+    syscall
+    ret
+.size capy_open, .-capy_open
+
+# int capy_mkdir(const char *path);
+.global capy_mkdir
+capy_mkdir:
+    movq $SYS_MKDIR, %rax
+    syscall
+    ret
+.size capy_mkdir, .-capy_mkdir
+
+# int capy_rmdir(const char *path);
+.global capy_rmdir
+capy_rmdir:
+    movq $SYS_RMDIR, %rax
+    syscall
+    ret
+.size capy_rmdir, .-capy_rmdir
+
+# int capy_unlink(const char *path);
+.global capy_unlink
+capy_unlink:
+    movq $SYS_UNLINK, %rax
+    syscall
+    ret
+.size capy_unlink, .-capy_unlink
+
+# int capy_fstat(int fd, struct capy_stat *out);
+.global capy_fstat
+capy_fstat:
+    movq $SYS_FSTAT, %rax
+    syscall
+    ret
+.size capy_fstat, .-capy_fstat
+
+# long capy_lseek(int fd, long offset, int whence);
+.global capy_lseek
+capy_lseek:
+    movq $SYS_LSEEK, %rax
+    syscall
+    ret
+.size capy_lseek, .-capy_lseek
+
+# uint64_t capy_clock_monotonic_us(void);
+.global capy_clock_monotonic_us
+capy_clock_monotonic_us:
+    movq $SYS_CLOCK_MONOTONIC_US, %rax
+    syscall
+    ret
+.size capy_clock_monotonic_us, .-capy_clock_monotonic_us
+
+# int capy_audio_tone(uint32_t freq_hz, uint32_t duration_ms,
+#                     uint32_t gain_q15, uint32_t app_id);
+# 4 args -> move %rcx (app_id) into %r10.
+.global capy_audio_tone
+capy_audio_tone:
+    movq %rcx, %r10
+    movq $SYS_AUDIO_TONE, %rax
+    syscall
+    ret
+.size capy_audio_tone, .-capy_audio_tone
+
+# int capy_audio_status(struct capy_audio_status_abi *out);
+.global capy_audio_status
+capy_audio_status:
+    movq $SYS_AUDIO_STATUS, %rax
+    syscall
+    ret
+.size capy_audio_status, .-capy_audio_status
+
+# int capy_container_self(struct capy_container_info_abi *out);
+.global capy_container_self
+capy_container_self:
+    movq $SYS_CONTAINER_SELF, %rax
+    syscall
+    ret
+.size capy_container_self, .-capy_container_self
+
+# int capy_audio_play_wav(const void *wav_data, size_t wav_len, uint32_t app_id);
+.global capy_audio_play_wav
+capy_audio_play_wav:
+    movq $SYS_AUDIO_PCM_PLAY, %rax
+    syscall
+    ret
+.size capy_audio_play_wav, .-capy_audio_play_wav
+
+# int capy_query_caps(struct capy_caps_info_abi *out);
+.global capy_query_caps
+capy_query_caps:
+    movq $SYS_QUERY_CAPS, %rax
+    syscall
+    ret
+.size capy_query_caps, .-capy_query_caps
+
+# int capy_mprotect(void *addr, size_t len, unsigned int prot);
+.global capy_mprotect
+capy_mprotect:
+    movq $SYS_MPROTECT, %rax
+    syscall
+    ret
+.size capy_mprotect, .-capy_mprotect
+
+.global capy_dup
+capy_dup:
+    movq $SYS_DUP, %rax
+    syscall
+    ret
+.size capy_dup, .-capy_dup
+
+.global capy_dup2
+capy_dup2:
+    movq $SYS_DUP2, %rax
+    syscall
+    ret
+.size capy_dup2, .-capy_dup2
+
+.global capy_rename
+capy_rename:
+    movq $SYS_RENAME, %rax
+    syscall
+    ret
+.size capy_rename, .-capy_rename
+
+.global capy_getcwd
+capy_getcwd:
+    movq $SYS_GETCWD, %rax
+    syscall
+    ret
+.size capy_getcwd, .-capy_getcwd
+
+.global capy_chdir
+capy_chdir:
+    movq $SYS_CHDIR, %rax
+    syscall
+    ret
+.size capy_chdir, .-capy_chdir
+
+.global capy_ioctl
+capy_ioctl:
+    movq $SYS_IOCTL, %rax
+    syscall
+    ret
+.size capy_ioctl, .-capy_ioctl
+
 # Mark stack as non-executable to satisfy modern binutils hardening.
 .section .note.GNU-stack,"",@progbits

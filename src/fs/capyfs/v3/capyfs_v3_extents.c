@@ -10,6 +10,9 @@ static int read_and_verify_extent(struct capyfs_v3_mount *mnt,
     if (ext->block_count == 0u || ext->block_count > CAPYFS_V3_MAX_EXTENT_BLOCKS) {
         return -1;
     }
+    if (v3_extent_cache_lookup(mnt, ext, out_buf) == 1) {
+        return 0;
+    }
     if (buffer_cache_sync_range(mnt->dev, (uint32_t)ext->phys_block,
                                 ext->block_count) != 0) {
         return -1;
@@ -24,6 +27,7 @@ static int read_and_verify_extent(struct capyfs_v3_mount *mnt,
     if (v3_memcmp_ct(calc_mac, ext->data_mac, 8u) != 0) {
         return -1;
     }
+    v3_extent_cache_store(mnt, ext, out_buf);
     return 0;
 }
 
@@ -81,6 +85,9 @@ int v3_inode_read_bytes(struct capyfs_v3_mount *mnt, uint64_t ino,
         if (copy > len - done) copy = len - done;
         v3_memcpy(out + done, rd_buf + ext_byte_off, copy);
         done += copy;
+        if (done == len || within_ext_blk + 1u >= ext.block_count) {
+            v3_extent_cache_maybe_prefetch(mnt, ino, inode, &ext);
+        }
         if (done < len) block_device_yield();
     }
 
@@ -247,6 +254,8 @@ int v3_inode_write_bytes(struct capyfs_v3_mount *mnt, uint64_t ino,
                 break;
             }
             v3_mark_uncommitted_extent(mnt, new_phys, ext.block_count);
+            v3_extent_cache_invalidate_range(mnt, new_phys, ext.block_count);
+            v3_extent_cache_invalidate_range(mnt, old_phys, ext.block_count);
             if (v3_retire_extent(mnt, ino, inode, old_phys,
                                  ext.block_count) != 0) {
                 hard_err = 1;
@@ -305,6 +314,7 @@ int v3_inode_write_bytes(struct capyfs_v3_mount *mnt, uint64_t ino,
             break;
         }
         v3_mark_uncommitted_extent(mnt, new_phys, got_blks);
+        v3_extent_cache_invalidate_range(mnt, new_phys, got_blks);
         inode->blocks_allocated += got_blks;
         done += copy;
         if (done < len) block_device_yield();
@@ -343,6 +353,8 @@ int v3_inode_free_all_blocks(struct capyfs_v3_mount *mnt, uint64_t ino,
         const struct capy_extent_v3 *exts =
             (const struct capy_extent_v3 *)saved_fork;
         for (uint16_t i = 0; i < saved_cnt && i < CAPYFS_V3_INLINE_EXTENTS; ++i) {
+            v3_extent_cache_invalidate_range(mnt, exts[i].phys_block,
+                                             exts[i].block_count);
             (void)v3_retire_extent(mnt, ino, NULL, exts[i].phys_block,
                                    exts[i].block_count);
         }
@@ -392,6 +404,8 @@ int v3_inode_truncate(struct capyfs_v3_mount *mnt, uint64_t ino,
                 uint64_t ext_start =
                     exts[i].logical_block * (uint64_t)CAPYFS_V3_BLOCK_SIZE;
                 if (ext_start >= new_size) {
+                    v3_extent_cache_invalidate_range(mnt, exts[i].phys_block,
+                                                     exts[i].block_count);
                     (void)v3_retire_extent(mnt, ino, NULL, exts[i].phys_block,
                                            exts[i].block_count);
                     if (inode->blocks_allocated >= exts[i].block_count) {

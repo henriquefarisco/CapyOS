@@ -247,14 +247,15 @@ void x64_input_runtime_init(struct x64_input_runtime *runtime,
   runtime->shift_active = 0;
   runtime->ctrl_active = 0;
   runtime->alt_active = 0;
+  runtime->altgr_active = 0;
+  runtime->capslock_active = 0;
+  runtime->super_active = 0;
+  runtime->super_used = 0;
   runtime->ps2_extended_prefix = 0;
   runtime->hyperv_extended_prefix = 0;
   runtime->dead_accent = 0;
   runtime->pending_char = 0;
-  runtime->escape_seq[0] = 0;
-  runtime->escape_seq[1] = 0;
-  runtime->escape_seq[2] = 0;
-  runtime->escape_seq[3] = 0;
+  for (uint32_t i = 0u; i < 6u; ++i) runtime->escape_seq[i] = 0;
   runtime->escape_seq_len = 0;
   runtime->escape_seq_pos = 0;
 

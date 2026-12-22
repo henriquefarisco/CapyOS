@@ -30,7 +30,8 @@ enum container_state {
 #define CONTAINER_CAP_NET        (1u << 2)
 #define CONTAINER_CAP_GFX        (1u << 3)
 #define CONTAINER_CAP_IPC        (1u << 4)
-#define CONTAINER_CAP_SPAWN      (1u << 5)
+#define CONTAINER_CAP_SPAWN           (1u << 5)
+#define CONTAINER_CAP_EXEC_TRANSITION (1u << 6)
 
 #define CONTAINER_CAP_DEFAULT_APP                                              \
   (CONTAINER_CAP_VFS_READ | CONTAINER_CAP_VFS_WRITE | CONTAINER_CAP_NET |      \
@@ -119,6 +120,10 @@ const char *container_tier_label(uint32_t tier);
 const char *container_state_label(enum container_state state);
 
 int container_check_ram_alloc(uint32_t container_id, uint64_t add_pages);
+void container_family_budget_get(enum capy_qos_tier tier,
+                               uint64_t *used_pages,
+                               uint64_t *soft_pages,
+                               uint64_t *hard_pages);
 void container_sync_rss_for_process(const struct process *proc);
 int container_account_cpu_tick(uint32_t container_id, int on_ap);
 int container_is_throttled(uint32_t container_id);

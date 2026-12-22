@@ -73,6 +73,12 @@ enum ahci_dispatch_observation
 ahci_dispatch_classify_tick(uint32_t ci, uint32_t is, uint32_t tfd,
                             uint32_t slot_bit);
 
+/* NCQ variant requiring both PxSACT and PxCI to clear for `slot_bit`
+ * before reporting AHCI_DISPATCH_COMPLETED. */
+enum ahci_dispatch_observation
+ahci_dispatch_classify_ncq_tick(uint32_t sact, uint32_t ci, uint32_t is,
+                                uint32_t tfd, uint32_t slot_bit);
+
 /*
  * Multi-slot completion fan-in. Given two consecutive samples of
  * the CI register and the set of slots the host believes are

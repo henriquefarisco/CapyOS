@@ -114,6 +114,14 @@ def provision_gpt_image(args: argparse.Namespace) -> None:
         "MANIFEST.BIN": manifest,
         "CAPYCFG.BIN": boot_cfg,
     }
+    for spec in getattr(args, "extra_esp_file", []) or []:
+        if "=" not in spec:
+            raise SystemExit(f"[err] Invalid --extra-esp-file spec: {spec!r}")
+        ename, epath = spec.split("=", 1)
+        p = Path(epath)
+        if not p.is_file():
+            raise SystemExit(f"[err] Missing --extra-esp-file: {p}")
+        files[ename.upper()] = p.read_bytes()
     esp_sectors_plan = parse_size_to_bytes(args.esp_size) // SECTOR
     fat_size = 1
     while True:

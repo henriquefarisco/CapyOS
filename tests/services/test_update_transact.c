@@ -102,17 +102,15 @@ struct fake_file {
     size_t len;
 };
 
+#define UA_PART_PREFIX UA_PAYLOAD_PATH ".part"
 static struct fake_file g_files[] = {
     {UA_REPO_PATH,  "", 0, 0u},
     {UA_CACHE_PATH, "", 0, 0u},
     {UA_STAGE_PATH, "", 0, 0u},
     {UA_STATE_PATH, "", 0, 0u},
     {UA_PAYLOAD_PATH, "", 0, 0u},
-    {UA_PAYLOAD_PATH ".part0", "", 0, 0u},
-    {UA_PAYLOAD_PATH ".part1", "", 0, 0u},
-    {UA_PAYLOAD_PATH ".part2", "", 0, 0u},
-    {UA_PAYLOAD_PATH ".part3", "", 0, 0u},
 };
+static struct fake_file g_part_files[32];
 
 static uint8_t g_boot_records[BOOT_SLOT_PERSIST_COPY_COUNT]
                              [BOOT_SLOT_PERSIST_RECORD_SIZE];
@@ -124,10 +122,20 @@ static int expect_true(int cond, const char *msg) {
 }
 
 static struct fake_file *find_file(const char *path) {
-    size_t i;
+    size_t i, plen = sizeof(UA_PART_PREFIX) - 1u;
     if (!path) return NULL;
-    for (i = 0; i < sizeof(g_files) / sizeof(g_files[0]); i++) {
+    for (i = 0; i < sizeof(g_files) / sizeof(g_files[0]); i++)
         if (strcmp(g_files[i].path, path) == 0) return &g_files[i];
+    if (strncmp(path, UA_PART_PREFIX, plen) == 0 && path[plen] != '\0') {
+        const char *num = path + plen;
+        unsigned long idx = 0ul;
+        while (*num) {
+            if (*num < '0' || *num > '9') return NULL;
+            idx = idx * 10ul + (unsigned long)(*num - '0');
+            if (idx >= sizeof(g_part_files) / sizeof(g_part_files[0])) return NULL;
+            ++num;
+        }
+        return &g_part_files[idx];
     }
     return NULL;
 }
@@ -148,10 +156,9 @@ static void set_file(const char *path, const char *text) {
 static void reset_files(void) {
     size_t i;
     for (i = 0; i < sizeof(g_files) / sizeof(g_files[0]); i++) {
-        g_files[i].present = 0;
-        g_files[i].text[0] = '\0';
-        g_files[i].len = 0u;
+        g_files[i].present = 0; g_files[i].text[0] = '\0'; g_files[i].len = 0u;
     }
+    memset(g_part_files, 0, sizeof(g_part_files));
 }
 
 static int stub_read(const char *path, char *buf, size_t sz, size_t *out_len) {

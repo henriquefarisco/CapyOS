@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "kernel/media_stream_abi.h"
 #include "kernel/syscall.h"
 #include "kernel/syscall_gfx_abi.h"
 
@@ -93,6 +94,12 @@ void syscall_gfx_release_owner(uint32_t pid);
  * available), otherwise 0. This is intentionally owner-based: launchers know
  * the process they want to reuse but must not learn/guess its opaque handle. */
 int syscall_gfx_focus_owner(uint32_t pid);
+
+/* Query the surface ownership slot (state, generation, damage rect, presented
+ * frame count) for a handle owned by `pid`. Returns 0 on success, -1 if the
+ * handle is invalid or owned by a different process. */
+int syscall_gfx_get_surface_status(uint64_t handle, uint32_t pid,
+                                   struct capy_surface_slot *out);
 
 /* Drop all handle state without touching the backend (test reset helper). */
 void syscall_gfx_reset(void);

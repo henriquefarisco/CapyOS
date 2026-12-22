@@ -6,7 +6,7 @@
 
 #include "fs/block.h"
 
-#define BUFFER_CACHE_MAX 128
+#define BUFFER_CACHE_MAX 256
 #define BUFFER_BLOCK_SIZE 4096
 
 struct buffer_head {

@@ -726,10 +726,51 @@ EFI_STATUS installer_run(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     return installer_release(root, bootx64_buf, kernel_buf, EFI_CRC_ERROR);
   }
 
-  stt = fat32_write_volume(disk, target.media_id, esp_lba, esp_secs, (const UINT8 *)bootx64_buf,
-                           bootx64_sz, (const UINT8 *)kernel_buf, kernel_sz,
-                           (const UINT8 *)&mf, sizeof(mf),
-                           (const UINT8 *)&boot_cfg, sizeof(boot_cfg));
+  /* P04: copy browser system package artifacts from installer ISO to ESP /boot. */
+  VOID *extra_bufs[3] = {NULL, NULL, NULL};
+  UINTN extra_szs[3] = {0u, 0u, 0u};
+  struct fat32_extra_file extras[3];
+  UINTN extra_n = 0u;
+  static const struct {
+    const CHAR16 *p1;
+    const CHAR16 *p2;
+    const char *name8;
+    const char *ext3;
+  } k_pkg_files[3] = {
+    {L"\\BOOT\\CAPYBRW.ELF", L"\\boot\\CAPYBRW.ELF", "CAPYBRW ", "ELF"},
+    {L"\\BOOT\\NOTO.BIN",    L"\\boot\\NOTO.BIN",    "NOTO    ", "BIN"},
+    {L"\\BOOT\\BRWMAN.CFG",  L"\\boot\\BRWMAN.CFG",  "BRWMAN  ", "CFG"},
+  };
+  for (UINTN i = 0u; i < 3u; ++i) {
+    EFI_STATUS est = read_file(root, k_pkg_files[i].p1, &extra_bufs[i], &extra_szs[i]);
+    if (EFI_ERROR(est)) {
+      if (extra_bufs[i]) { FreePool(extra_bufs[i]); extra_bufs[i] = NULL; extra_szs[i] = 0u; }
+      est = read_file(root, k_pkg_files[i].p2, &extra_bufs[i], &extra_szs[i]);
+    }
+    if (!EFI_ERROR(est) && extra_bufs[i] && extra_szs[i] > 0u) {
+      for (UINTN k = 0u; k < 8u; ++k) extras[extra_n].name8[k] = k_pkg_files[i].name8[k];
+      for (UINTN k = 0u; k < 3u; ++k) extras[extra_n].ext3[k] = k_pkg_files[i].ext3[k];
+      extras[extra_n].data = (const UINT8 *)extra_bufs[i];
+      extras[extra_n].size = extra_szs[i];
+      extra_n++;
+    } else if (extra_bufs[i]) {
+      FreePool(extra_bufs[i]);
+      extra_bufs[i] = NULL;
+      extra_szs[i] = 0u;
+    }
+  }
+
+  stt = fat32_write_volume_ex(disk, target.media_id, esp_lba, esp_secs, (const UINT8 *)bootx64_buf,
+                              bootx64_sz, (const UINT8 *)kernel_buf, kernel_sz,
+                              (const UINT8 *)&mf, sizeof(mf),
+                              (const UINT8 *)&boot_cfg, sizeof(boot_cfg),
+                              extra_n > 0u ? extras : NULL, extra_n);
+  for (UINTN i = 0u; i < 3u; ++i) {
+    if (extra_bufs[i]) {
+      FreePool(extra_bufs[i]);
+      extra_bufs[i] = NULL;
+    }
+  }
   if (EFI_ERROR(stt)) {
     if (stt == EFI_CRC_ERROR) {
       Print(L"[UEFI] ERRO: chave em CAPYCFG.BIN diverge da chave provisionada.\r\n");

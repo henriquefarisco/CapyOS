@@ -7,7 +7,7 @@
 #include "memory/vmm.h"
 
 #define PROCESS_MAX 128
-#define PROCESS_FD_MAX 32
+#define PROCESS_FD_MAX 128
 #define PROCESS_NAME_MAX 64
 #define PROCESS_ARG_MAX 256
 
@@ -38,10 +38,12 @@ enum process_state {
  * directional FDs to the same pipe id. */
 #define FD_PIPE_FLAG_READ  0x1u
 #define FD_PIPE_FLAG_WRITE 0x2u
+#define FD_FLAG_CLOEXEC    0x80000000u
 
 struct file_descriptor {
   int type;
   uint32_t flags;
+  uint32_t fd_gen;
   uint64_t offset;
   void *private_data;
 };
@@ -53,6 +55,8 @@ struct process {
   enum process_state state;
   struct vmm_address_space *address_space;
   struct task *main_thread;
+  uint32_t thread_count;
+  struct task *extra_threads;
   struct file_descriptor fds[PROCESS_FD_MAX];
   uint32_t uid;
   uint32_t gid;
@@ -64,6 +68,7 @@ struct process {
   uint64_t stack_top;
   uint64_t mmap_next;
   uint32_t container_id;
+  char cwd[PROCESS_ARG_MAX];
   /* Process-tree linkage (M4 phase 6.5).
    *
    *   parent       : back-pointer to the parent process. NULL when
@@ -135,6 +140,12 @@ int process_exec(struct process *proc, const char *path, const char **argv);
  *     into its `context`. */
 int process_exec_replace(struct process *proc, const uint8_t *data,
                          size_t size);
+struct elf_reader;
+struct elf_argv_image;
+int process_exec_replace_stream(struct process *proc,
+                                const struct elf_reader *reader,
+                                const struct elf_argv_image *args);
+void process_close_cloexec_fds(struct process *proc);
 void process_exit(int code) __attribute__((noreturn));
 int process_wait(uint32_t pid, int *status);
 struct process *process_current(void);

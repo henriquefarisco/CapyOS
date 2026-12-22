@@ -82,6 +82,44 @@ int net_stack_driver_poll_frame(const struct net_nic_probe *nic, uint8_t *out,
   return 0;
 }
 
+uint8_t *net_stack_driver_tx_acquire(const struct net_nic_probe *nic,
+                                     uint16_t len) {
+  if (!nic || len == 0u) return NULL;
+  if (nic->kind == NET_NIC_KIND_E1000) return e1000_tx_acquire(len);
+  if (nic->kind == NET_NIC_KIND_VIRTIO_NET) return virtio_net_tx_acquire(len);
+  if (nic->kind == NET_NIC_KIND_HYPERV_NETVSC)
+    return netvsc_vmbus_tx_acquire(len);
+  return NULL;
+}
+
+int net_stack_driver_tx_commit(const struct net_nic_probe *nic, uint16_t len) {
+  if (!nic || len == 0u) return -1;
+  if (nic->kind == NET_NIC_KIND_E1000) return e1000_tx_commit(len);
+  if (nic->kind == NET_NIC_KIND_VIRTIO_NET) return virtio_net_tx_commit(len);
+  if (nic->kind == NET_NIC_KIND_HYPERV_NETVSC)
+    return netvsc_vmbus_tx_commit(len);
+  return -1;
+}
+
+int net_stack_driver_rx_peek(const struct net_nic_probe *nic,
+                             const uint8_t **out_frame, uint16_t *out_len) {
+  if (!nic || !out_frame || !out_len) return -1;
+  if (nic->kind == NET_NIC_KIND_E1000)
+    return e1000_rx_peek(out_frame, out_len);
+  if (nic->kind == NET_NIC_KIND_VIRTIO_NET)
+    return virtio_net_rx_peek(out_frame, out_len);
+  if (nic->kind == NET_NIC_KIND_HYPERV_NETVSC)
+    return netvsc_vmbus_rx_peek(out_frame, out_len);
+  return -99;
+}
+
+void net_stack_driver_rx_release(const struct net_nic_probe *nic) {
+  if (!nic) return;
+  if (nic->kind == NET_NIC_KIND_E1000) e1000_rx_release();
+  else if (nic->kind == NET_NIC_KIND_VIRTIO_NET) virtio_net_rx_release();
+  else if (nic->kind == NET_NIC_KIND_HYPERV_NETVSC) netvsc_vmbus_rx_release();
+}
+
 int net_stack_driver_init_runtime(const struct net_nic_probe *nic,
                                   uint8_t mac[6]) {
   if (!nic || !mac) {

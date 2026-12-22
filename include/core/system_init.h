@@ -36,6 +36,19 @@ struct system_settings {
      * editando /system/config.ini). Vazio (== '\0') reverte ao
      * default em runtime. */
     char browser_homepage[SYSTEM_BROWSER_HOMEPAGE_MAX];
+    char wallpaper[16];
+    uint32_t accent_color;
+    uint8_t reduce_transparency;
+    uint8_t reduce_motion;
+    uint8_t max_performance;
+    uint8_t shell_mode;
+    uint8_t brightness_pct;
+    uint8_t volume_pct;
+    uint8_t dark_mode;
+    uint8_t dock_magnification;
+    uint16_t display_width;
+    uint16_t display_height;
+    uint8_t dock_pins[12];
 };
 
 struct system_runtime_platform {

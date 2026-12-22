@@ -243,4 +243,14 @@ int capyfs_migrate_v2_to_v3(struct block_device *src_v2_dev,
                             struct block_device *dst_v3_dev,
                             struct capyfs_migrate_report *out_report);
 
+struct capyfs_v3_extent_cache_stats {
+    uint64_t hits;
+    uint64_t misses;
+    uint64_t prefetches;
+    uint64_t invalidations;
+};
+
+void capyfs_v3_extent_cache_stats(struct capyfs_v3_extent_cache_stats *out);
+void capyfs_v3_extent_cache_reset_stats(void);
+
 #endif /* CAPYFS_V3_H */

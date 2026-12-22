@@ -67,6 +67,12 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Allow reprovision of existing image (WARNING: rewrites GPT/ESP/BOOT)",
     )
+    ap.add_argument(
+        "--extra-esp-file",
+        action="append",
+        default=[],
+        help="Optional 8.3 NAME=PATH file placed under /BOOT/ in ESP (repeatable)",
+    )
     ap.add_argument("--confirm", action="store_true", help="Actually perform actions")
     return ap.parse_args()
 

@@ -1,5 +1,7 @@
 #include "kernel/elf_loader.h"
 #include "kernel/elf_bounds.h"
+#include "kernel/elf_stream.h"
+#include "memory/vmm_protect.h"
 #include "memory/pmm.h"
 #include "memory/kmem.h"
 #include "fs/vfs.h"
@@ -115,6 +117,13 @@ static int elf_load_segments(struct vmm_address_space *as, const uint8_t *data,
      * far below UINT64_MAX, so the rounding cannot overflow once this passes. */
     if (!elf_vaddr_in_user_range(phdr->p_vaddr, phdr->p_memsz, VMM_USER_TOP))
       return -1;
+    /* P02: enforce W^X and forbid overlap with kernel/MMIO range. */
+    if ((phdr->p_flags & (PF_W | PF_X)) == (PF_W | PF_X)) return -1;
+    if (phdr->p_memsz > 0u &&
+        !vmm_low_range_allowed_user(phdr->p_vaddr,
+                                    phdr->p_vaddr + phdr->p_memsz)) {
+      return -1;
+    }
 
     uint64_t vaddr_start = phdr->p_vaddr & ~(VMM_PAGE_SIZE - 1);
     uint64_t vaddr_end = (phdr->p_vaddr + phdr->p_memsz + VMM_PAGE_SIZE - 1) &
@@ -200,74 +209,12 @@ int elf_load(struct vmm_address_space *as, const uint8_t *data, size_t size,
 
 int elf_load_into_process_with_progress(struct process *proc, const uint8_t *data,
                                         size_t size, void (*progress)(void)) {
-  if (!proc || !data) return -1;
-  if (!proc->address_space) return -1;
-
-  struct elf_load_result result;
-  int r = elf_load_segments(proc->address_space, data, size, &result, progress);
-  if (r != 0 || !result.success) return -1;
-
-  proc->brk = result.brk;
-  proc->heap_start = result.brk;
-
-  /* Eagerly map the top 16 pages of the user stack so the very
-   * first user-mode reference to RSP just works without going
-   * through the page-fault path. This preserves the phase 5e/5f
-   * smoke behaviour bit-for-bit. */
-  uint64_t stack_phys = pmm_alloc_pages(ELF_USER_STACK_EAGER_PAGES);
-  if (!stack_phys) return -1;
-  uint64_t stack_base = VMM_USER_STACK -
-      (uint64_t)ELF_USER_STACK_EAGER_PAGES * VMM_PAGE_SIZE;
-  if (vmm_map_range(proc->address_space, stack_base, stack_phys,
-                    ELF_USER_STACK_EAGER_PAGES,
-                    VMM_PAGE_USER | VMM_PAGE_WRITE | VMM_PAGE_NX) != 0) {
-    /* vmm_map_range can fail after a prefix was installed. Remove every
-     * possible leaf before returning the contiguous physical allocation. */
-    vmm_unmap_range(proc->address_space, stack_base,
-                    ELF_USER_STACK_EAGER_PAGES);
-    pmm_free_pages(stack_phys, ELF_USER_STACK_EAGER_PAGES);
-    return -1;
-  }
-  proc->stack_top = VMM_USER_STACK;
-
-  /* Phase 7b: register the next 240 pages BELOW the eager mapping as
-   * an anonymous demand-paged region. A user that grows its stack
-   * past the initial 16 pages will fault on the first byte of the
-   * 17th page; arch_fault_classify returns ARCH_FAULT_RECOVERABLE
-   * for the user #PF P=0; vmm_handle_page_fault finds this region,
-   * allocates+zeros a fresh frame, and maps it. The user resumes
-   * without observing the fault. Total stack budget is 256 pages
-   * (1 MiB), which matches the per-process default expectation
-   * documented elsewhere in the tree. The eager region above and
-   * this expansion region do not overlap; the registration is
-   * therefore guaranteed to succeed under normal kmalloc pressure.
-   *
-   * Registration is part of the executable-load contract. Silently falling
-   * back to 64 KiB makes stack-heavy TLS/parser paths die nondeterministically;
-   * fail the load so the caller can tear the incomplete process down. */
-  const size_t stack_expansion_pages =
-      ELF_USER_STACK_TOTAL_PAGES - ELF_USER_STACK_EAGER_PAGES;
-  uint64_t stack_expand_top = stack_base;
-  uint64_t stack_expand_base = stack_expand_top -
-      (uint64_t)stack_expansion_pages * VMM_PAGE_SIZE;
-  if (vmm_register_anon_region(proc->address_space, stack_expand_base,
-                               stack_expansion_pages,
-                               VMM_PAGE_USER | VMM_PAGE_WRITE |
-                                   VMM_PAGE_NX) != 0) {
-    vmm_unmap_range(proc->address_space, stack_base,
-                    ELF_USER_STACK_EAGER_PAGES);
-    pmm_free_pages(stack_phys, ELF_USER_STACK_EAGER_PAGES);
-    return -1;
-  }
-
-  if (proc->main_thread) {
-    proc->main_thread->context.rip = result.entry_point;
-    proc->main_thread->context.rsp = elf_initial_user_rsp(proc->stack_top);
-    proc->main_thread->cr3 = proc->address_space->pml4_phys;
-    proc->main_thread->context.cr3 = proc->address_space->pml4_phys;
-  }
-
-  return 0;
+  struct elf_mem_reader_ctx mc;
+  struct elf_reader reader;
+  if (!proc || !data || !proc->address_space) return -1;
+  elf_reader_mem_init(&reader, &mc, data, size);
+  return elf_load_stream_into_process(proc, &reader, NULL, progress) == 0 ? 0
+                                                                         : -1;
 }
 
 int elf_load_into_process(struct process *proc, const uint8_t *data,
@@ -276,28 +223,5 @@ int elf_load_into_process(struct process *proc, const uint8_t *data,
 }
 
 int elf_load_from_file(struct process *proc, const char *path) {
-  if (!proc || !path) return -1;
-
-  struct file *f = vfs_open(path, VFS_OPEN_READ);
-  if (!f) return -1;
-
-  struct vfs_stat st;
-  if (vfs_stat_path(path, &st) != 0) { vfs_close(f); return -1; }
-
-  size_t fsize = st.size;
-  if (fsize < sizeof(struct elf64_header) || fsize > 16 * 1024 * 1024) {
-    vfs_close(f);
-    return -1;
-  }
-
-  uint8_t *buf = (uint8_t *)kmalloc(fsize);
-  if (!buf) { vfs_close(f); return -1; }
-
-  long rd = vfs_read(f, buf, fsize);
-  vfs_close(f);
-  if (rd < 0 || (size_t)rd != fsize) { kfree(buf); return -1; }
-
-  int r = elf_load_into_process(proc, buf, fsize);
-  kfree(buf);
-  return r;
+  return elf_load_from_file_argv(proc, path, NULL, 0u, NULL, 0u);
 }

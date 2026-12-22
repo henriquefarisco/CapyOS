@@ -67,7 +67,7 @@ CapyUI `desktop.c` (que renderiza `<home>/Desktop` no wallpaper) e a
 - **CapyUI** `2.13.1 -> 2.19.0` (ABI `capy-ui-widget` v2.13 -> v2.19;
   display-list **schema 7 inalterado**, os minors 2.14-2.19 sao aditivos
   no estado dos advanced widgets): propagado na matriz, STATUS, pins e
-  `.windsurf`.
+  governança do repositório.
 - **Pins do CapyOS core** nos 6 sisters (`docs/compatibility.md` + READMEs
   + guias): `alpha.260 -> alpha.261`.
 - Demais sisters sem mudanca de versao: CapyAgent/CapyBrowser/CapyCodecs

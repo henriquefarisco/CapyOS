@@ -5,7 +5,7 @@
 #include "fs/capyfs.h"
 
 #define UPDATE_CACHE_PART_BYTES (2u * 1024u * 1024u)
-#define UPDATE_CACHE_MAX_PARTS 4u
+#define UPDATE_CACHE_MAX_PARTS 32u
 #define UPDATE_CACHE_DESCRIPTOR_BYTES 20u
 /* Existing CapyFS v2: twelve direct blocks and one indirect block. */
 #define UPDATE_CACHE_SINGLE_BYTES ((12u + CAPYFS_BLOCK_SIZE / sizeof(uint32_t)) * CAPYFS_BLOCK_SIZE)

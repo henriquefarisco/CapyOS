@@ -13,7 +13,9 @@ enum gpu_driver_type {
   GPU_DRIVER_NONE = 0,
   GPU_DRIVER_UEFI_GOP,
   GPU_DRIVER_NOUVEAU,
-  GPU_DRIVER_GENERIC_VBE
+  GPU_DRIVER_GENERIC_VBE,
+  GPU_DRIVER_VIRTIO_2D,
+  GPU_DRIVER_VMWARE_SVGA
 };
 
 struct gpu_mode {
@@ -50,6 +52,9 @@ int gpu_set_mode(uint32_t width, uint32_t height, uint32_t bpp);
 void gpu_get_info(struct gpu_info *out);
 uint32_t *gpu_get_framebuffer(void);
 int gpu_is_nvidia(void);
+int gpu_bochs_vbe_available(void);
+int gpu_bochs_vbe_set_mode(uint32_t width, uint32_t height,
+                           uint32_t **out_fb, uint32_t *out_pitch);
 const char *gpu_driver_name(void);
 
 #endif /* DRIVERS_GPU_CORE_H */

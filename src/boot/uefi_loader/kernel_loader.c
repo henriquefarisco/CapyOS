@@ -359,8 +359,10 @@ EFI_STATUS load_kernel_from_reader(EFI_SYSTEM_TABLE *st,
     return read_st;
   }
 
-  Print(L"[UEFI] Kernel plan: link=0x%lx span=0x%lx pages=%lu load=0x%lx\r\n",
-        plan.link_base, (UINT64)plan.span, (UINT64)plan.pages, load_base);
+  if (!g_uefi_quiet_boot) {
+    Print(L"[UEFI] Kernel plan: link=0x%lx span=0x%lx pages=%lu load=0x%lx\r\n",
+          plan.link_base, (UINT64)plan.span, (UINT64)plan.pages, load_base);
+  }
 
   for (UINT16 i = 0; i < eh.e_phnum; ++i) {
     const Elf64_Phdr *ph = &phdrs[i];
@@ -368,8 +370,10 @@ EFI_STATUS load_kernel_from_reader(EFI_SYSTEM_TABLE *st,
       continue;
     }
     EFI_PHYSICAL_ADDRESS dst_pa = load_base + (ph->p_paddr - plan.link_base);
-    Print(L"[UEFI] Copiando seg %u dst=0x%lx fsz=0x%lx msz=0x%lx\r\n",
-          (UINT32)i, (UINT64)dst_pa, (UINT64)ph->p_filesz, (UINT64)ph->p_memsz);
+    if (!g_uefi_quiet_boot) {
+      Print(L"[UEFI] Copiando seg %u dst=0x%lx fsz=0x%lx msz=0x%lx\r\n",
+            (UINT32)i, (UINT64)dst_pa, (UINT64)ph->p_filesz, (UINT64)ph->p_memsz);
+    }
     if (ph->p_filesz != 0) {
       read_st =
           reader(ctx, ph->p_offset, (VOID *)(UINTN)dst_pa, (UINTN)ph->p_filesz);
@@ -395,7 +399,9 @@ EFI_STATUS load_kernel_from_reader(EFI_SYSTEM_TABLE *st,
   }
 
   *entry_out = load_base + (plan.entry - plan.link_base);
-  Print(L"[UEFI] Kernel carregado @ 0x%lx\r\n", (UINT64)*entry_out);
+  if (!g_uefi_quiet_boot) {
+    Print(L"[UEFI] Kernel carregado @ 0x%lx\r\n", (UINT64)*entry_out);
+  }
   return EFI_SUCCESS;
 }
 
@@ -506,8 +512,10 @@ EFI_STATUS load_kernel_from_buffer(EFI_SYSTEM_TABLE *st, VOID *kernel_buf,
     return alloc_st;
   }
 
-  Print(L"[UEFI] Kernel plan: link=0x%lx span=0x%lx pages=%lu load=0x%lx\r\n",
-        link_base, (UINT64)span, (UINT64)pages, load_base);
+  if (!g_uefi_quiet_boot) {
+    Print(L"[UEFI] Kernel plan: link=0x%lx span=0x%lx pages=%lu load=0x%lx\r\n",
+          link_base, (UINT64)span, (UINT64)pages, load_base);
+  }
   /* IMPORTANTE: NAO zerar o span inteiro com kernel_zero_bytes().
    * O span pode atingir ~20MB (kheap estatico de 16MB no .bss) e algumas
    * implementacoes UEFI (VMware) reservam paginas internas dentro da regiao
@@ -527,9 +535,11 @@ EFI_STATUS load_kernel_from_buffer(EFI_SYSTEM_TABLE *st, VOID *kernel_buf,
       return EFI_LOAD_ERROR;
     }
     EFI_PHYSICAL_ADDRESS dst_pa = load_base + (ph->p_paddr - link_base);
-    Print(L"[UEFI] Copiando seg %u src=0x%lx dst=0x%lx fsz=0x%lx msz=0x%lx\r\n",
-          (UINT32)i, (UINT64)((UINTN)kernel_buf + ph->p_offset), dst_pa,
-          (UINT64)ph->p_filesz, (UINT64)ph->p_memsz);
+    if (!g_uefi_quiet_boot) {
+      Print(L"[UEFI] Copiando seg %u src=0x%lx dst=0x%lx fsz=0x%lx msz=0x%lx\r\n",
+            (UINT32)i, (UINT64)((UINTN)kernel_buf + ph->p_offset), dst_pa,
+            (UINT64)ph->p_filesz, (UINT64)ph->p_memsz);
+    }
     if (ph->p_filesz > 0) {
       const UINT8 *src = (const UINT8 *)kernel_buf + ph->p_offset;
       UINT8 *dst = (UINT8 *)(UINTN)dst_pa;
@@ -564,6 +574,8 @@ EFI_STATUS load_kernel_from_buffer(EFI_SYSTEM_TABLE *st, VOID *kernel_buf,
   }
 
   *entry_out = (EFI_PHYSICAL_ADDRESS)(load_base + (eh->e_entry - link_base));
-  Print(L"[UEFI] Kernel carregado @ 0x%lx\r\n", (UINT64)*entry_out);
+  if (!g_uefi_quiet_boot) {
+    Print(L"[UEFI] Kernel carregado @ 0x%lx\r\n", (UINT64)*entry_out);
+  }
   return EFI_SUCCESS;
 }

@@ -22,7 +22,7 @@
 #define HTTP_MAX_HOST      192
 #define HTTP_MAX_PATH      2048
 #define HTTP_MAX_HEADERS   16
-#define HTTP_MAX_HEADER_VALUE 256
+#define HTTP_MAX_HEADER_VALUE 512
 #define HTTP_RECV_BUF_SIZE 131072
 /* Must cover CAPYPKG_PAYLOAD_MAX so GitHub Release assets that are valid
  * package payloads do not fail inside the HTTP layer before capypkg can

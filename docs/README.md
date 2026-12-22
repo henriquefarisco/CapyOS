@@ -1,17 +1,18 @@
-# Documentacao do CapyOS
+# Documentação do CapyOS
 
-Indice principal da documentacao ativa do projeto.
+Índice principal da documentação ativa do projeto.
 
 Escopo atual:
 
 - nome oficial do sistema: `CapyOS`
-- trilha suportada: `UEFI/GPT/x86_64`
-- caminho validado: provisionamento por script + boot por HDD + login + CLI
+- estágio atual: **alpha (abaixo da `1.0`)** em todos os pacotes, desktop, camada visual e aplicativos
+- trilha suportada: `UEFI/GPT/x86_64` (100% autônomo)
+- caminho validado: provisionamento/ISO UEFI + boot por HDD + login gráfico + desktop **Águas do Brasil** + CLI e persistência
 
 ## Estrutura
 
 - `architecture/system-overview.md`
-  - visao geral da arquitetura atual, boot, storage, drivers e lacunas
+  - visão geral e diagrama Mermaid da arquitetura vigente (SMP, QoS, containers, CapyFS v3, compositor, input ABNT2/UTF-8, rede/TLS, ACPI e repositórios irmãos)
 - `architecture/capyfs-v3-architecture.md`
   - estudo cientifico comparativo (NTFS, APFS, ZFS, Btrfs, XFS, bcachefs) e
     especificacao em disco do CapyFS v3 (`CPY3`): tamanhos de 64 bits, extents,
@@ -151,8 +152,9 @@ Escopo atual:
 - `architecture/monolith-refactor-roadmap.md`
   - roadmap ativo de divisão dos arquivos C de runtime e teste acima de 900 LOC; rastreia splits feitos e pendentes
 - `plans/active/capyos-master-plan.md`
-  - plano-mestre ativo e sequencial do CapyOS, com execução bloqueante da
-    Etapa 1 ate a Etapa 16 (reorganizado por ROI ao usuário desktop comum em 2026-05-15)
+  - plano-mestre ativo e sequencial do CapyOS (autônomo, Etapas 1–17)
+- `plans/etapa-16b-execucao.md`
+  - ficha de execução sequencial da Etapa 16B (`P00–P20`)
 - `plans/STATUS.md`
   - visão executiva da próxima etapa permitida e das etapas bloqueadas
 - `plans/historical/implementation-delivered-through-alpha93.md`

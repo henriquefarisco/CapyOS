@@ -42,6 +42,10 @@ void test_task_create(void) {
   if (found == t) { PASS(); }
   else { FAIL("task not found by pid"); }
 
+  TEST("kernel task stack fits background HTTPS/TLS work");
+  if (t && t->kernel_stack_size >= 65536u) { PASS(); }
+  else { FAIL("kernel stack too small for background HTTPS/TLS call chains"); }
+
   TEST("fresh kernel task stack honors SysV call alignment");
   if (t && (t->context.rsp & 0xFu) == 0u &&
       ((uint64_t *)(uintptr_t)t->context.rsp)[2] ==

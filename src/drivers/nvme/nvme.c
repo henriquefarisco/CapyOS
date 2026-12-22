@@ -1,8 +1,10 @@
 /* NVMe driver implementation for CAPYOS x86_64.
  * Minimal implementation supporting single namespace read/write.
  */
+#include "arch/x86_64/smp.h"
 #include "drivers/nvme.h"
 #include "drivers/nvme/nvme_commands.h"
+#include "drivers/nvme/nvme_queues.h"
 #include "drivers/nvme/nvme_reset.h"
 #include "drivers/pcie.h"
 #include "drivers/storage/block_error.h"
@@ -69,24 +71,16 @@ static inline void mmio_write64(volatile void *addr, uint64_t val) {
   mb();
 }
 
-/* Simple aligned memory allocation (we'll use a static buffer for now) */
-#define NVME_QUEUE_DEPTH 64
-#define NVME_PAGE_SIZE 4096
+/* Static buffers for admin queue + identify (I/O queues live in nvme_queues.c) */
 #define NVME_READY_TIMEOUT_SPINS 5000000
 #define NVME_ADMIN_TIMEOUT_SPINS 20000000
 #define NVME_IO_TIMEOUT_SPINS 20000000
 
-/* Static buffers for queues (page-aligned) */
 static struct nvme_sqe g_admin_sq[NVME_QUEUE_DEPTH]
     __attribute__((aligned(4096)));
 static struct nvme_cqe g_admin_cq[NVME_QUEUE_DEPTH]
     __attribute__((aligned(4096)));
-static struct nvme_sqe g_io_sq[NVME_QUEUE_DEPTH] __attribute__((aligned(4096)));
-static struct nvme_cqe g_io_cq[NVME_QUEUE_DEPTH] __attribute__((aligned(4096)));
 static uint8_t g_identify_buf[4096] __attribute__((aligned(4096)));
-#define NVME_RUN_BUF_BYTES 65536u
-static uint8_t g_io_buffer[NVME_RUN_BUF_BYTES] __attribute__((aligned(4096)));
-static uint64_t g_nvme_prp_list[512] __attribute__((aligned(4096)));
 
 static struct nvme_device g_nvme_dev;
 static int g_nvme_initialized = 0;
@@ -200,7 +194,8 @@ static int nvme_init_controller(struct nvme_device *dev, uint64_t bar_addr) {
   dev->cap_hi = mmio_read32(cap + NVME_CAP + 4);
   uint32_t dstrd = dev->cap_hi & 0xF;
   dev->doorbell_stride = 4u << dstrd;
-  size_t extent = 0x1000u + 3u * dev->doorbell_stride + sizeof(uint32_t);
+  size_t extent = (size_t)nvme_queues_bar0_required_bytes(NVME_MAX_IO_QUEUES,
+                                                         dev->doorbell_stride);
   dev->bar = vmm_map_device(bar_addr, extent);
   if (!dev->bar) {
     klog(KLOG_ERROR, "[nvme] register mapping failed");
@@ -253,10 +248,13 @@ static int nvme_init_controller(struct nvme_device *dev, uint64_t bar_addr) {
   klog(KLOG_INFO, "[nvme] controller enabled");
   dev->next_cid = 1;
   dev->abandoned_cid = 0u;
+  dev->io_queue_count = 1u;
   dev->io_queue_quarantined = 0u;
   dev->flush_indeterminate = 0u;
   dev->io_busy = 0;
   mutex_init(&dev->op_lock);
+  mutex_init(&dev->reset_lock);
+  nvme_queues_init_all();
 
   return 0;
 }
@@ -329,20 +327,20 @@ static int nvme_identify_ns(struct nvme_device *dev, uint32_t nsid) {
 static int nvme_create_io_cq(struct nvme_device *dev, uint16_t qid) {
   struct nvme_sqe cmd;
   struct nvme_cqe cqe;
-
-  dev->io_cq = g_io_cq;
-  dev->io_cq_head = 0;
-  dev->io_cq_phase = 1;
-
-  for (int i = 0; i < NVME_QUEUE_DEPTH; i++) {
-    __builtin_memset(&g_io_cq[i], 0, sizeof(struct nvme_cqe));
+  struct nvme_io_queue_slot *slot = nvme_queues_slot(qid);
+  if (!slot) return -1;
+  __builtin_memset(slot->cq, 0, sizeof(slot->cq));
+  slot->cq_head = 0u;
+  slot->cq_phase = 1u;
+  if (qid == 1u) {
+    dev->io_cq = slot->cq;
+    dev->io_cq_head = 0u;
+    dev->io_cq_phase = 1u;
   }
-
-  if (nvme_build_create_cq_cmd(&cmd, dev->io_cq, qid,
+  if (nvme_build_create_cq_cmd(&cmd, slot->cq, qid,
                                (uint16_t)NVME_QUEUE_DEPTH) != 0) {
     return -1;
   }
-
   return nvme_admin_cmd(dev, &cmd, &cqe);
 }
 
@@ -351,89 +349,90 @@ static int nvme_create_io_sq(struct nvme_device *dev, uint16_t qid,
                              uint16_t cqid) {
   struct nvme_sqe cmd;
   struct nvme_cqe cqe;
-
-  dev->io_sq = g_io_sq;
-  dev->io_sq_tail = 0;
-
-  for (int i = 0; i < NVME_QUEUE_DEPTH; i++) {
-    __builtin_memset(&g_io_sq[i], 0, sizeof(struct nvme_sqe));
+  struct nvme_io_queue_slot *slot = nvme_queues_slot(qid);
+  if (!slot) return -1;
+  __builtin_memset(slot->sq, 0, sizeof(slot->sq));
+  slot->sq_tail = 0u;
+  if (qid == 1u) {
+    dev->io_sq = slot->sq;
+    dev->io_sq_tail = 0u;
   }
-
-  if (nvme_build_create_sq_cmd(&cmd, dev->io_sq, qid,
+  if (nvme_build_create_sq_cmd(&cmd, slot->sq, qid,
                                (uint16_t)NVME_QUEUE_DEPTH, cqid) != 0) {
     return -1;
   }
-
   return nvme_admin_cmd(dev, &cmd, &cqe);
 }
 
-/* Submit I/O command and wait. Returns the classifier; the legacy
- * `nvme_io_cmd` wrapper collapses to 0/-1 for callers that have
- * not been ported to the extended ABI yet. */
-static enum block_io_error_class nvme_io_cmd_classified(
-    struct nvme_device *dev, struct nvme_sqe *cmd, struct nvme_cqe *cqe) {
-  uint16_t expected_cid;
-  if (!dev || !cmd || dev->io_queue_quarantined ||
-      __sync_lock_test_and_set(&dev->io_busy, 1))
+static uint32_t nvme_negotiate_io_queues(struct nvme_device *dev) {
+  struct nvme_sqe cmd;
+  struct nvme_cqe cqe;
+  uint32_t cpus = smp_online_count();
+  uint32_t want = cpus > NVME_MAX_IO_QUEUES ? NVME_MAX_IO_QUEUES
+                                            : (cpus ? cpus : 1u);
+  if (want <= 1u) return 1u;
+  if (nvme_build_set_features_num_queues_cmd(&cmd, (uint16_t)(want - 1u),
+                                             (uint16_t)(want - 1u)) != 0 ||
+      nvme_admin_cmd(dev, &cmd, &cqe) != 0) {
+    return 1u;
+  }
+  uint16_t gsq = 1u, gcq = 1u;
+  nvme_parse_num_queues_completion(cqe.result, &gsq, &gcq);
+  return nvme_queues_clamp_count(want, gsq, gcq);
+}
+
+static enum block_io_error_class nvme_queue_cmd_classified(
+    struct nvme_device *dev, struct nvme_io_queue_slot *slot,
+    struct nvme_sqe *cmd, struct nvme_cqe *cqe) {
+  if (!dev || !slot || !cmd || dev->io_queue_quarantined || slot->quarantined) {
     return BLOCK_IO_ERR_PERMANENT;
-  expected_cid = dev->next_cid++;
+  }
+  uint16_t expected_cid = slot->next_cid++;
   cmd->cid = expected_cid;
 
-  dev->io_sq[dev->io_sq_tail] = *cmd;
-  dev->io_sq_tail = (dev->io_sq_tail + 1) % NVME_QUEUE_DEPTH;
+  slot->sq[slot->sq_tail] = *cmd;
+  slot->sq_tail = (uint16_t)((slot->sq_tail + 1u) % NVME_QUEUE_DEPTH);
   mb();
-
-  nvme_ring_sq_doorbell(dev, 1, dev->io_sq_tail);
+  nvme_ring_sq_doorbell(dev, slot->qid, slot->sq_tail);
 
   for (int i = 0; i < NVME_IO_TIMEOUT_SPINS; i++) {
-    volatile struct nvme_cqe *entry = &dev->io_cq[dev->io_cq_head];
+    volatile struct nvme_cqe *entry = &slot->cq[slot->cq_head];
     uint16_t status = entry->status;
     int phase = status & 1;
 
-    if (phase == dev->io_cq_phase) {
+    if (phase == slot->cq_phase) {
       mb();
-      if (!nvme_io_completion_matches(expected_cid, 1u, entry->cid,
+      if (!nvme_io_completion_matches(expected_cid, slot->qid, entry->cid,
                                       entry->sq_id)) {
+        slot->quarantined = 1u;
+        slot->abandoned_cid = expected_cid;
         dev->io_queue_quarantined = 1u;
         dev->abandoned_cid = expected_cid;
-        if (cmd->opcode == NVME_CMD_FLUSH)
-          dev->flush_indeterminate = 1u;
-        __sync_lock_release(&dev->io_busy);
+        if (cmd->opcode == NVME_CMD_FLUSH) dev->flush_indeterminate = 1u;
         return BLOCK_IO_ERR_TIMEOUT;
       }
-      if (cqe)
-        *cqe = *entry;
-
-      dev->io_cq_head = (dev->io_cq_head + 1) % NVME_QUEUE_DEPTH;
-      if (dev->io_cq_head == 0) {
-        dev->io_cq_phase ^= 1;
-      }
-      nvme_ring_cq_doorbell(dev, 1, dev->io_cq_head);
+      if (cqe) *cqe = *entry;
+      slot->cq_head = (uint16_t)((slot->cq_head + 1u) % NVME_QUEUE_DEPTH);
+      if (slot->cq_head == 0u) slot->cq_phase ^= 1u;
+      nvme_ring_cq_doorbell(dev, slot->qid, slot->cq_head);
 
       enum block_io_error_class cls =
           block_io_classify_nvme(status, /*timed_out=*/0);
-      if (cls != BLOCK_IO_OK) {
-        uint16_t sc = (status >> 1) & 0x7FF;
-        klog(KLOG_WARN, "[nvme] I/O cmd failed");
-        klog(KLOG_WARN, block_io_error_class_name(cls));
-        klog_hex(KLOG_WARN, "[nvme] I/O cmd sc=", sc);
+      if (cls == BLOCK_IO_OK) {
+        slot->ops_completed++;
+      } else {
+        klog_hex(KLOG_WARN, "[nvme] I/O cmd sc=", (status >> 1) & 0x7FFu);
       }
-      __sync_lock_release(&dev->io_busy);
       return cls;
     }
     nvme_poll_pause(i);
   }
-
-  {
-    enum block_io_error_class cls =
-        block_io_classify_nvme(0, /*timed_out=*/1);
-    klog(KLOG_WARN, "[nvme] I/O cmd timeout");
-    klog(KLOG_WARN, block_io_error_class_name(cls));
-    dev->io_queue_quarantined = 1u;
-    dev->abandoned_cid = expected_cid;
-    __sync_lock_release(&dev->io_busy);
-    return cls;
-  }
+  klog(KLOG_WARN, "[nvme] I/O cmd timeout");
+  slot->quarantined = 1u;
+  slot->abandoned_cid = expected_cid;
+  dev->io_queue_quarantined = 1u;
+  dev->abandoned_cid = expected_cid;
+  return block_io_classify_nvme(0, /*timed_out=*/1);
 }
 
 static uint32_t nvme_run_max_blocks(const struct nvme_device *dev);
@@ -499,41 +498,27 @@ static void nvme_smoke_signal_ok(void) {
   }
 }
 
-static int nvme_operation_begin(struct nvme_device *dev) {
-  if (!dev || dev->io_queue_quarantined)
-    return 0;
-  mutex_lock(&dev->op_lock);
-  if (dev->io_queue_quarantined) {
-    mutex_unlock(&dev->op_lock);
-    return 0;
+static struct nvme_io_queue_slot *nvme_acquire_current_queue(
+    struct nvme_device *dev) {
+  if (!dev || dev->io_queue_quarantined) return NULL;
+  struct cpu_info *ci = smp_current_cpu();
+  uint32_t cpu_idx = ci ? ci->cpu_index : 0u;
+  uint16_t qid = nvme_queues_select_qid(cpu_idx, dev->io_queue_count);
+  struct nvme_io_queue_slot *slot = nvme_queues_slot(qid);
+  if (!slot) slot = nvme_queues_slot(1u);
+  if (!slot || slot->quarantined) return NULL;
+  mutex_lock(&slot->lock);
+  if (dev->io_queue_quarantined || slot->quarantined) {
+    mutex_unlock(&slot->lock);
+    return NULL;
   }
-  return 1;
-}
-
-static void nvme_operation_end(struct nvme_device *dev) {
-  if (dev)
-    mutex_unlock(&dev->op_lock);
+  return slot;
 }
 
 static uint32_t nvme_run_max_blocks(const struct nvme_device *dev) {
   uint32_t bs = (dev && dev->block_size) ? dev->block_size : 512u;
   uint32_t max_b = NVME_RUN_BUF_BYTES / bs;
   return max_b ? (max_b > 128u ? 128u : max_b) : 1u;
-}
-
-static void nvme_prepare_prp(uint32_t bytes, uint64_t *prp1, uint64_t *prp2) {
-  uint64_t base = (uint64_t)(uintptr_t)g_io_buffer;
-  uint32_t pages = (bytes + NVME_PAGE_SIZE - 1u) / NVME_PAGE_SIZE;
-  *prp1 = base;
-  if (pages <= 1u) {
-    *prp2 = 0u;
-  } else if (pages == 2u) {
-    *prp2 = base + NVME_PAGE_SIZE;
-  } else {
-    for (uint32_t p = 1u; p < pages; ++p)
-      g_nvme_prp_list[p - 1u] = base + (uint64_t)p * NVME_PAGE_SIZE;
-    *prp2 = (uint64_t)(uintptr_t)g_nvme_prp_list;
-  }
 }
 
 static enum block_io_error_class nvme_rw_run_ex(struct nvme_device *dev,
@@ -543,30 +528,29 @@ static enum block_io_error_class nvme_rw_run_ex(struct nvme_device *dev,
   struct nvme_sqe cmd;
   struct nvme_cqe cqe;
   enum block_io_error_class cls;
+  struct nvme_io_queue_slot *slot;
   uint64_t prp1 = 0u, prp2 = 0u;
   uint32_t bytes;
   if (!dev || !rw_buf || dev->io_queue_quarantined || !blocks ||
       blocks > nvme_run_max_blocks(dev) ||
       (uint64_t)block_no + blocks > dev->lba_count)
     return BLOCK_IO_ERR_PERMANENT;
-  if (!nvme_operation_begin(dev))
-    return BLOCK_IO_ERR_PERMANENT;
+  slot = nvme_acquire_current_queue(dev);
+  if (!slot) return BLOCK_IO_ERR_PERMANENT;
   bytes = blocks * dev->block_size;
-  if (opcode == NVME_CMD_WRITE)
-    nvme_copy_bytes(g_io_buffer, rw_buf, bytes);
-  nvme_prepare_prp(bytes, &prp1, &prp2);
+  if (opcode == NVME_CMD_WRITE) nvme_copy_bytes(slot->bounce, rw_buf, bytes);
+  nvme_queues_prepare_prp(slot, bytes, &prp1, &prp2);
   if (nvme_build_rw_run_cmd(&cmd, opcode, dev->nsid, (uint64_t)block_no,
                             blocks, prp1, prp2) != 0) {
-    nvme_operation_end(dev);
+    mutex_unlock(&slot->lock);
     return BLOCK_IO_ERR_PERMANENT;
   }
-  cls = nvme_io_cmd_classified(dev, &cmd, &cqe);
+  cls = nvme_queue_cmd_classified(dev, slot, &cmd, &cqe);
   if (cls == BLOCK_IO_OK) {
-    if (opcode == NVME_CMD_READ)
-      nvme_copy_bytes(rw_buf, g_io_buffer, bytes);
+    if (opcode == NVME_CMD_READ) nvme_copy_bytes(rw_buf, slot->bounce, bytes);
     nvme_smoke_signal_ok();
   }
-  nvme_operation_end(dev);
+  mutex_unlock(&slot->lock);
   return cls;
 }
 
@@ -602,18 +586,19 @@ static enum block_io_error_class nvme_block_flush_ex(void *opaque) {
   struct nvme_device *dev = (struct nvme_device *)opaque;
   struct nvme_sqe cmd;
   enum block_io_error_class cls;
+  struct nvme_io_queue_slot *slot;
   if (!dev || dev->nsid == 0u || dev->io_queue_quarantined)
     return BLOCK_IO_ERR_PERMANENT;
-  if (!nvme_operation_begin(dev))
-    return BLOCK_IO_ERR_PERMANENT;
+  slot = nvme_acquire_current_queue(dev);
+  if (!slot) return BLOCK_IO_ERR_PERMANENT;
   if (nvme_build_flush_cmd(&cmd, dev->nsid) != 0) {
-    nvme_operation_end(dev);
+    mutex_unlock(&slot->lock);
     return BLOCK_IO_ERR_PERMANENT;
   }
-  cls = nvme_io_cmd_classified(dev, &cmd, NULL);
+  cls = nvme_queue_cmd_classified(dev, slot, &cmd, NULL);
   if (cls == BLOCK_IO_ERR_TIMEOUT || dev->io_queue_quarantined)
     dev->flush_indeterminate = 1u;
-  nvme_operation_end(dev);
+  mutex_unlock(&slot->lock);
   return cls;
 }
 
@@ -721,6 +706,7 @@ static int nvme_controller_reset(struct nvme_device *dev) {
   /* Reprime queue tracking through the pure helper so the host
    * tests can observe the exact baseline the controller expects
    * after the CC.EN toggle (heads/tails=0, phases=1). */
+  nvme_queues_reset_state();
   nvme_reset_reprime_queue_state(&qs);
   dev->admin_sq_tail = qs.admin_sq_tail;
   dev->admin_cq_head = qs.admin_cq_head;
@@ -728,12 +714,7 @@ static int nvme_controller_reset(struct nvme_device *dev) {
   dev->io_sq_tail = qs.io_sq_tail;
   dev->io_cq_head = qs.io_cq_head;
   dev->io_cq_phase = qs.io_cq_phase;
-  /* alpha.252 audit fix BUG #2: recreate I/O queues via the pure
-   * planner so the order (CQ first, then SQ) is locked by host
-   * tests in tests/drivers/test_nvme_controller_reset.c. The
-   * controller validates the target CQ id during Create I/O SQ;
-   * inverting the order would burn the retry budget on every
-   * timeout-triggered reset. */
+  dev->io_queue_count = nvme_negotiate_io_queues(dev);
   for (;;) {
     enum nvme_reset_admin_action action =
         nvme_reset_next_admin_action(&progress);
@@ -758,11 +739,17 @@ static int nvme_controller_reset(struct nvme_device *dev) {
       progress.io_sq_recreated = 1u;
       continue;
     }
-    /* Unreachable: the planner enum is closed. Treat as failure to
-     * stop the loop should a new action be added without wiring. */
     klog(KLOG_ERROR,
          "[nvme] controller reset: unknown admin action from planner");
     return -1;
+  }
+  for (uint32_t q = 2u; q <= dev->io_queue_count && q <= NVME_MAX_IO_QUEUES;
+       ++q) {
+    if (nvme_create_io_cq(dev, (uint16_t)q) != 0 ||
+        nvme_create_io_sq(dev, (uint16_t)q, (uint16_t)q) != 0) {
+      dev->io_queue_count = q - 1u;
+      break;
+    }
   }
   klog(KLOG_INFO, "[nvme] controller reset ok (I/O queues restored)");
   return 0;
@@ -771,14 +758,24 @@ static int nvme_controller_reset(struct nvme_device *dev) {
 static int nvme_reset_op(void *opaque) {
   struct nvme_device *dev = (struct nvme_device *)opaque;
   int rc;
-  if (!dev || dev->flush_indeterminate || !mutex_trylock(&dev->op_lock))
+  if (!dev || dev->flush_indeterminate || !mutex_trylock(&dev->reset_lock))
     return -1;
+  dev->io_queue_quarantined = 1u;
+  mb();
+  for (uint16_t q = 1u; q <= NVME_MAX_IO_QUEUES; ++q) {
+    struct nvme_io_queue_slot *s = nvme_queues_slot(q);
+    if (s) mutex_lock(&s->lock);
+  }
   rc = nvme_controller_reset(dev);
   if (rc == 0) {
     dev->io_queue_quarantined = 0u;
     dev->abandoned_cid = 0u;
   }
-  mutex_unlock(&dev->op_lock);
+  for (uint16_t q = NVME_MAX_IO_QUEUES; q >= 1u; --q) {
+    struct nvme_io_queue_slot *s = nvme_queues_slot(q);
+    if (s) mutex_unlock(&s->lock);
+  }
+  mutex_unlock(&dev->reset_lock);
   return rc;
 }
 
@@ -846,17 +843,22 @@ int nvme_init(void) {
     return -1;
   }
 
-  /* Create I/O queues */
-  if (nvme_create_io_cq(&g_nvme_dev, 1) != 0) {
-    klog(KLOG_ERROR, "[nvme] failed to create I/O CQ");
+  /* Negotiate and create per-CPU I/O queues (fallback cleanly to 1 queue). */
+  g_nvme_dev.io_queue_count = nvme_negotiate_io_queues(&g_nvme_dev);
+  if (nvme_create_io_cq(&g_nvme_dev, 1) != 0 ||
+      nvme_create_io_sq(&g_nvme_dev, 1, 1) != 0) {
+    klog(KLOG_ERROR, "[nvme] failed to create primary I/O queue");
     return -1;
   }
-  if (nvme_create_io_sq(&g_nvme_dev, 1, 1) != 0) {
-    klog(KLOG_ERROR, "[nvme] failed to create I/O SQ");
-    return -1;
+  for (uint32_t q = 2u;
+       q <= g_nvme_dev.io_queue_count && q <= NVME_MAX_IO_QUEUES; ++q) {
+    if (nvme_create_io_cq(&g_nvme_dev, (uint16_t)q) != 0 ||
+        nvme_create_io_sq(&g_nvme_dev, (uint16_t)q, (uint16_t)q) != 0) {
+      g_nvme_dev.io_queue_count = q - 1u;
+      break;
+    }
   }
-
-  klog(KLOG_INFO, "[nvme] I/O queues created");
+  klog_hex(KLOG_INFO, "[nvme] I/O queues active=", g_nvme_dev.io_queue_count);
 
   /* Setup block device */
   nvme_block_ops.read_run_max = nvme_run_max_blocks(&g_nvme_dev);

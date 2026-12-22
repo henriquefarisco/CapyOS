@@ -250,6 +250,15 @@ void boot_ui_splash_end(void) {
   g_splash_active = 0;
 }
 
+__attribute__((optimize("O0")))
+void boot_ui_splash_dismiss(void) {
+  g_splash_active = 0;
+}
+
+int boot_ui_splash_active(void) {
+  return g_splash_active ? 1 : 0;
+}
+
 int boot_ui_show_warnings(const struct boot_warnings *w,
                           int (*getc)(char *out)) {
   struct boot_menu menu;

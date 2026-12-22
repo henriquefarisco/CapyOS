@@ -257,6 +257,9 @@ static void test_mouse_core_drains_usb_hid_reports(void) {
         event.buttons != MOUSE_BUTTON_LEFT || event.changed != MOUSE_BUTTON_LEFT) {
         fail("mouse core event must preserve USB HID delta/buttons");
     }
+    if (mouse_poll(&event) != -1) {
+        fail("empty mouse queue must return -1 (callers must check == 0)");
+    }
     mouse_get_state(&state);
     if (state.x != 54 || state.y != 47 ||
         state.buttons != MOUSE_BUTTON_LEFT || !state.initialized) {

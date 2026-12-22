@@ -142,7 +142,7 @@ host tests, nunca silenciosamente.
    + regressões `usb-hid-keyboard` / `storage-resilience` + `make release-check`.
 2. Com os 5 markers verdes em ordem, marcar os 6 critérios de aceite
    `[x]` no master-plan §7 e atualizar a coluna Status deste tracker.
-3. Invocar o workflow `.windsurf/workflows/etapa-transition.md` para
+3. Invocar o workflow `governance/workflows/` (transição de etapa) para
    fechar a Etapa 4 e abrir a **Etapa 5 — TLS userland real**. Preparação
    read-only da Etapa 5 (auditoria + 1º slice) já disponível em
    [`../../architecture/etapa-5-tls-userland-readiness.md`](../../architecture/etapa-5-tls-userland-readiness.md).
@@ -156,5 +156,5 @@ host tests, nunca silenciosamente.
 - [`../../operations/etapa-4-external-validation-playbook.md`](../../operations/etapa-4-external-validation-playbook.md) — playbook do operador.
 - [`../../reference/integration/compatibility-matrix.md`](../../reference/integration/compatibility-matrix.md) — pin `CapyUI` `2.22.0`.
 - [`../../architecture/smoke-marker-pattern.md`](../../architecture/smoke-marker-pattern.md) — pattern dos markers.
-- `.windsurf/workflows/etapa-transition.md` — fechamento/abertura de etapa.
-- `.windsurf/workflows/cross-repo-contract-sync.md` — coordenação com `CapyUI`.
+- `governance/workflows/` (transição de etapa) — fechamento/abertura de etapa.
+- `governance/workflows/` (sincronização cross-repo) — coordenação com `CapyUI`.

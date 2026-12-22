@@ -56,8 +56,19 @@ enum comp_cursor_kind {
   COMP_CURSOR_TEXT        = 1,  /* I-beam para text inputs. */
   COMP_CURSOR_RESIZE_H    = 2,  /* <-> para borda left/right. */
   COMP_CURSOR_RESIZE_V    = 3,  /* up-down para borda top/bottom. */
-  COMP_CURSOR_RESIZE_DIAG = 4,  /* corner resize. */
+  COMP_CURSOR_RESIZE_DIAG = 4,  /* corner resize NWSE. */
   COMP_CURSOR_LOADING     = 5,  /* Hourglass enquanto janela "loading". */
+  COMP_CURSOR_HAND        = 6,  /* Pointer hand for links/buttons. */
+  COMP_CURSOR_MOVE        = 7,  /* 4-way move cursor. */
+  COMP_CURSOR_RESIZE_NESW = 8,  /* corner resize NE-SW. */
+  COMP_CURSOR_CROSSHAIR   = 9,  /* precision crosshair. */
+  COMP_CURSOR_NOT_ALLOWED = 10, /* invalid target. */
+  COMP_CURSOR_GRAB        = 11, /* open hand. */
+  COMP_CURSOR_GRABBING    = 12, /* closed hand. */
+  COMP_CURSOR_HELP        = 13, /* contextual help arrow+question. */
+  COMP_CURSOR_BUSY_ARROW  = 14, /* arrow + spinner/hourglass (clickable). */
+  COMP_CURSOR_ZOOM_IN     = 15, /* magnifier +. */
+  COMP_CURSOR_ZOOM_OUT    = 16, /* magnifier -. */
   COMP_CURSOR_KIND_COUNT
 };
 
@@ -138,6 +149,14 @@ struct gui_window {
    * SYS_WINDOW_POLL_EVENT queue) instead. Additive field at the tail; does
    * not change any existing window's behavior (defaults to 0). */
   uint32_t gfx_owner_pid;
+  /* Etapa 15 (CapyDisplay 2.0): additive window metadata at tail. */
+  uint8_t workspace_id;
+  uint8_t is_private;
+  uint8_t glass_style;
+  uint8_t app_plaque_id;
+  uint32_t generation;
+  uint32_t owner_container_id;
+  uint8_t content_dirty;
 };
 
 struct compositor_stats {
@@ -163,6 +182,8 @@ struct compositor_stats {
 
 void compositor_init(uint32_t *framebuffer, uint32_t width, uint32_t height,
                      uint32_t pitch);
+int compositor_resize_display(uint32_t *framebuffer, uint32_t width,
+                              uint32_t height, uint32_t pitch);
 void compositor_shutdown(void);
 struct gui_window *compositor_create_window(const char *title, int32_t x,
                                             int32_t y, uint32_t w, uint32_t h);
@@ -196,11 +217,17 @@ int compositor_window_exists(uint32_t window_id);
 void compositor_stats_get(struct compositor_stats *out);
 void compositor_latency_reset(void);
 void compositor_screen_size(uint32_t *out_w, uint32_t *out_h);
+uint32_t compositor_window_title_height(void);
+uint32_t compositor_max_windows(void);
+struct gui_window *compositor_window_at_index(uint32_t index);
+uint8_t compositor_active_workspace(void);
+void compositor_set_active_workspace(uint8_t ws);
 void compositor_set_wallpaper(uint32_t color);
 void compositor_apply_theme(const char *theme, uint32_t screen_w, uint32_t screen_h);
 const struct gui_theme_palette *compositor_theme(void);
 uint8_t compositor_ui_scale(void);
 void compositor_set_desktop_callback(void (*callback)(struct gui_surface *));
+void compositor_set_shell_overlay_callback(void (*callback)(struct gui_surface *));
 int compositor_hit_close_button(struct gui_window *win, int32_t x, int32_t y);
 
 /* Etapa F4 minimize/maximize (2026-05-03): hit-tests dos botoes

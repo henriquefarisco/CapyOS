@@ -164,7 +164,7 @@ int net_dhcp_handle(struct net_dhcp_state *state, struct net_stack_stats *stats,
   if (msg_type == NET_DHCP_MSG_OFFER && state->waiting_offer) {
     state->offer_ready = 1;
     state->offered_ip = services_ntohl32(bootp->yiaddr);
-    state->server_id = server_id;
+    state->server_id = server_id ? server_id : services_ntohl32(bootp->siaddr);
     state->subnet_mask = subnet_mask;
     state->router = router;
     state->dns = dns;
@@ -173,6 +173,8 @@ int net_dhcp_handle(struct net_dhcp_state *state, struct net_stack_stats *stats,
     state->ack_ip = services_ntohl32(bootp->yiaddr);
     if (server_id) {
       state->server_id = server_id;
+    } else if (!state->server_id) {
+      state->server_id = services_ntohl32(bootp->siaddr);
     }
     if (subnet_mask) {
       state->subnet_mask = subnet_mask;

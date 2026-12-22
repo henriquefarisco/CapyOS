@@ -239,7 +239,7 @@ A versão ativa da história alpha por alpha permanece no master plan vigente em
 
 ## Motivos da substituição
 
-A reorganização aplicada em `2026-05-15` reordenou e expandiu as Etapas 3-15 conforme o plano `docs/plans/historical/` ou a entrada original em `~/.windsurf/plans/capyos-roi-reorder-desktop-49ac80.md`. Resumo das mudanças principais:
+A reorganização aplicada em `2026-05-15` reordenou e expandiu as Etapas 3-15 conforme o plano `docs/plans/historical/`. Resumo das mudanças principais:
 
 - Drivers/USB HID antecipados (eram Etapa 4, viraram Etapa 3).
 - Scheduler/multithread incorporado à Etapa 4 nova (junto com CapyDisplay 2D), pois estava listado como lacuna em `project-overview.md` mas fora do plano.

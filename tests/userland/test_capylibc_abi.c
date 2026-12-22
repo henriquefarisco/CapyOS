@@ -27,6 +27,7 @@
 
 #include "kernel/syscall.h"           /* re-exports SYS_*, SYSCALL_COUNT */
 #include "kernel/syscall_numbers.h"   /* canonical source of the numbers */
+#include "kernel/syscall_native_abi.h"
 
 static int tests_run = 0;
 static int tests_passed = 0;
@@ -108,6 +109,13 @@ static void test_syscall_numbers(void) {
         { "SYS_WINDOW_POLL_EVENT == 48", SYS_WINDOW_POLL_EVENT, 48 },
         { "SYS_WINDOW_PRESENT == 49", SYS_WINDOW_PRESENT, 49 },
         { "SYS_WINDOW_DESTROY == 50", SYS_WINDOW_DESTROY, 50 },
+        { "SYS_CLOCK_MONOTONIC_US == 51", SYS_CLOCK_MONOTONIC_US, 51 },
+        { "SYS_AUDIO_TONE == 52", SYS_AUDIO_TONE, 52 },
+        { "SYS_AUDIO_STATUS == 53", SYS_AUDIO_STATUS, 53 },
+        { "SYS_CONTAINER_SELF == 54", SYS_CONTAINER_SELF, 54 },
+        { "SYS_AUDIO_PCM_PLAY == 55", SYS_AUDIO_PCM_PLAY, 55 },
+        { "SYS_QUERY_CAPS == 56", SYS_QUERY_CAPS, 56 },
+        { "SYS_MPROTECT == 57", SYS_MPROTECT, 57 },
     };
 
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
@@ -116,8 +124,8 @@ static void test_syscall_numbers(void) {
         else FAIL("syscall number drift");
     }
 
-    TEST("SYSCALL_COUNT == 51");
-    if (SYSCALL_COUNT == 51) PASS();
+    TEST("SYSCALL_COUNT == 69");
+    if (SYSCALL_COUNT == 69) PASS();
     else FAIL("syscall table size drift");
 }
 
@@ -209,6 +217,12 @@ int test_capylibc_abi_run(void) {
     test_syscall_numbers();
     test_syscall_frame_layout();
     test_register_abi();
+    TEST("sizeof(capy_gen_handle) == 8");
+    if (sizeof(struct capy_gen_handle) == 8u) PASS(); else FAIL("size drift");
+    TEST("sizeof(capy_req_header) == 32");
+    if (sizeof(struct capy_req_header) == 32u) PASS(); else FAIL("size drift");
+    TEST("sizeof(capy_caps_info_abi) == 64");
+    if (sizeof(struct capy_caps_info_abi) == 64u) PASS(); else FAIL("size drift");
     printf("  -> %d/%d passed\n", tests_passed, tests_run);
     return tests_run - tests_passed;
 }

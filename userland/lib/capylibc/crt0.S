@@ -22,21 +22,23 @@ _start:
     # Anchor the frame so any future stack-walker emits a sane backtrace.
     xorq %rbp, %rbp
 
-    # M4 phase 8f.5: forward RAX -> RDI so a kernel-injected "rank"
-    # value (set via the synth IRET frame's RAX slot by
-    # user_task_arm_for_first_dispatch_with_rax) reaches main()
-    # as its first arg per the System V x86_64 ABI. Tasks that did
-    # NOT come through the synth-frame path see RAX=0 (a fresh
-    # task created via task_create has all GP regs zeroed; an
-    # direct iretq-from-boot path explicitly clears RAX in
-    # enter_user_mode), so main() sees rank=0 by default
-    # which keeps the existing single-task hello path unchanged.
-    movq %rax, %rdi
+    # P03 (Etapa 16B): support both standard SysV argc/argv/envp stack frames
+    # (kernel packed [%rsp] = argc > 0, RSP 16-byte aligned) and the legacy
+    # single-arg `rank` channel delivered in RAX when [%rsp] == 0.
+    movq (%rsp), %rcx
+    testq %rcx, %rcx
+    jz .Llegacy_rank
+    movq %rcx, %rdi
+    leaq 8(%rsp), %rsi
+    leaq 16(%rsp, %rdi, 8), %rdx
+    jmp .Lcall_main
 
-    # call int main(int rank); future milestones will load real
-    # argc/argv from the SysV process stack here once fork/exec
-    # land. Until then `rank` is the only channel from the kernel
-    # to user space at startup.
+.Llegacy_rank:
+    movq %rax, %rdi
+    xorq %rsi, %rsi
+    xorq %rdx, %rdx
+
+.Lcall_main:
     call main
 
     # main's return value is in %eax; sign-extend into %rdi for the

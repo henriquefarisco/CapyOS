@@ -100,6 +100,13 @@ int64_t sys_socket(struct syscall_frame *f) {
       !container_check_cap(proc->container_id, CONTAINER_CAP_NET)) {
     return -1;
   }
+  if (proc->uid != 0u) {
+    uint32_t open_socks = 0u;
+    for (int i = 0; i < PROCESS_FD_MAX; ++i) {
+      if (proc->fds[i].type == FD_TYPE_SOCKET) open_socks++;
+    }
+    if (open_socks >= SOCKET_MAX_PER_OWNER) return -1;
+  }
 
   int kernel_fd = g_net_ops->sock_create(domain, type, protocol);
   if (kernel_fd < 0) return -1;
@@ -246,17 +253,12 @@ int64_t sys_connect(struct syscall_frame *f) {
  *   rdi = fd
  *   rsi = const void *buf
  *   rdx = size_t len
- *   r10 = int flags  (passed through from SYSCALL ABI)
- *
- * Note: SYSCALL ABI puts arg index 3 in r10, but the kernel
- * `struct syscall_frame` already mirrors r10 into the rcx slot
- * (see `syscall_entry.S`). For clarity we read flags from rcx so
- * the frame layout matches every other 4-arg syscall. */
+ *   r10 = int flags  (SYSCALL ABI puts arg4 in r10; rcx holds user return RIP) */
 int64_t sys_send(struct syscall_frame *f) {
   int fd = (int)f->rdi;
   const void *buf = (const void *)f->rsi;
   size_t len = (size_t)f->rdx;
-  int flags = (int)f->rcx;
+  int flags = (int)f->r10;
 
   if (!g_net_ops || !g_net_ops->sock_send) return -1;
   if (!buf && len > 0) return -1;
@@ -272,7 +274,7 @@ int64_t sys_send(struct syscall_frame *f) {
  *   rdi = fd
  *   rsi = void *buf
  *   rdx = size_t len
- *   r10 = int flags  (mirrored into rcx by syscall_entry.S)
+ *   r10 = int flags  (SYSCALL ABI puts arg4 in r10; rcx holds user return RIP)
  *
  * Returns the number of bytes received, 0 on a clean shutdown, or
  * -1 on error. */
@@ -280,7 +282,7 @@ int64_t sys_recv(struct syscall_frame *f) {
   int fd = (int)f->rdi;
   void *buf = (void *)f->rsi;
   size_t len = (size_t)f->rdx;
-  int flags = (int)f->rcx;
+  int flags = (int)f->r10;
 
   if (!g_net_ops || !g_net_ops->sock_recv) return -1;
   if (!buf && len > 0) return -1;

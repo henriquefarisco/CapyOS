@@ -233,6 +233,51 @@ int scheduler_work_submit_tier(struct scheduler_work *work, void *stack,
   return submit_with_tier(work, stack, entry, argument, -1, priority_tier);
 }
 
+int scheduler_work_submit_idle_ap(struct scheduler_work *work, void *stack,
+                                  task_entry_fn entry, void *argument,
+                                  uint8_t priority_tier) {
+  if (!work || !stack || !entry) return -1;
+  uint64_t flags = lock_queues();
+  unsigned state = __atomic_load_n(&work->state, __ATOMIC_ACQUIRE);
+  if (suspended || online == 1u ||
+      (state != WORK_UNUSED && state != WORK_DONE)) {
+    unlock_queues(flags);
+    return -1;
+  }
+
+  unsigned target = 0u;
+  for (unsigned i = 1u; i < SMP_MAX_CPUS; ++i) {
+    if (!(online & (1u << i))) continue;
+    if (queues[i].pending == 0u && queues[i].current == NULL) {
+      target = i;
+      break;
+    }
+  }
+  if (target == 0u) {
+    unlock_queues(flags);
+    return -1;
+  }
+
+  work->context = (struct task_context){0};
+  work->context.rsp =
+      ((uintptr_t)stack + SCHED_WORK_STACK_BYTES) & ~(uintptr_t)15u;
+  work->context.rip = (uintptr_t)work_trampoline;
+  work->context.rflags = 0x202;
+  work->context.fx_state[0] = 0x7f;
+  work->context.fx_state[1] = 0x03;
+  work->context.fx_state[24] = 0x80;
+  work->context.fx_state[25] = 0x1f;
+  work->entry = entry;
+  work->argument = argument;
+  work->priority_tier = priority_tier <= 3u ? priority_tier : 2u;
+  __atomic_store_n(&work->state, WORK_QUEUED, __ATOMIC_RELAXED);
+
+  enqueue(&queues[target], work);
+  unlock_queues(flags);
+  (void)smp_wake_cpu(target);
+  return 0;
+}
+
 int scheduler_work_done(const struct scheduler_work *work) {
   return work && __atomic_load_n(&work->state, __ATOMIC_ACQUIRE) == WORK_DONE;
 }

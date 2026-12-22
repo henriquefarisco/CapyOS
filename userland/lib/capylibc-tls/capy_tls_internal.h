@@ -10,6 +10,8 @@
 #define CAPY_TLS_HOSTNAME_MAX_LEN 253u
 #define CAPY_TLS_HOSTNAME_BUFFER_LEN (CAPY_TLS_HOSTNAME_MAX_LEN + 1u)
 #define CAPY_TLS_CONTEXT_SLOT_COUNT 1u
+#define CAPY_TLS_SESSION_CACHE_SLOTS 8u
+#define CAPY_TLS_SESSION_TTL_SEC 300u
 #define CAPY_TLS_DEFAULT_TRUST_ANCHOR_COUNT 146u
 #define CAPY_TLS_DEFAULT_TRUST_ANCHOR_RSA_COUNT 106u
 #define CAPY_TLS_DEFAULT_TRUST_ANCHOR_EC_COUNT 40u
@@ -238,6 +240,9 @@ struct capy_tls_backend_state {
   uint32_t bearssl_adapter_flags;
   uint32_t bearssl_adapter_fingerprint;
   uint32_t timeout_ms;
+  int session_resumed;
+  uint16_t negotiated_version;
+  uint16_t negotiated_cipher;
   uint32_t trust_anchor_count;
   uint32_t trust_anchor_rsa_count;
   uint32_t trust_anchor_ec_count;
@@ -351,6 +356,25 @@ int capy_tls_default_trust_anchor_bundle_consistent(void);
 int capy_tls_default_trust_material_summary_consistent(void);
 int capy_tls_default_trust_store_manifest_consistent(void);
 int capy_tls_default_trust_anchors_available(void);
+struct capy_tls_session_record {
+  uint8_t session_id[32];
+  size_t session_id_len;
+  uint8_t master_secret[48];
+  uint16_t version;
+  uint16_t cipher_suite;
+};
+
+void capy_tls_secure_zero(void *ptr, size_t len);
+uint64_t capy_tls_fnv1a64(const void *data, size_t len);
+int capy_tls_session_cache_lookup(const char *hostname, int verify_peer,
+                                  uint64_t anchor_hash,
+                                  struct capy_tls_session_record *out_rec,
+                                  void *out_bearssl_params);
+void capy_tls_session_cache_store(const char *hostname, int verify_peer,
+                                  uint64_t anchor_hash,
+                                  const struct capy_tls_session_record *rec,
+                                  const void *bearssl_params);
+
 capy_tls_err_t capy_tls_backend_connect(struct capy_tls_context *ctx);
 int capy_tls_context_prepare(
     struct capy_tls_context *ctx,

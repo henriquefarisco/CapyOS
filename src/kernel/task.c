@@ -9,10 +9,21 @@
 #include "kernel/scheduler_work.h"
 #endif
 
+#define TASK_MAX_CPUS 16u
+
 static struct task task_table[TASK_MAX_COUNT];
 static uint32_t next_pid = 1;
-static struct task *current_task = NULL;
+static struct task *per_cpu_current[TASK_MAX_CPUS];
 static uint32_t task_active_count = 0;
+
+static unsigned task_cur_slot(void) {
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+  unsigned idx = cpu_local_index();
+  return idx < TASK_MAX_CPUS ? idx : 0u;
+#else
+  return 0u;
+#endif
+}
 
 #if defined(__x86_64__) && !defined(UNIT_TEST)
 __attribute__((naked, noreturn))
@@ -38,7 +49,7 @@ void task_system_init(void) {
     task_table[i].pid = 0;
   }
   next_pid = 1;
-  current_task = NULL;
+  for (unsigned c = 0u; c < TASK_MAX_CPUS; ++c) per_cpu_current[c] = NULL;
   task_active_count = 0;
 }
 
@@ -75,7 +86,8 @@ struct task *task_create(const char *name, task_entry_fn entry, void *arg,
   if (!t) return NULL;
 
   t->pid = next_pid++;
-  t->ppid = current_task ? current_task->pid : 0;
+  struct task *cur = per_cpu_current[task_cur_slot()];
+  t->ppid = cur ? cur->pid : 0;
   task_name_copy(t->name, name, TASK_NAME_MAX);
   t->state = TASK_STATE_CREATED;
   t->priority = priority;
@@ -92,6 +104,14 @@ struct task *task_create(const char *name, task_entry_fn entry, void *arg,
   t->ap_user_boundary = 0;
   t->qos_tier = 0u;
   t->container_id = 0u;
+  t->tid = t->pid;
+  t->tgid = t->pid;
+  t->fs_base = 0u;
+  t->is_thread = 0u;
+  t->detached = 0u;
+  t->join_done = 0u;
+  t->reserved_pad = 0u;
+  t->group_next = NULL;
   /* M4 phase 8a: every task gets a fresh quantum so the very first
    * preemptive tick after schedule(t) does not immediately context-switch
    * away (which would happen if quantum_remaining were 0 from kmalloc-zero
@@ -101,7 +121,7 @@ struct task *task_create(const char *name, task_entry_fn entry, void *arg,
   t->next = NULL;
   t->prev = NULL;
   t->wait_channel = NULL;
-  t->active_session = current_task ? current_task->active_session : NULL;
+  t->active_session = cur ? cur->active_session : NULL;
 
   t->kernel_stack_size = TASK_KERNEL_STACK_SIZE;
   t->kernel_stack = (uint8_t *)kmalloc(t->kernel_stack_size);
@@ -166,14 +186,11 @@ struct task *task_create_kernel(const char *name, task_entry_fn entry,
 }
 
 struct task *task_current(void) {
-#if defined(__x86_64__) && !defined(UNIT_TEST)
-  if (cpu_local_index() != 0) return NULL;
-#endif
-  return current_task;
+  return per_cpu_current[task_cur_slot()];
 }
 
 void task_set_current(struct task *t) {
-  current_task = t;
+  per_cpu_current[task_cur_slot()] = t;
 }
 
 struct task *task_by_pid(uint32_t pid) {
@@ -194,7 +211,9 @@ struct task *task_at_index(size_t index) {
 int task_kill(uint32_t pid) {
   struct task *t = task_by_pid(pid);
   if (!t || t->state == TASK_STATE_UNUSED) return -1;
-  if (t == current_task) return -2;
+  for (unsigned c = 0u; c < TASK_MAX_CPUS; ++c) {
+    if (per_cpu_current[c] == t) return -2;
+  }
 #if defined(__x86_64__) && !defined(UNIT_TEST)
   if (t->state == TASK_STATE_ON_AP) scheduler_work_cancel_user(t);
 #endif
@@ -215,9 +234,10 @@ int task_kill(uint32_t pid) {
 }
 
 void task_exit(int code) {
-  if (current_task) {
-    current_task->exit_code = code;
-    current_task->state = TASK_STATE_ZOMBIE;
+  struct task *cur = per_cpu_current[task_cur_slot()];
+  if (cur) {
+    cur->exit_code = code;
+    cur->state = TASK_STATE_ZOMBIE;
   }
   task_yield();
 #if defined(UNIT_TEST) || !defined(__x86_64__)
@@ -239,7 +259,7 @@ void task_yield(void) {
 }
 
 void task_sleep(uint64_t ticks) {
-  if (!current_task) return;
+  if (!per_cpu_current[task_cur_slot()]) return;
   extern void scheduler_sleep_current(uint64_t ticks);
   extern int scheduler_can_sleep_current(void);
   extern void scheduler_yield(void);

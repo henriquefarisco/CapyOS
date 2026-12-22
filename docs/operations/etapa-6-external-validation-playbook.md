@@ -288,4 +288,4 @@ de desenvolvimento, não aceite de release.
 - `docs/reference/integration/capyui-widget-integration-contract.md` — contrato CapyUI.
 - `docs/architecture/smoke-marker-pattern.md` — pattern canônico dos markers.
 - `docs/operations/etapa-5-external-validation-playbook.md` — template deste playbook.
-- `.windsurf/workflows/etapa-transition.md` — workflow de fechamento de etapa.
+- `governance/workflows/` (transição de etapa) — workflow de fechamento de etapa.

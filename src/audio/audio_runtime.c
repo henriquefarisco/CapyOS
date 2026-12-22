@@ -1,4 +1,6 @@
 #include "audio/audio_engine.h"
+#include "audio/audio_ring.h"
+#include "kernel/media_stream_abi.h"
 #include "arch/x86_64/platform_timer.h"
 #include "auth/session.h"
 #include "kernel/scheduler.h"
@@ -49,6 +51,8 @@ static void audio_timer_service(void) {
     if (enter()) {
         audio_engine_poll_irq();
         leave();
+    } else {
+        audio_ring_note_irq_skip();
     }
 }
 
@@ -277,14 +281,15 @@ int audio_service_start_worker(void) {
         return -1;
     }
     scheduler_preempt_disable();
+    capy_astream_init();
     if (!audio_worker) {
         audio_worker = task_create("audio-pump", audio_worker_entry, 0,
                                    TASK_PRIORITY_HIGH);
         if (audio_worker) {
             /* File preparation temporarily installs its copied principal. */
             audio_worker->active_session = 0;
-            audio_worker->quantum_ticks = 1;
-            audio_worker->quantum_remaining = 1;
+            audio_worker->quantum_ticks = 4;
+            audio_worker->quantum_remaining = 4;
             scheduler_add(audio_worker);
         }
     }
@@ -368,7 +373,16 @@ int audio_service_set_app_volume(uint32_t app, uint16_t volume) {
     leave(); return rc;
 }
 int audio_service_get_status(struct audio_service_status *out) {
-    if (!out || !enter()) return -1;
+    if (!out) return -1;
+    if (audio_ring_snapshot_ready() &&
+        audio_ring_snapshot_read_status(out) == 0) {
+        if (runtime_unavailable) {
+            out->available = 0;
+            out->last_error = -6;
+        }
+        return 0;
+    }
+    if (!enter()) return -1;
     int rc = audio_engine_get_status(out);
     if (runtime_unavailable && rc == 0) {
         out->available = 0;
@@ -377,7 +391,16 @@ int audio_service_get_status(struct audio_service_status *out) {
     leave(); return rc;
 }
 int audio_service_get_app_status(uint32_t app, struct audio_service_status *out) {
-    if (!out || !enter()) return -1;
+    if (!app || !out) return -1;
+    if (audio_ring_snapshot_ready() &&
+        audio_ring_snapshot_read_app_status(app, out) == 0) {
+        if (runtime_unavailable) {
+            out->available = 0;
+            out->last_error = -6;
+        }
+        return 0;
+    }
+    if (!enter()) return -1;
     int rc = audio_engine_get_app_status(app, out);
     if (runtime_unavailable && rc == 0) {
         out->available = 0;
@@ -390,8 +413,22 @@ int audio_service_get_output_status(struct audio_output_status *out) {
     int rc = audio_engine_get_output_status(out);
     leave(); return rc;
 }
+int audio_service_set_low_latency(int enabled) {
+    if (!enter()) return -1;
+    int rc = audio_engine_set_low_latency(enabled);
+    leave(); return rc;
+}
+int audio_service_get_telemetry(struct audio_ring_telemetry *out) {
+    if (!out) return -1;
+    audio_ring_get_telemetry(out);
+    return 0;
+}
 int audio_service_get_app_levels(uint32_t app, uint16_t *left, uint16_t *right) {
     if (!app || !left || !right) return -1;
+    if (audio_ring_snapshot_ready() &&
+        audio_ring_snapshot_read_app_levels(app, left, right) == 0) {
+        return 0;
+    }
     scheduler_preempt_disable();
     int rc = -1;
     if (enter()) {

@@ -181,8 +181,8 @@ porque o toolchain cruzado `x86_64-linux-gnu-gcc` não está instalado):
 - `VERSION.yaml` — `current`, `extended`, `current_summary` e prepend
   history entry para `alpha.259`.
 - `README.md` — `Versao de referencia` bump.
-- `.windsurf/README.md`, `.windsurf/skills/capyos-project-map/SKILL.md`,
-  `.windsurf/skills/capyos-whatis/SKILL.md` — snapshots de versão
+- índice de governança e mapa do projeto,
+  visão geral do projeto — snapshots de versão
   bumped.
 
 ## Próximos passos

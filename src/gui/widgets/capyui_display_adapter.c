@@ -1,4 +1,5 @@
 #include "gui/capyui_display_adapter.h"
+#include "gui/compositor_v2.h"
 #include "gui/font.h"
 
 #if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
@@ -6,14 +7,6 @@
 #endif
 
 #include <stddef.h>
-
-#if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
-
-struct clip_stack {
-  struct gui_rect rects[CAPYUI_DISPLAY_ADAPTER_CLIP_STACK_MAX];
-  uint32_t depth;
-  uint32_t max_depth;
-};
 
 static void stats_zero(struct capyui_display_adapter_stats *stats) {
   if (!stats) return;
@@ -23,6 +16,14 @@ static void stats_zero(struct capyui_display_adapter_stats *stats) {
   stats->unsupported_ops = 0u;
   stats->clip_depth_max = 0u;
 }
+
+#if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
+
+struct clip_stack {
+  struct gui_rect rects[CAPYUI_DISPLAY_ADAPTER_CLIP_STACK_MAX];
+  uint32_t depth;
+  uint32_t max_depth;
+};
 
 static void stats_skip(struct capyui_display_adapter_stats *stats) {
   if (stats) stats->commands_skipped++;
@@ -52,31 +53,15 @@ static int32_t rect_end_clamped(int32_t start, uint32_t extent) {
 
 static int rect_intersect(const struct gui_rect *a, const struct gui_rect *b,
                           struct gui_rect *out) {
-  int32_t ax0;
-  int32_t ay0;
-  int32_t ax1;
-  int32_t ay1;
-  int32_t bx0;
-  int32_t by0;
-  int32_t bx1;
-  int32_t by1;
-  int32_t x0;
-  int32_t y0;
-  int32_t x1;
-  int32_t y1;
   if (rect_empty(a) || rect_empty(b) || !out) return 0;
-  ax0 = a->x;
-  ay0 = a->y;
-  ax1 = rect_end_clamped(a->x, a->width);
-  ay1 = rect_end_clamped(a->y, a->height);
-  bx0 = b->x;
-  by0 = b->y;
-  bx1 = rect_end_clamped(b->x, b->width);
-  by1 = rect_end_clamped(b->y, b->height);
-  x0 = ax0 > bx0 ? ax0 : bx0;
-  y0 = ay0 > by0 ? ay0 : by0;
-  x1 = ax1 < bx1 ? ax1 : bx1;
-  y1 = ay1 < by1 ? ay1 : by1;
+  int32_t ax1 = rect_end_clamped(a->x, a->width);
+  int32_t ay1 = rect_end_clamped(a->y, a->height);
+  int32_t bx1 = rect_end_clamped(b->x, b->width);
+  int32_t by1 = rect_end_clamped(b->y, b->height);
+  int32_t x0 = a->x > b->x ? a->x : b->x;
+  int32_t y0 = a->y > b->y ? a->y : b->y;
+  int32_t x1 = ax1 < bx1 ? ax1 : bx1;
+  int32_t y1 = ay1 < by1 ? ay1 : by1;
   if (x0 >= x1 || y0 >= y1) return 0;
   out->x = x0;
   out->y = y0;
@@ -127,59 +112,88 @@ static int effective_clip(const struct gui_surface *surface,
   return 1;
 }
 
+static int stack_clip_rect(const struct gui_surface *surface,
+                           const struct clip_stack *stack,
+                           const struct gui_rect *damage_clip,
+                           struct gui_rect *out) {
+  struct gui_rect bounds;
+  if (!surface_bounds(surface, &bounds)) return 0;
+  for (uint32_t i = 0u; i < stack->depth; ++i) {
+    if (!rect_intersect(&bounds, &stack->rects[i], &bounds)) return 0;
+  }
+  if (damage_clip && !rect_intersect(&bounds, damage_clip, &bounds)) return 0;
+  *out = bounds;
+  return 1;
+}
+
+static uint8_t decode_dl_alpha(uint32_t color) {
+  uint8_t top = (uint8_t)(color >> 24);
+  if (top == 0u || top == 255u) return 255u;
+  return top;
+}
+
 static void fill_rect(struct gui_surface *surface, const struct gui_rect *clip,
                       uint32_t color) {
+  uint8_t alpha = decode_dl_alpha(color);
+  if (alpha < 255u) {
+    comp2_fill_rect_alpha(surface, clip, clip, color & 0x00FFFFFFu, alpha);
+    return;
+  }
   for (uint32_t row = 0u; row < clip->height; ++row) {
-    uint32_t *line;
     int32_t py = clip->y + (int32_t)row;
     if (py < 0 || (uint32_t)py >= surface->height) continue;
-    line = (uint32_t *)((uint8_t *)surface->pixels +
-                        (uint32_t)py * surface->pitch);
+    uint32_t *line = (uint32_t *)((uint8_t *)surface->pixels +
+                                  (uint32_t)py * surface->pitch);
     for (uint32_t col = 0u; col < clip->width; ++col) {
       int32_t px = clip->x + (int32_t)col;
       if (px < 0 || (uint32_t)px >= surface->width) continue;
-      line[px] = color;
+      line[px] = color & 0x00FFFFFFu;
     }
   }
 }
 
-static void draw_char_clipped(struct gui_surface *surface, const struct font *font,
+static void draw_char_clipped(struct gui_surface *surface,
+                              const struct font *font,
                               const struct gui_rect *clip, int32_t x,
                               int32_t y, char c, uint32_t color) {
-  uint32_t idx;
-  uint32_t glyph_offset;
-  uint32_t glyph_cols;
-  const uint8_t *glyph;
   if (!surface || !font || !font->data || !clip) return;
-  idx = (uint32_t)(uint8_t)c;
+  uint32_t idx = (uint32_t)(uint8_t)c;
   if (idx < font->first_char || idx > font->last_char) return;
-  glyph_offset = (idx - font->first_char) * font->bytes_per_glyph;
-  glyph_cols = font->glyph_width > 8u ? 8u : font->glyph_width;
-  glyph = font->data + glyph_offset;
+  uint32_t glyph_offset = (idx - font->first_char) * font->bytes_per_glyph;
+  uint32_t glyph_cols = font->glyph_width > 8u ? 8u : font->glyph_width;
+  const uint8_t *glyph = font->data + glyph_offset;
   for (uint32_t row = 0u; row < font->glyph_height; ++row) {
     int32_t py = y + (int32_t)row;
-    uint8_t bits;
-    uint32_t *line;
     if (py < clip->y || py >= rect_end_clamped(clip->y, clip->height)) continue;
     if (py < 0 || (uint32_t)py >= surface->height) continue;
-    bits = glyph[row];
-    line = (uint32_t *)((uint8_t *)surface->pixels +
-                        (uint32_t)py * surface->pitch);
+    uint8_t bits = glyph[row];
+    uint32_t *line = (uint32_t *)((uint8_t *)surface->pixels +
+                                  (uint32_t)py * surface->pitch);
     for (uint32_t col = 0u; col < glyph_cols; ++col) {
       int32_t px = x + (int32_t)col;
       if (!(bits & (uint8_t)(0x80u >> col))) continue;
       if (px < clip->x || px >= rect_end_clamped(clip->x, clip->width)) continue;
       if (px < 0 || (uint32_t)px >= surface->width) continue;
-      line[px] = color;
+      line[px] = color & 0x00FFFFFFu;
     }
   }
+}
+
+static uint8_t resolve_font_role(uint16_t font_id, uint8_t font_size) {
+  if (font_id >= 1u && font_id <= CAPY_FONT_ROLE_COUNT) {
+    return (uint8_t)(font_id - 1u);
+  }
+  if (font_size >= 20u) return CAPY_FONT_TITLE;
+  if (font_size >= 15u) return CAPY_FONT_HEADING;
+  if (font_size >= 14u) return CAPY_FONT_BODY;
+  return CAPY_FONT_CAPTION;
 }
 
 static int draw_text_span(struct gui_surface *surface, const struct font *font,
                           const struct gui_rect *clip, const char *text_pool,
                           uint32_t text_capacity, uint16_t offset,
                           uint16_t len, int32_t x, int32_t y,
-                          uint32_t color) {
+                          uint32_t color, uint16_t font_id, uint8_t font_size) {
   if (!surface || !font) return CAPYUI_DISPLAY_ADAPTER_ERR_INVALID;
   if (len == 0u) return CAPYUI_DISPLAY_ADAPTER_OK;
   if (!text_pool) return CAPYUI_DISPLAY_ADAPTER_ERR_INVALID;
@@ -187,12 +201,25 @@ static int draw_text_span(struct gui_surface *surface, const struct font *font,
       (uint32_t)len > text_capacity - (uint32_t)offset) {
     return CAPYUI_DISPLAY_ADAPTER_ERR_TEXT_RANGE;
   }
+
+  if ((font_id > 0u || font_size > 0u) && comp2_font_available()) {
+    char buf[256];
+    uint16_t n = len < (uint16_t)(sizeof(buf) - 1u)
+                     ? len
+                     : (uint16_t)(sizeof(buf) - 1u);
+    for (uint16_t i = 0u; i < n; ++i) buf[i] = text_pool[(uint32_t)offset + i];
+    buf[n] = '\0';
+    uint8_t role = resolve_font_role(font_id, font_size);
+    comp2_draw_text(surface, clip, x, y, role, buf, color & 0x00FFFFFFu,
+                    decode_dl_alpha(color));
+    return CAPYUI_DISPLAY_ADAPTER_OK;
+  }
+
   for (uint16_t i = 0u; i < len; ++i) {
-    int64_t cx;
-    char c = text_pool[(uint32_t)offset + i];
-    cx = (int64_t)x + (int64_t)i * (int64_t)font->glyph_width;
+    int64_t cx = (int64_t)x + (int64_t)i * (int64_t)font->glyph_width;
     if (cx < (int64_t)INT32_MIN || cx > (int64_t)INT32_MAX) continue;
-    draw_char_clipped(surface, font, clip, (int32_t)cx, y, c, color);
+    draw_char_clipped(surface, font, clip, (int32_t)cx, y,
+                      text_pool[(uint32_t)offset + i], color);
   }
   return CAPYUI_DISPLAY_ADAPTER_OK;
 }
@@ -201,8 +228,7 @@ static int render_rect_cmd(const struct capy_dl_cmd *cmd,
                            struct gui_surface *surface,
                            const struct clip_stack *stack,
                            const struct gui_rect *damage_clip) {
-  struct gui_rect rect;
-  struct gui_rect clip;
+  struct gui_rect rect, clip;
   capy_rect_to_gui(&cmd->rect, &rect);
   if (!effective_clip(surface, stack, damage_clip, &rect, &clip)) return 0;
   fill_rect(surface, &clip, cmd->color);
@@ -214,10 +240,9 @@ static int render_border_cmd(const struct capy_dl_cmd *cmd,
                              const struct clip_stack *stack,
                              const struct gui_rect *damage_clip) {
   struct gui_rect rect;
-  uint32_t width;
-  uint32_t rendered = 0u;
   capy_rect_to_gui(&cmd->rect, &rect);
-  width = cmd->border_width ? (uint32_t)cmd->border_width : 1u;
+  uint32_t width = cmd->border_width ? (uint32_t)cmd->border_width : 1u;
+  uint32_t rendered = 0u;
   if (rect.width == 0u || rect.height == 0u) return 0;
   if (width > rect.width) width = rect.width;
   if (width > rect.height) width = rect.height;
@@ -228,32 +253,21 @@ static int render_border_cmd(const struct capy_dl_cmd *cmd,
     return 1;
   }
   for (uint32_t i = 0u; i < width; ++i) {
-    struct gui_rect top = { rect.x + (int32_t)i, rect.y + (int32_t)i,
-                            rect.width - i * 2u, 1u };
-    struct gui_rect bottom = { rect.x + (int32_t)i,
-                               rect.y + (int32_t)rect.height - 1 - (int32_t)i,
-                               rect.width - i * 2u, 1u };
-    struct gui_rect left = { rect.x + (int32_t)i, rect.y + (int32_t)i,
-                             1u, rect.height - i * 2u };
-    struct gui_rect right = { rect.x + (int32_t)rect.width - 1 - (int32_t)i,
-                              rect.y + (int32_t)i, 1u,
-                              rect.height - i * 2u };
-    struct gui_rect clip;
-    if (top.width > 0u && effective_clip(surface, stack, damage_clip, &top, &clip)) {
-      fill_rect(surface, &clip, cmd->color);
-      rendered = 1u;
-    }
-    if (bottom.width > 0u && effective_clip(surface, stack, damage_clip, &bottom, &clip)) {
-      fill_rect(surface, &clip, cmd->color);
-      rendered = 1u;
-    }
-    if (left.height > 0u && effective_clip(surface, stack, damage_clip, &left, &clip)) {
-      fill_rect(surface, &clip, cmd->color);
-      rendered = 1u;
-    }
-    if (right.height > 0u && effective_clip(surface, stack, damage_clip, &right, &clip)) {
-      fill_rect(surface, &clip, cmd->color);
-      rendered = 1u;
+    struct gui_rect sides[4] = {
+        {rect.x + (int32_t)i, rect.y + (int32_t)i, rect.width - i * 2u, 1u},
+        {rect.x + (int32_t)i, rect.y + (int32_t)rect.height - 1 - (int32_t)i,
+         rect.width - i * 2u, 1u},
+        {rect.x + (int32_t)i, rect.y + (int32_t)i, 1u, rect.height - i * 2u},
+        {rect.x + (int32_t)rect.width - 1 - (int32_t)i, rect.y + (int32_t)i,
+         1u, rect.height - i * 2u},
+    };
+    for (int s = 0; s < 4; ++s) {
+      struct gui_rect clip;
+      if (sides[s].width > 0u && sides[s].height > 0u &&
+          effective_clip(surface, stack, damage_clip, &sides[s], &clip)) {
+        fill_rect(surface, &clip, cmd->color);
+        rendered = 1u;
+      }
     }
   }
   return rendered ? 1 : 0;
@@ -264,18 +278,95 @@ static int render_text_cmd(const struct capy_display_list *dl,
                            struct gui_surface *surface,
                            const struct clip_stack *stack,
                            const struct gui_rect *damage_clip) {
-  struct gui_rect rect;
-  struct gui_rect clip;
+  struct gui_rect rect, clip;
   const struct font *font = font_default();
-  int rc;
   if (!font) return CAPYUI_DISPLAY_ADAPTER_ERR_INVALID;
   capy_rect_to_gui(&cmd->rect, &rect);
   if (!effective_clip(surface, stack, damage_clip, &rect, &clip)) return 0;
-  rc = draw_text_span(surface, font, &clip, dl->text_pool, dl->text_capacity,
-                      cmd->text_offset, cmd->text_len, rect.x, rect.y,
-                      cmd->color);
+  int rc = draw_text_span(surface, font, &clip, dl->text_pool,
+                          dl->text_capacity, cmd->text_offset, cmd->text_len,
+                          rect.x, rect.y, cmd->color, cmd->font_id,
+                          cmd->font_size);
   if (rc != CAPYUI_DISPLAY_ADAPTER_OK) return rc;
   return 1;
+}
+
+static int render_image_ref_cmd(const struct capy_dl_cmd *cmd,
+                                struct gui_surface *surface,
+                                const struct clip_stack *stack,
+                                const struct gui_rect *damage_clip) {
+  struct gui_rect rect, clip;
+  capy_rect_to_gui(&cmd->rect, &rect);
+  if (!effective_clip(surface, stack, damage_clip, &rect, &clip)) return 0;
+  uint8_t alpha = cmd->font_size ? cmd->font_size : 255u;
+  if (cmd->image_id < CAPY_ICON_COUNT) {
+    uint32_t sz = rect.width < rect.height ? rect.width : rect.height;
+    comp2_draw_icon(surface, &clip, rect.x, rect.y, sz,
+                    (uint16_t)cmd->image_id, cmd->color & 0x00FFFFFFu, alpha);
+    return 1;
+  }
+  if (cmd->image_id >= 0x1000u && cmd->image_id < 0x1000u + CAPY_PLAQUE_COUNT) {
+    uint32_t sz = rect.width < rect.height ? rect.width : rect.height;
+    comp2_draw_app_plaque(surface, &clip, rect.x, rect.y, sz,
+                          (uint8_t)(cmd->image_id - 0x1000u), alpha);
+    return 1;
+  }
+  return -1;
+}
+
+static int render_plugin_op_cmd(const struct capy_dl_cmd *cmd,
+                                struct gui_surface *surface,
+                                const struct clip_stack *stack,
+                                const struct gui_rect *damage_clip) {
+  struct gui_rect rect, clip;
+  capy_rect_to_gui(&cmd->rect, &rect);
+  if (!stack_clip_rect(surface, stack, damage_clip, &clip)) return 0;
+
+  uint8_t alpha = cmd->font_size;
+  uint32_t radius = cmd->font_id;
+  uint32_t rgb = cmd->color & 0x00FFFFFFu;
+
+  switch (cmd->image_id) {
+    case CAPY_DL_PLUGIN_ROUNDED_RECT:
+      comp2_fill_rounded_rect(surface, &clip, &rect, radius, rgb, alpha);
+      return 1;
+    case CAPY_DL_PLUGIN_ROUNDED_BORDER:
+      comp2_stroke_rounded_rect(surface, &clip, &rect, radius,
+                                cmd->border_width ? cmd->border_width : 1u,
+                                rgb, alpha);
+      return 1;
+    case CAPY_DL_PLUGIN_SHADOW:
+      comp2_draw_shadow(surface, &clip, &rect, radius, cmd->transform.m00,
+                        cmd->border_width ? cmd->border_width : 14u, rgb,
+                        alpha);
+      return 1;
+    case CAPY_DL_PLUGIN_BACKDROP_BLUR:
+      comp2_backdrop_blur_region(surface, &clip, &rect,
+                                 cmd->border_width ? cmd->border_width : 12u,
+                                 rgb, alpha,
+                                 (uint32_t)cmd->transform.m00 & 0x00FFFFFFu,
+                                 (uint8_t)(cmd->transform.m01 & 0xFF), radius);
+      return 1;
+    case CAPY_DL_PLUGIN_ICON: {
+      uint32_t sz = cmd->transform.m01 > 0
+                        ? (uint32_t)cmd->transform.m01
+                        : (rect.width < rect.height ? rect.width : rect.height);
+      comp2_draw_icon(surface, &clip, rect.x, rect.y, sz,
+                      (uint16_t)cmd->transform.m00, rgb, alpha ? alpha : 255u);
+      return 1;
+    }
+    case CAPY_DL_PLUGIN_APP_PLAQUE: {
+      uint32_t sz = cmd->transform.m01 > 0
+                        ? (uint32_t)cmd->transform.m01
+                        : (rect.width < rect.height ? rect.width : rect.height);
+      comp2_draw_app_plaque(surface, &clip, rect.x, rect.y, sz,
+                            (uint8_t)cmd->transform.m00,
+                            alpha ? alpha : 255u);
+      return 1;
+    }
+    default:
+      return -1;
+  }
 }
 
 static int clip_push(const struct capy_dl_cmd *cmd, struct clip_stack *stack,
@@ -306,6 +397,10 @@ uint32_t capyui_display_adapter_schema_version(void) {
   return CAPY_DISPLAY_LIST_SCHEMA_VERSION;
 }
 
+uint32_t capyui_display_adapter_capabilities(void) {
+  return capy_compositor_v2_capabilities();
+}
+
 int capyui_display_adapter_render(const struct capy_display_list *dl,
                                   struct gui_surface *surface,
                                   const struct gui_rect *damage_clip,
@@ -334,7 +429,10 @@ int capyui_display_adapter_render(const struct capy_display_list *dl,
         else stats_skip(stats);
         break;
       case CAPY_DL_IMAGE_REF:
-        stats_unsupported(stats);
+        rendered = render_image_ref_cmd(cmd, surface, &stack, damage_clip);
+        if (rendered < 0) stats_unsupported(stats);
+        else if (rendered > 0) stats_render(stats);
+        else stats_skip(stats);
         break;
       case CAPY_DL_DIRTY_HINT:
         stats_skip(stats);
@@ -361,10 +459,15 @@ int capyui_display_adapter_render(const struct capy_display_list *dl,
         if (rc != CAPYUI_DISPLAY_ADAPTER_OK) return rc;
         stats_skip(stats);
         break;
+      case CAPY_DL_PLUGIN_OP:
+        rendered = render_plugin_op_cmd(cmd, surface, &stack, damage_clip);
+        if (rendered < 0) stats_unsupported(stats);
+        else if (rendered > 0) stats_render(stats);
+        else stats_skip(stats);
+        break;
       case CAPY_DL_DPI_SCOPE:
       case CAPY_DL_TRANSFORM_PUSH:
       case CAPY_DL_TRANSFORM_POP:
-      case CAPY_DL_PLUGIN_OP:
         stats_unsupported(stats);
         break;
       default:
@@ -377,19 +480,12 @@ int capyui_display_adapter_render(const struct capy_display_list *dl,
 }
 
 static int cmd_equal(const struct capy_dl_cmd *a, const struct capy_dl_cmd *b) {
-  return a->op == b->op &&
-         a->rect.x == b->rect.x &&
-         a->rect.y == b->rect.y &&
-         a->rect.width == b->rect.width &&
-         a->rect.height == b->rect.height &&
-         a->color == b->color &&
-         a->text_offset == b->text_offset &&
-         a->text_len == b->text_len &&
-         a->border_width == b->border_width &&
-         a->font_size == b->font_size &&
-         a->font_id == b->font_id &&
-         a->image_id == b->image_id &&
-         a->transform.m00 == b->transform.m00 &&
+  return a->op == b->op && a->rect.x == b->rect.x && a->rect.y == b->rect.y &&
+         a->rect.width == b->rect.width && a->rect.height == b->rect.height &&
+         a->color == b->color && a->text_offset == b->text_offset &&
+         a->text_len == b->text_len && a->border_width == b->border_width &&
+         a->font_size == b->font_size && a->font_id == b->font_id &&
+         a->image_id == b->image_id && a->transform.m00 == b->transform.m00 &&
          a->transform.m01 == b->transform.m01 &&
          a->transform.m02 == b->transform.m02 &&
          a->transform.m10 == b->transform.m10 &&
@@ -456,7 +552,6 @@ int capyui_display_adapter_diff_damage(const struct capy_display_list *prev,
                                        uint32_t out_cap) {
   uint32_t prev_count = prev ? prev->count : 0u;
   uint32_t next_count = next ? next->count : 0u;
-  uint32_t common;
   uint32_t written = 0u;
   if (out_cap > 0u && !out_dirty) return CAPYUI_DISPLAY_ADAPTER_ERR_INVALID;
   if ((prev_count > 0u && (!prev || !prev->cmds)) ||
@@ -464,7 +559,7 @@ int capyui_display_adapter_diff_damage(const struct capy_display_list *prev,
     return CAPYUI_DISPLAY_ADAPTER_ERR_INVALID;
   }
   if (prev_count == 0u && next_count == 0u) return 0;
-  common = (prev_count < next_count) ? prev_count : next_count;
+  uint32_t common = (prev_count < next_count) ? prev_count : next_count;
   for (uint32_t i = 0u; i < common; ++i) {
     const struct capy_dl_cmd *pa = &prev->cmds[i];
     const struct capy_dl_cmd *pb = &next->cmds[i];
@@ -498,14 +593,12 @@ int capyui_display_adapter_render_window(struct gui_window *window,
                                          const struct capy_display_list *next,
                                          struct capyui_display_adapter_stats *stats) {
   struct gui_rect dirty[CAPYUI_DISPLAY_ADAPTER_DIRTY_RECT_MAX];
-  int dirty_count;
-  int rc;
   stats_zero(stats);
   if (!window || !window->id || !next) return CAPYUI_DISPLAY_ADAPTER_ERR_INVALID;
-  dirty_count = capyui_display_adapter_diff_damage(
+  int dirty_count = capyui_display_adapter_diff_damage(
       prev, next, dirty, CAPYUI_DISPLAY_ADAPTER_DIRTY_RECT_MAX);
   if (dirty_count == CAPYUI_DISPLAY_ADAPTER_ERR_DIRTY_OVERFLOW) {
-    rc = capyui_display_adapter_render(next, &window->surface, 0, stats);
+    int rc = capyui_display_adapter_render(next, &window->surface, 0, stats);
     if (rc != CAPYUI_DISPLAY_ADAPTER_OK) return rc;
     compositor_invalidate(window->id);
     return CAPYUI_DISPLAY_ADAPTER_OK;
@@ -513,8 +606,8 @@ int capyui_display_adapter_render_window(struct gui_window *window,
   if (dirty_count < 0) return dirty_count;
   if (dirty_count == 0) return CAPYUI_DISPLAY_ADAPTER_OK;
   for (int i = 0; i < dirty_count; ++i) {
-    rc = capyui_display_adapter_render(next, &window->surface, &dirty[i],
-                                       i == 0 ? stats : 0);
+    int rc = capyui_display_adapter_render(next, &window->surface, &dirty[i],
+                                           i == 0 ? stats : 0);
     if (rc != CAPYUI_DISPLAY_ADAPTER_OK) return rc;
     compositor_invalidate_rect(window->id, &dirty[i]);
   }
@@ -528,71 +621,43 @@ int capyui_display_adapter_render_producer_window(
     capyui_display_adapter_emit_fn emit,
     void *producer,
     struct capyui_display_adapter_stats *stats) {
-  int rc;
   stats_zero(stats);
   if (!window || !window->id || !next || !emit) {
     return CAPYUI_DISPLAY_ADAPTER_ERR_INVALID;
   }
-  rc = emit(producer, next);
+  int rc = emit(producer, next);
   if (rc != 0) return CAPYUI_DISPLAY_ADAPTER_ERR_EMIT;
   return capyui_display_adapter_render_window(window, prev, next, stats);
 }
 
 #else
 
-int capyui_display_adapter_available(void) {
-  return 0;
-}
-
-uint32_t capyui_display_adapter_schema_version(void) {
-  return 0u;
-}
-
+int capyui_display_adapter_available(void) { return 0; }
+uint32_t capyui_display_adapter_schema_version(void) { return 0u; }
+uint32_t capyui_display_adapter_capabilities(void) { return 0u; }
 int capyui_display_adapter_render(const struct capy_display_list *dl,
                                   struct gui_surface *surface,
                                   const struct gui_rect *damage_clip,
                                   struct capyui_display_adapter_stats *stats) {
-  (void)dl;
-  (void)surface;
-  (void)damage_clip;
-  if (stats) {
-    stats->commands_seen = 0u;
-    stats->commands_rendered = 0u;
-    stats->commands_skipped = 0u;
-    stats->unsupported_ops = 0u;
-    stats->clip_depth_max = 0u;
-  }
+  (void)dl; (void)surface; (void)damage_clip;
+  if (stats) stats_zero(stats);
   return CAPYUI_DISPLAY_ADAPTER_ERR_UNAVAILABLE;
 }
-
 int capyui_display_adapter_diff_damage(const struct capy_display_list *prev,
                                        const struct capy_display_list *next,
                                        struct gui_rect *out_dirty,
                                        uint32_t out_cap) {
-  (void)prev;
-  (void)next;
-  (void)out_dirty;
-  (void)out_cap;
+  (void)prev; (void)next; (void)out_dirty; (void)out_cap;
   return CAPYUI_DISPLAY_ADAPTER_ERR_UNAVAILABLE;
 }
-
 int capyui_display_adapter_render_window(struct gui_window *window,
                                          const struct capy_display_list *prev,
                                          const struct capy_display_list *next,
                                          struct capyui_display_adapter_stats *stats) {
-  (void)window;
-  (void)prev;
-  (void)next;
-  if (stats) {
-    stats->commands_seen = 0u;
-    stats->commands_rendered = 0u;
-    stats->commands_skipped = 0u;
-    stats->unsupported_ops = 0u;
-    stats->clip_depth_max = 0u;
-  }
+  (void)window; (void)prev; (void)next;
+  if (stats) stats_zero(stats);
   return CAPYUI_DISPLAY_ADAPTER_ERR_UNAVAILABLE;
 }
-
 int capyui_display_adapter_render_producer_window(
     struct gui_window *window,
     const struct capy_display_list *prev,
@@ -600,18 +665,8 @@ int capyui_display_adapter_render_producer_window(
     capyui_display_adapter_emit_fn emit,
     void *producer,
     struct capyui_display_adapter_stats *stats) {
-  (void)window;
-  (void)prev;
-  (void)next;
-  (void)emit;
-  (void)producer;
-  if (stats) {
-    stats->commands_seen = 0u;
-    stats->commands_rendered = 0u;
-    stats->commands_skipped = 0u;
-    stats->unsupported_ops = 0u;
-    stats->clip_depth_max = 0u;
-  }
+  (void)window; (void)prev; (void)next; (void)emit; (void)producer;
+  if (stats) stats_zero(stats);
   return CAPYUI_DISPLAY_ADAPTER_ERR_UNAVAILABLE;
 }
 

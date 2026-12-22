@@ -37,6 +37,7 @@ ifeq ($(TOOLCHAIN64),elf)
       LD64 := $(CROSS64)-ld
     endif
     OBJCOPY64 := $(CROSS64)-objcopy
+    AR64      := $(CROSS64)-ar
     STACKPROTECT64 := -fstack-protector-strong
     $(info [build] Using $(LD64) for kernel linking; set LD64=$(CROSS64)-ld to force the cross linker)
   endif
@@ -46,11 +47,12 @@ else
     LD64 := x86_64-linux-gnu-ld
   endif
   OBJCOPY64 := x86_64-linux-gnu-objcopy
+  AR64      := x86_64-linux-gnu-ar
   STACKPROTECT64 := -fno-stack-protector
   $(info [build] Using x86_64-linux-gnu host toolchain by default; set TOOLCHAIN64=elf to force x86_64-elf-*)
   $(info [build] Host toolchain disables kernel stack protector; x86_64-linux-gnu emits TLS canary reads via %fs:0x28 in freestanding code)
 endif
-CFLAGS64  := -ffreestanding -O2 -Wall -Wextra -m64 -march=x86-64 -mtune=generic -mcmodel=small -mno-red-zone -fno-asynchronous-unwind-tables -fno-unwind-tables -fcf-protection=none -fno-pic -fno-pie -fno-plt -fno-omit-frame-pointer -fno-optimize-sibling-calls -fno-strict-aliasing -fno-tree-vectorize $(STACKPROTECT64) -Iinclude -Isrc -I$(BUILD_GEN) -I$(BEARSSL_DIR)/inc -I$(BEARSSL_DIR)/src -Ithird_party/tinf
+CFLAGS64  := -ffreestanding -O2 -Wall -Wextra -m64 -march=x86-64 -mtune=generic -mcmodel=small -mno-red-zone -fno-asynchronous-unwind-tables -fno-unwind-tables -fcf-protection=none -fno-pic -fno-pie -fno-plt -fno-omit-frame-pointer -fno-optimize-sibling-calls -fno-strict-aliasing -fno-tree-vectorize -ffunction-sections -fdata-sections $(STACKPROTECT64) -Iinclude -Isrc -I$(BUILD_GEN) -I$(BEARSSL_DIR)/inc -I$(BEARSSL_DIR)/src -Ithird_party/tinf
 # Bug fix critico (2026-05-05 sessao 4b): habilita preemptive
 # scheduler por default. Sem essa flag, `scheduler_set_running(1)`
 # nunca e chamado, `task_yield()` vira no-op, e tasks adicionadas
@@ -97,7 +99,7 @@ CAPYOS_CAPYPKG_DOWNLOAD_WORKERS ?= 4
 CFLAGS64  += -DCAPYOS_CAPYPKG_DOWNLOAD_WORKERS=$(CAPYOS_CAPYPKG_DOWNLOAD_WORKERS)
 CFLAGS64  += $(EXTRA_CFLAGS64)
 DEPFLAGS64 := -MMD -MP
-LDFLAGS64 := -nostdlib -z noexecstack
+LDFLAGS64 := -nostdlib -z noexecstack --gc-sections
 
 # ── alpha.241 modular build profile ─────────────────────────────────────────
 # PROFILE selects which subsystems are linked into the kernel ELF:
@@ -437,6 +439,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/services/update_agent_prepare.o \
 	$(BUILD)/x86_64/services/update_agent_transact.o \
 	$(BUILD)/x86_64/services/update_payload_cache.o \
+	$(BUILD)/x86_64/services/pkg_stream_install.o \
 	$(BUILD)/x86_64/services/capypkg/capypkg_state.o \
 	$(BUILD)/x86_64/services/capypkg/capypkg_manifest.o \
 	$(BUILD)/x86_64/services/capypkg/capypkg_repo.o \
@@ -463,6 +466,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/auth/user_home.o \
 	$(BUILD)/x86_64/core/work_queue.o \
 	$(BUILD)/x86_64/audio/audio_mixer.o \
+	$(BUILD)/x86_64/audio/audio_ring.o \
 	$(BUILD)/x86_64/audio/audio_service.o \
 	$(BUILD)/x86_64/audio/audio_runtime.o \
 	$(BUILD)/x86_64/audio/audio_output.o \
@@ -498,8 +502,10 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/drivers/net/vmxnet3.o \
 	$(BUILD)/x86_64/drivers/net/rtl8821ce.o \
 	$(BUILD)/x86_64/drivers/net/net_probe.o \
+	$(BUILD)/x86_64/drivers/net/netvsc_vmbus_datapath.o \
 	$(BUILD)/x86_64/drivers/nvme/nvme.o \
 	$(BUILD)/x86_64/drivers/nvme/nvme_commands.o \
+	$(BUILD)/x86_64/drivers/nvme/nvme_queues.o \
 	$(BUILD)/x86_64/drivers/nvme/nvme_reset.o \
 	$(BUILD)/x86_64/drivers/hyperv/hyperv_stage.o \
 	$(BUILD)/x86_64/drivers/usb/xhci.o \
@@ -523,6 +529,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/drivers/storage/ahci.o \
 	$(BUILD)/x86_64/drivers/storage/ahci_commands.o \
 	$(BUILD)/x86_64/drivers/storage/ahci_dispatch.o \
+	$(BUILD)/x86_64/drivers/storage/ahci_ncq.o \
 	$(BUILD)/x86_64/drivers/storage/ahci_slot_allocator.o \
 	$(BUILD)/x86_64/drivers/storage/ata_pio.o \
 	$(BUILD)/x86_64/drivers/storage/ata_status.o \
@@ -548,6 +555,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/net/core/stack_driver.o \
 	$(BUILD)/x86_64/net/protocols/stack_icmp.o \
 	$(BUILD)/x86_64/net/protocols/stack_ipv4.o \
+	$(BUILD)/x86_64/net/protocols/stack_ipv6.o \
 	$(BUILD)/x86_64/net/core/stack_services.o \
 	$(BUILD)/x86_64/net/core/dhcp_options.o \
 	$(BUILD)/x86_64/net/core/stack_selftest.o \
@@ -575,6 +583,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_ag_alloc.o \
 	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_btree.o \
 	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_extents.o \
+	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_readahead.o \
 	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_dir_htree.o \
 	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_intent_tx.o \
 	$(BUILD)/x86_64/fs/capyfs/v3/capyfs_v3_vfs_ops.o \
@@ -659,6 +668,7 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/kernel/capymultifetch_smoke_io.o \
 	$(BUILD)/x86_64/kernel/capyjs_smoke.o \
 	$(BUILD)/x86_64/kernel/capyjs_smoke_io.o \
+	$(BUILD)/x86_64/kernel/capylang_smoke.o \
 	$(BUILD)/x86_64/kernel/apps_roundtrip_smoke.o \
 	$(BUILD)/x86_64/kernel/apps_roundtrip_smoke_io.o \
 	$(BUILD)/x86_64/kernel/spinlock.o \
@@ -668,6 +678,14 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/kernel/syscall_net_init.o \
 	$(BUILD)/x86_64/kernel/syscall_gfx.o \
 	$(BUILD)/x86_64/kernel/syscall_gfx_init.o \
+	$(BUILD)/x86_64/kernel/syscall_native.o \
+	$(BUILD)/x86_64/kernel/syscall_native_init.o \
+	$(BUILD)/x86_64/kernel/syscall_vfs_ext.o \
+	$(BUILD)/x86_64/kernel/futex.o \
+	$(BUILD)/x86_64/kernel/shm_ipc.o \
+	$(BUILD)/x86_64/kernel/syscall_poll.o \
+	$(BUILD)/x86_64/net/core/ipv6_addr.o \
+	$(BUILD)/x86_64/audio/audio_stream_client.o \
 	$(BUILD)/x86_64/kernel/linux_compat/linux_syscall.o \
 	$(BUILD)/x86_64/kernel/linux_compat/linux_clock.o \
 	$(BUILD)/x86_64/kernel/linux_compat/linux_clock_init.o \
@@ -761,6 +779,11 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/kernel/linux_compat/linux_io_uring.o \
 	$(BUILD)/x86_64/kernel/linux_compat/linux_modern_misc.o \
 	$(BUILD)/x86_64/kernel/elf_loader.o \
+	$(BUILD)/x86_64/kernel/elf_stream_policy.o \
+	$(BUILD)/x86_64/kernel/elf_stream_loader.o \
+	$(BUILD)/x86_64/kernel/elf_stream_smoke.o \
+	$(BUILD)/x86_64/kernel/system_browser_store.o \
+	$(BUILD)/x86_64/fs/fat_ro.o \
 	$(BUILD)/x86_64/kernel/embedded_hello.o \
 	$(BUILD)/x86_64/kernel/user_init.o \
 	$(BUILD)/x86_64/kernel/user_task_init.o \
@@ -781,7 +804,10 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/memory/vmm_mmio.o \
 	$(BUILD)/x86_64/memory/vmm_cow.o \
 	$(BUILD)/x86_64/memory/vmm_fault.o \
+	$(BUILD)/x86_64/memory/vmm_protect.o \
+	$(BUILD)/x86_64/memory/vmm_protect_policy.o \
 	$(BUILD)/x86_64/memory/vmm_regions.o \
+	$(BUILD)/x86_64/kernel/vmm_protect_smoke.o \
 	$(BUILD)/x86_64/fs/journal/journal.o \
 	$(BUILD)/x86_64/fs/fsck/fsck.o \
 	$(BUILD)/x86_64/fs/fsck/fsck_v3_streaming.o \
@@ -836,6 +862,16 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/gui/core/compositor_theme.o \
 	$(BUILD)/x86_64/gui/core/compositor_render.o \
 	$(BUILD)/x86_64/gui/core/compositor_cursor.o \
+	$(BUILD)/x86_64/gui/core/compositor_v2_color.o \
+	$(BUILD)/x86_64/gui/core/compositor_v2_effects.o \
+	$(BUILD)/x86_64/gui/core/compositor_v2_buffers.o \
+	$(BUILD)/x86_64/gui/core/compositor_v2_tiles.o \
+	$(BUILD)/x86_64/gui/core/compositor_v2_wallpaper.o \
+	$(BUILD)/x86_64/gui/core/compositor_v2_anim.o \
+	$(BUILD)/x86_64/gui/core/login_screen_aguas.o \
+	$(BUILD)/x86_64/gui/core/compositor_assets.o \
+	$(BUILD)/x86_64/gui/core/font_proportional.o \
+	$(BUILD)/x86_64/arch/x86_64/display_assets.o \
 	$(BUILD)/x86_64/gui/widgets/widget.o \
 	$(BUILD)/x86_64/gui/widgets/capyui_display_adapter.o \
 	$(BUILD)/x86_64/gui/widgets/context_menu.o \
@@ -856,6 +892,8 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/drivers/usb/usb_hid_smoke.o \
 	$(BUILD)/x86_64/drivers/usb/usb_hid_smoke_io.o \
 	$(BUILD)/x86_64/drivers/gpu/gpu_core.o \
+	$(BUILD)/x86_64/drivers/gpu/virtio_gpu.o \
+	$(BUILD)/x86_64/drivers/gpu/vmware_svga.o \
 	$(BUILD)/x86_64/drivers/rtc/rtc.o \
 	$(BUILD)/x86_64/drivers/serial/serial_com1.o \
 	$(BUILD)/x86_64/security/sha512.o \
@@ -881,6 +919,14 @@ CAPYOS64_DEPS = $(CAPYOS64_OBJS:.o=.d)
 # is present (otherwise from the in-tree fallback path under src/gui|apps).
 ifeq ($(PROFILE),full)
 DESKTOP_OBJS := \
+	$(BUILD)/x86_64/capyui-desktop/aguas_shell.o \
+	$(BUILD)/x86_64/capyui-desktop/menubar.o \
+	$(BUILD)/x86_64/capyui-desktop/capy_menu.o \
+	$(BUILD)/x86_64/capyui-desktop/dock.o \
+	$(BUILD)/x86_64/capyui-desktop/dock_preview.o \
+	$(BUILD)/x86_64/capyui-desktop/control_center.o \
+	$(BUILD)/x86_64/capyui-desktop/capy_search.o \
+	$(BUILD)/x86_64/capyui-desktop/workspaces.o \
 	$(BUILD)/x86_64/capyui-desktop/desktop.o \
 	$(BUILD)/x86_64/capyui-desktop/desktop_runtime.o \
 	$(BUILD)/x86_64/capyui-desktop/desktop_mouse.o \
@@ -890,6 +936,9 @@ DESKTOP_OBJS := \
 	$(BUILD)/x86_64/capyui-desktop/taskbar.o \
 	$(BUILD)/x86_64/capyui-desktop/taskbar_menu.o \
 	$(BUILD)/x86_64/capyui-desktop/taskbar_menu_input.o
+ifdef CAPYOS_COMPOSITOR_V2_SMOKE
+DESKTOP_OBJS += $(BUILD)/x86_64/capyui-desktop/aguas_smoke.o
+endif
 ifneq ($(strip $(CAPYUI_WIDGET_DIR)),)
 DESKTOP_OBJS += $(BUILD)/x86_64/capyui-desktop/taskbar_display_list.o \
                 $(BUILD)/x86_64/capyui-desktop/taskbar_menu_display_list.o \
@@ -907,9 +956,12 @@ APPS_OBJS := \
 	$(BUILD)/x86_64/capyui-apps/apps_smoke.o \
 	$(BUILD)/x86_64/capyui-apps/file_manager.o \
 	$(BUILD)/x86_64/capyui-apps/file_manager_view.o \
+	$(BUILD)/x86_64/capyui-apps/file_manager_aguas.o \
 	$(BUILD)/x86_64/capyui-apps/file_manager_dnd.o \
 	$(BUILD)/x86_64/capyui-apps/text_editor.o \
+	$(BUILD)/x86_64/capyui-apps/text_editor_save_dialog.o \
 	$(BUILD)/x86_64/capyui-apps/task_manager.o \
+	$(BUILD)/x86_64/capyui-apps/task_manager_aguas.o \
 	$(BUILD)/x86_64/capyui-apps/task_manager_containers.o \
 	$(BUILD)/x86_64/capyui-apps/capyai_chat.o \
 	$(BUILD)/x86_64/capyui-apps/capyai_chat_plan.o \
@@ -917,6 +969,7 @@ APPS_OBJS := \
 	$(BUILD)/x86_64/capyui-apps/media_player.o \
 	$(BUILD)/x86_64/capyui-apps/settings.o \
 	$(BUILD)/x86_64/capyui-apps/settings_view.o \
+	$(BUILD)/x86_64/capyui-apps/settings_aguas.o \
 	$(BUILD)/x86_64/capyui-apps/settings_actions.o
 ifneq ($(strip $(CAPYUI_WIDGET_DIR)),)
 APPS_OBJS += $(BUILD)/x86_64/capyui-apps/app_display_list_bridge.o \
@@ -1049,7 +1102,7 @@ USERLAND_CFLAGS = -ffreestanding -O2 -Wall -Wextra -m64 -march=x86-64 -mtune=gen
                   -fcf-protection=none -fno-pic -fno-pie -fno-plt \
                   -fno-omit-frame-pointer -fno-strict-aliasing \
                   -fno-stack-protector -msse2 -mfpmath=sse -mno-mmx \
-                  -mno-80387 \
+                  -mno-80387 -ffunction-sections -fdata-sections \
                   -Iinclude -Iuserland/include -Ithird_party/bearssl/inc
 
 $(CAPYLIBC_BUILD_DIR)/%.o: $(USERLAND_DIR)/%.S
@@ -1081,6 +1134,7 @@ CAPYLIBC_OBJS = \
 # rewrite a core's own loop (e.g. strlen) into a self-call (infinite recursion);
 # the word-at-a-time memcpy/memset are unaffected, matching the kernel stub.
 CAPYLIBC_STRING_OBJS = $(CAPYLIBC_BUILD_DIR)/lib/capylibc/string.o
+CAPYLIBC_RT_OBJS = $(CAPYLIBC_BUILD_DIR)/lib/capylibc/capy_rt.o
 
 $(CAPYLIBC_BUILD_DIR)/lib/capylibc/string.o: $(USERLAND_DIR)/lib/capylibc/string.c
 	@mkdir -p $(dir $@)
@@ -1219,16 +1273,43 @@ CAPYBROWSER_PIPELINE_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/origin.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/html_entities.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/html_tokenizer.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/text_shape.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/dom.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/html_parse.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_parse.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_style.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_style_apply.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_style_match.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/cascade.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/layout.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/layout_px.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/layout_px_inline.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/display_list.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_lexer.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_bridge.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_vm.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_eval.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_builtins.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_canvas.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_canvas2d.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_expr.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_runtime.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_heap.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_env.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_regex.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_stdlib.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_stdlib_extra.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_dom.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_dom_call.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_webapi.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_modules.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_ce_shadow.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_worker.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_mod_run.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_lexer.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_eval.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_eval_fn.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_stmt.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/page_render.o
 
 # One rule per sibling source dir feeding the shared output dir; Make selects the
@@ -1272,6 +1353,12 @@ $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_resources.o: $(USERLAND_DIR)/bin/c
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_navigation.o: $(USERLAND_DIR)/bin/capybrowse/browser_navigation.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYBROWSER_PIPELINE_CFLAGS) -Iuserland/bin/capybrowse $(DEPFLAGS64) -c $< -o $@
+$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_downloads.o: $(USERLAND_DIR)/bin/capybrowse/browser_downloads.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse $(DEPFLAGS64) -c $< -o $@
+$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_history.o: $(USERLAND_DIR)/bin/capybrowse/browser_history.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse $(DEPFLAGS64) -c $< -o $@
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/font8x8_data.o: src/gui/core/font8x8_data.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(DEPFLAGS64) -c $< -o $@
@@ -1303,7 +1390,10 @@ CAPYCODECS_IMAGE_SRCS := \
 	$(CAPYCODECS_DIR)/src/image/jpeg_decode.c \
 	$(CAPYCODECS_DIR)/src/image/qoi_decode.c \
 	$(CAPYCODECS_DIR)/src/image/ico_decode.c \
-	$(CAPYCODECS_DIR)/src/image/gif_decode.c
+	$(CAPYCODECS_DIR)/src/image/gif_decode.c \
+	$(CAPYCODECS_DIR)/src/image/webp_decode.c \
+	$(CAPYCODECS_DIR)/src/image/webp_vp8l.c \
+	$(CAPYCODECS_DIR)/src/image/webp_vp8.c
 
 CAPYCODECS_VIDEO_AVAILABLE :=
 CAPYCODECS_VIDEO_CFLAGS :=
@@ -1312,10 +1402,11 @@ ifneq ($(strip $(CAPYCODECS_DIR)),)
     CAPYCODECS_VIDEO_AVAILABLE := 1
     CAPYCODECS_VIDEO_CFLAGS := -DCAPYOS_HAVE_CAPYCODECS_VIDEO \
                                -I$(CAPYCODECS_DIR)/src/video
+    include $(CAPYCODECS_DIR)/src/video/sources.mk
+    CAPYCODECS_VIDEO_SRCS := $(addprefix $(CAPYCODECS_DIR)/src/video/,$(CAPY_VIDEO_SOURCE_NAMES))
     $(info [build] CapyCodecs video core (capy-codec-video v1) detected; video decode enabled)
   endif
 endif
-CAPYCODECS_VIDEO_SRCS := $(CAPYCODECS_DIR)/src/video/video_decode.c
 
 # Etapa 10: pure bounded WAV codec consumed by the CapyOS audio service. The
 # codec owns no file/device I/O; CapyOS supplies the allocator, policy and HDA
@@ -1335,10 +1426,39 @@ endif
 $(BUILD)/x86_64/capycodecs-audio/%.o: $(CAPYCODECS_DIR)/src/audio/%.c | $(BUILD) $(BUILD_GEN)
 	@mkdir -p $(dir $@)
 	$(CC64) $(CFLAGS64) $(DEPFLAGS64) -c $< -o $@
+
+ifneq ($(strip $(CAPYCODECS_IMAGE_AVAILABLE)),)
+  CFLAGS64 += -DCAPYOS_HAVE_KERNEL_CAPYCODECS_IMAGE -I$(CAPYCODECS_DIR)/src/image
+  CAPYOS64_OBJS += \
+	$(BUILD)/x86_64/capycodecs-image/image.o \
+	$(BUILD)/x86_64/capycodecs-image/bmp_decode.o \
+	$(BUILD)/x86_64/capycodecs-image/png_decode.o \
+	$(BUILD)/x86_64/capycodecs-image/jpeg_decode.o
+endif
+
+$(BUILD)/x86_64/capycodecs-image/%.o: $(CAPYCODECS_DIR)/src/image/%.c | $(BUILD) $(BUILD_GEN)
+	@mkdir -p $(dir $@)
+	$(CC64) $(CFLAGS64) $(DEPFLAGS64) -c $< -o $@
 TINF_IMAGE_SRCS := \
 	third_party/tinf/tinflate.c \
 	third_party/tinf/tinfzlib.c \
 	third_party/tinf/adler32.c
+TINF_ALL_SRCS := \
+	third_party/tinf/tinflate.c \
+	third_party/tinf/tinfzlib.c \
+	third_party/tinf/tinfgzip.c \
+	third_party/tinf/adler32.c \
+	third_party/tinf/crc32.c
+CAPYLIBC_TINF_OBJS := \
+	$(CAPYLIBC_BUILD_DIR)/third_party/tinf/tinflate.o \
+	$(CAPYLIBC_BUILD_DIR)/third_party/tinf/tinfzlib.o \
+	$(CAPYLIBC_BUILD_DIR)/third_party/tinf/tinfgzip.o \
+	$(CAPYLIBC_BUILD_DIR)/third_party/tinf/adler32.o \
+	$(CAPYLIBC_BUILD_DIR)/third_party/tinf/crc32.o
+
+$(CAPYLIBC_BUILD_DIR)/third_party/tinf/%.o: third_party/tinf/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Ithird_party/tinf $(DEPFLAGS64) -c $< -o $@
 
 # Slice 7.4b (ring-3): the same decode adapter + CapyCodecs decoders + tinf,
 # compiled as ring-3 userland objects (CC64, freestanding) into the shared
@@ -1358,32 +1478,46 @@ CAPYCODECS_IMAGE_GFX_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/qoi_decode.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/ico_decode.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/gif_decode.o \
-	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/tinflate.o \
-	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/tinfzlib.o \
-	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/adler32.o
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/webp_decode.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/webp_vp8l.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/webp_vp8.o
 
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_image.o: $(USERLAND_DIR)/bin/capybrowse/browser_image.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse $(CAPYCODECS_IMAGE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: $(CAPYCODECS_DIR)/src/image/%.c
 	@mkdir -p $(dir $@)
-	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYCODECS_IMAGE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
-$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: third_party/tinf/%.c
-	@mkdir -p $(dir $@)
-	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYCODECS_IMAGE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Os $(CAPYCODECS_IMAGE_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 endif
 
 ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
 CAPYCODECS_VIDEO_GFX_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_video.o \
-	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/video_decode.o
+	$(addprefix $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/,$(CAPY_VIDEO_SOURCE_NAMES:.c=.o))
 
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_video.o: $(USERLAND_DIR)/bin/capybrowse/browser_video.c
 	@mkdir -p $(dir $@)
-	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(DEPFLAGS64) -c $< -o $@
-$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/video_decode.o: $(CAPYCODECS_DIR)/src/video/video_decode.c
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Os -Iuserland/bin/capybrowse $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: $(CAPYCODECS_DIR)/src/video/%.c
 	@mkdir -p $(dir $@)
-	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Os $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+endif
+
+# Browser/userland-only AAC-LC decoder (NEVER linked into kernel capyos64.bin).
+CAPYCODECS_AAC_AVAILABLE :=
+CAPYCODECS_AAC_CFLAGS :=
+CAPYCODECS_AAC_GFX_OBJ :=
+CAPYCODECS_AAC_SRCS :=
+ifneq ($(strip $(CAPYCODECS_DIR)),)
+  ifneq ($(wildcard $(CAPYCODECS_DIR)/src/audio/aac_decode.h),)
+    CAPYCODECS_AAC_AVAILABLE := 1
+    CAPYCODECS_AAC_CFLAGS := -DCAPYOS_HAVE_CAPYCODECS_AAC -I$(CAPYCODECS_DIR)/src/audio
+    CAPYCODECS_AAC_SRCS := $(addprefix $(CAPYCODECS_DIR)/src/audio/,$(CAPY_AUDIO_AAC_SRCS))
+    CAPYCODECS_AAC_GFX_OBJ := $(addprefix $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/,$(CAPY_AUDIO_AAC_SRCS:.c=.o))
+$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/aac_%.o: $(CAPYCODECS_DIR)/src/audio/aac_%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Os $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(CAPYCODECS_AAC_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+  endif
 endif
 
 # Cross-repo compile rules: build the CapyBrowser text-core TUs as ring-3
@@ -1415,7 +1549,14 @@ CAPYLIBC_NET_OBJS = \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http.o \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_chunked.o \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_request.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_pool.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_client.o \
+	$(CAPYLIBC_TINF_OBJS) \
 	$(CAPYLIBC_TLS_OBJS)
+
+$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_client.o: $(USERLAND_DIR)/lib/capylibc-net/capy_net_http_client.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Ithird_party/tinf $(DEPFLAGS64) -c $< -o $@
 
 CAPYLIBC_TLS_OBJS = \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls_config.o \
@@ -1426,6 +1567,7 @@ CAPYLIBC_TLS_OBJS = \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls_bearssl_state.o \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls_bearssl_adapter.o \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls_backend.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls_session_cache.o \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls.o
 
 # Etapa 5 / Slices 5.4+5.6: REAL userland TLS handshake. PROMOTED TO DEFAULT in
@@ -1482,7 +1624,10 @@ TEST_CAPYLIBC_NET_SRCS := \
 	userland/lib/capylibc-net/capy_net_tls.c \
 	userland/lib/capylibc-net/capy_net_http.c \
 	userland/lib/capylibc-net/capy_net_http_chunked.c \
-	userland/lib/capylibc-net/capy_net_http_request.c
+	userland/lib/capylibc-net/capy_net_http_request.c \
+	userland/lib/capylibc-net/capy_net_http_pool.c \
+	userland/lib/capylibc-net/capy_net_http_client.c \
+	$(TINF_ALL_SRCS)
 
 $(TEST_CAPYLIBC_NET_BIN): $(TEST_CAPYLIBC_NET_SRCS) | $(BUILD)
 	@mkdir -p $(dir $@)
@@ -1504,6 +1649,8 @@ TEST_BROWSER_FETCH_SRCS := \
 	src/net/services/http/http_session.c \
 	src/net/services/http/http_fetch_policy.c \
 	src/net/services/http/http_hsts.c \
+	src/net/services/http/http_privacy.c \
+	src/net/services/http/http_csp.c \
 	userland/lib/capylibc-net/capy_net_url.c \
 	userland/lib/capylibc-net/capy_net_error.c
 
@@ -1788,6 +1935,8 @@ CAPYMULTIFETCH_OBJS = \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_session.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_fetch_policy.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_hsts.o \
+	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_privacy.o \
+	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_csp.o \
 	$(CAPYLIBC_OBJS) \
 	$(CAPYLIBC_NET_OBJS) \
 	$(CAPYLIBC_STRING_OBJS)
@@ -1837,7 +1986,7 @@ CAPYJS_SMOKE_OBJS = \
 	$(CAPYLIBC_STRING_OBJS)
 ifneq ($(strip $(CAPYCODECS_IMAGE_AVAILABLE)),)
 CAPYJS_SMOKE_CFLAGS += $(CAPYCODECS_IMAGE_CFLAGS)
-CAPYJS_SMOKE_OBJS += $(CAPYCODECS_IMAGE_GFX_OBJS)
+CAPYJS_SMOKE_OBJS += $(CAPYCODECS_IMAGE_GFX_OBJS) $(CAPYLIBC_TINF_OBJS)
 endif
 ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
 CAPYJS_SMOKE_CFLAGS += $(CAPYCODECS_VIDEO_CFLAGS)
@@ -1891,6 +2040,21 @@ ifdef CAPYOS_ANTIFREEZE_SMOKE
 CAPYOS64_OBJS += $(CAPY_STRESS_BLOB_OBJ)
 endif
 
+CAPYLANG_ELF := $(CAPYLIBC_BUILD_DIR)/bin/capylang/capylang.elf
+CAPYLANG_BLOB_OBJ = $(CAPYLIBC_BUILD_DIR)/bin/capylang/capylang_elf_blob.o
+$(CAPYLANG_BLOB_OBJ): $(CAPYLANG_ELF)
+	@mkdir -p '$(dir $@)'
+	cd '$(dir $<)' && $(OBJCOPY64) -I binary -O elf64-x86-64 \
+		-B i386:x86-64 \
+		--rename-section .data=.rodata,alloc,load,readonly,data,contents \
+		--add-section .note.GNU-stack=/dev/null \
+		--set-section-flags .note.GNU-stack=noload,readonly \
+		'$(notdir $<)' '$(abspath $@)'
+
+ifdef CAPYOS_CAPYLANG_SMOKE
+CAPYOS64_OBJS += $(CAPYLANG_BLOB_OBJ)
+endif
+
 # ── User binary: capygfx (Etapa 7 / Slice 7.2.2, ring-3 graphical surface smoke) ──
 # Self-contained ring-3 ELF (capylibc only; NO CapyBrowser dependency) that
 # exercises the Slice 7.2 graphical syscalls (window/fill/blit/present/poll)
@@ -1913,17 +2077,34 @@ CAPYGFX_OBJS = \
 # longer collides and capygfx also links the multi-fetch runtime (below).
 CAPYGFX_EXTRA_CFLAGS :=
 ifneq ($(strip $(CAPYBROWSER_CORE_AVAILABLE)),)
-CAPYGFX_EXTRA_CFLAGS := $(CAPYBROWSER_PIPELINE_CFLAGS) -Iuserland/bin/capybrowse
+CAPYGFX_EXTRA_CFLAGS := $(CAPYBROWSER_PIPELINE_CFLAGS) -Iuserland/bin/capybrowse -DCAPYOS_HAVE_BROWSER_FONT_BLOB
 CAPYGFX_OBJS += \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_input.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_runtime.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_modules.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_rt_storage.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_smoke.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_ime_clipboard.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_font.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_font_ttf.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_font_blob.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_svg.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_render_px.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_media.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_media_stream.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_pages.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_ui_forms.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_pipeline.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_navigation.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_downloads.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_history.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_render_pixel.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_resources.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/font8x8_data.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/toolbar.o \
 	$(CAPYLIBC_STRING_OBJS) \
+	$(CAPYLIBC_RT_OBJS) \
 	$(CAPYBROWSER_PIPELINE_OBJS)
 # Slice 7.4b: when CapyCodecs is also present, link the decode adapter + codecs +
 # tinf and compile main.c with -DCAPYOS_HAVE_CAPYCODECS_IMAGE, so capygfx decodes
@@ -1936,6 +2117,10 @@ ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
 CAPYGFX_EXTRA_CFLAGS += $(CAPYCODECS_VIDEO_CFLAGS)
 CAPYGFX_OBJS += $(CAPYCODECS_VIDEO_GFX_OBJS)
 endif
+ifneq ($(strip $(CAPYCODECS_AAC_AVAILABLE)),)
+CAPYGFX_EXTRA_CFLAGS += $(CAPYCODECS_AAC_CFLAGS)
+CAPYGFX_OBJS += $(CAPYCODECS_AAC_GFX_OBJ)
+endif
 # Etapa 7 / Slice 7.5 (alpha.303): now that the graphical core's own
 # `capy_url_parse` is renamed (CAPYBROWSER_GFX_RENAME, above), capygfx can also
 # link capylibc-net (real, unrenamed `capy_url_parse`) + the multi-fetch
@@ -1943,15 +2128,21 @@ endif
 # Reuses the exact objects built for capymultifetch (same no-rename compile
 # rules: $(CAPYLIBC_BUILD_DIR)/capymultifetch/%.o), so nothing here needs a
 # dedicated object dir -- Make just links the same .o into both binaries.
+$(CAPYLIBC_BUILD_DIR)/capygfx-net/browser_fetch.o: $(USERLAND_DIR)/bin/capybrowse/browser_fetch.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse -DCAPYOS_HTTP_CLIENT_EX $(DEPFLAGS64) -c $< -o $@
+
 CAPYGFX_EXTRA_CFLAGS += -DCAPYOS_HAVE_CAPYGFX_NET
 CAPYGFX_OBJS += \
-	$(CAPYLIBC_BUILD_DIR)/capymultifetch/browser_fetch.o \
+	$(CAPYLIBC_BUILD_DIR)/capygfx-net/browser_fetch.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/page_budget.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_cache.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_cookies.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_session.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_fetch_policy.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_hsts.o \
+	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_privacy.o \
+	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_csp.o \
 	$(CAPYLIBC_NET_OBJS)
 endif
 
@@ -1971,9 +2162,13 @@ $(CAPYLIBC_BUILD_DIR)/bin/capygfx/%.o: $(USERLAND_DIR)/bin/capygfx/%.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYGFX_EXTRA_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 
+$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_font_blob.o: $(USERLAND_DIR)/bin/capygfx/browser_font_blob.S assets/display/font_noto_pack.bin
+	@mkdir -p $(dir $@)
+	$(CC64) -m64 -c $< -o $@
+
 $(CAPYGFX_ELF): $(CAPYGFX_OBJS)
 	@mkdir -p $(dir $@)
-	$(LD64) -nostdlib -static -z noexecstack -e _start -o $@ $(CAPYGFX_OBJS)
+	$(LD64) -nostdlib -static -z noexecstack --gc-sections -e _start -o $@ $(CAPYGFX_OBJS)
 
 .PHONY: capygfx-elf
 capygfx-elf: $(CAPYGFX_ELF)
@@ -1984,13 +2179,14 @@ capygfx-elf: $(CAPYGFX_ELF)
 CAPYGFX_BLOB_OBJ = $(CAPYLIBC_BUILD_DIR)/bin/capygfx/capygfx_elf_blob.o
 
 $(CAPYGFX_BLOB_OBJ): $(CAPYGFX_ELF)
-	@mkdir -p '$(dir $@)'
-	cd '$(dir $<)' && $(OBJCOPY64) -I binary -O elf64-x86-64 \
+	@mkdir -p '$(dir $@)/stripped'
+	$(OBJCOPY64) --strip-all '$<' '$(dir $@)/stripped/capygfx.elf'
+	cd '$(dir $@)/stripped' && $(OBJCOPY64) -I binary -O elf64-x86-64 \
 		-B i386:x86-64 \
 		--rename-section .data=.rodata,alloc,load,readonly,data,contents \
 		--add-section .note.GNU-stack=/dev/null \
 		--set-section-flags .note.GNU-stack=noload,readonly \
-		'$(notdir $<)' '$(abspath $@)'
+		'capygfx.elf' '$(abspath $@)'
 
 .PHONY: capygfx-blob
 capygfx-blob: $(CAPYGFX_BLOB_OBJ)
@@ -2008,9 +2204,26 @@ capygfx-blob: $(CAPYGFX_BLOB_OBJ)
 # login->desktop flow runs untouched (kernel_spawn_capygfx_desktop, see
 # include/kernel/user_init.h). Either gate is sufficient; embedding the blob
 # twice is avoided by the single combined check below.
-ifneq (,$(CAPYOS_GFX_SMOKE)$(CAPYOS_DESKTOP_GRAPHICAL_BROWSER))
+# P04 (Etapa 16B): embed capygfx blob ONLY for the standalone CAPYOS_GFX_SMOKE
+# gate. Production desktop builds stage CAPYBRW.ELF + NOTO.BIN + BRWMAN.CFG on
+# the ESP, verify and install them into encrypted CapyFS v3, and stream from
+# disk with zero redundant copy inside capyos64.bin.
+ifneq (,$(CAPYOS_GFX_SMOKE))
 CAPYOS64_OBJS += $(CAPYGFX_BLOB_OBJ)
 endif
+
+SYSTEM_PKG_DIR := $(BUILD)/system-pkg
+SYSTEM_PKG_MANIFEST := $(SYSTEM_PKG_DIR)/BRWMAN.CFG
+.PHONY: system-browser-pkg
+system-browser-pkg: $(CAPYGFX_ELF) assets/display/font_noto_pack.bin
+	@mkdir -p "$(SYSTEM_PKG_DIR)/stripped"
+	$(OBJCOPY64) --strip-all "$(CAPYGFX_ELF)" "$(SYSTEM_PKG_DIR)/stripped/capybrowser.elf"
+	@ver=$$(cat "$(CAPYBROWSER_DIR)/VERSION" 2>/dev/null || echo "0.8.2"); \
+	python3 tools/scripts/gen_browser_manifest.py \
+		--elf "$(SYSTEM_PKG_DIR)/stripped/capybrowser.elf" \
+		--font "assets/display/font_noto_pack.bin" \
+		--version "$$ver" \
+		--out-dir "$(SYSTEM_PKG_DIR)"
 
 # Sessao 6 (2026-05-05): regras do navegador legado erradicadas.
 # Serao reabertas somente por adaptador versionado na etapa correta.
@@ -2136,7 +2349,7 @@ iso-uefi: prepare-x64-toolchain
 	$(MAKE) iso-uefi-build TOOLCHAIN64="$(TOOLCHAIN64)" X64_TOOLCHAIN_PREPARED=1
 endif
 
-iso-uefi-build: $(UEFI_LOADER) $(CAPYOS_ELF64) $(MANIFEST64) $(BOOT_CONFIG_BIN) $(MK_EFIBOOT_HOST)
+iso-uefi-build: $(UEFI_LOADER) $(CAPYOS_ELF64) $(MANIFEST64) $(BOOT_CONFIG_BIN) $(MK_EFIBOOT_HOST) system-browser-pkg
 	@if strings "$(CAPYOS_ELF64)" | grep -Fq '[music] deferred by migration bridge'; then \
 		echo "[err] migration bridge is OTA-only; refusing installer ISO"; exit 2; \
 	fi
@@ -2161,7 +2374,15 @@ iso-uefi-build: $(UEFI_LOADER) $(CAPYOS_ELF64) $(MANIFEST64) $(BOOT_CONFIG_BIN) 
 	cp $(CAPYOS_ELF64) $(ISO_DIR_EFI)/boot/capyos64.bin
 	cp $(MANIFEST64) $(ISO_DIR_EFI)/boot/manifest.bin
 	cp $(BOOT_CONFIG_BIN) $(ISO_DIR_EFI)/boot/capycfg.bin
-	$(MK_EFIBOOT_HOST) --out $(EFI_BOOT)/efiboot.img --size 16M --spc 2 --label EFIBOOT --bootx64 $(UEFI_LOADER) --kernel $(CAPYOS_ELF64) --manifest $(MANIFEST64) --bootcfg $(BOOT_CONFIG_BIN)
+	cp $(SYSTEM_PKG_DIR)/CAPYBRW.ELF $(ISO_DIR_EFI)/boot/CAPYBRW.ELF
+	cp $(SYSTEM_PKG_DIR)/NOTO.BIN $(ISO_DIR_EFI)/boot/NOTO.BIN
+	cp $(SYSTEM_PKG_DIR)/BRWMAN.CFG $(ISO_DIR_EFI)/boot/BRWMAN.CFG
+	@efiboot_bytes=$$(( $$(stat -c%s "$(UEFI_LOADER)") + $$(stat -c%s "$(CAPYOS_ELF64)") + $$(stat -c%s "$(MANIFEST64)") + $$(stat -c%s "$(BOOT_CONFIG_BIN)") + $$(stat -c%s "$(SYSTEM_PKG_DIR)/CAPYBRW.ELF") + $$(stat -c%s "$(SYSTEM_PKG_DIR)/NOTO.BIN") + $$(stat -c%s "$(SYSTEM_PKG_DIR)/BRWMAN.CFG") )); \
+	efiboot_mb=$$(( (efiboot_bytes / (1024 * 1024)) + 48 )); \
+	efiboot_mb=$$(( ((efiboot_mb + 15) / 16) * 16 )); \
+	if [ "$$efiboot_mb" -lt 64 ]; then efiboot_mb=64; fi; \
+	echo "[iso] efiboot dynamic size: $${efiboot_mb}M (payload=$${efiboot_bytes}B)"; \
+	$(MK_EFIBOOT_HOST) --out $(EFI_BOOT)/efiboot.img --size "$${efiboot_mb}M" --spc 4 --label EFIBOOT --bootx64 $(UEFI_LOADER) --kernel $(CAPYOS_ELF64) --manifest $(MANIFEST64) --bootcfg $(BOOT_CONFIG_BIN) --extra "CAPYBRW.ELF=$(SYSTEM_PKG_DIR)/CAPYBRW.ELF" --extra "NOTO.BIN=$(SYSTEM_PKG_DIR)/NOTO.BIN" --extra "BRWMAN.CFG=$(SYSTEM_PKG_DIR)/BRWMAN.CFG"
 	@set -e; ISO_OUT="$(ISO_IMG_EFI)"; LAST_BUILT="$(ISO_LAST_BUILT_FILE)"; mkdir -p "$$(dirname "$$ISO_OUT")" "$$(dirname "$$LAST_BUILT")"; if [ -e "$$ISO_OUT" ] && ! rm -f "$$ISO_OUT" 2>/dev/null; then ISO_OUT_ALT="$$ISO_OUT.$$(date +%s).iso"; echo "[warn] Nao foi possivel sobrescrever $$ISO_OUT (provavel lock/perm). Gerando $$ISO_OUT_ALT"; ISO_OUT="$$ISO_OUT_ALT"; fi; xorriso -as mkisofs -R -f -e EFI/BOOT/efiboot.img -no-emul-boot -o "$$ISO_OUT" $(ISO_DIR_EFI); test -s "$$ISO_OUT"; printf '%s\n' "$$ISO_OUT" > "$$LAST_BUILT.tmp"; mv "$$LAST_BUILT.tmp" "$$LAST_BUILT"; echo "[ok] ISO UEFI gerada em $$ISO_OUT"; echo "[ok] Ultima ISO registrada em $$LAST_BUILT"
 
 # Manifest 64-bit (para BOOT partition GPT) - LBA relativo default = 1 (logo apÃƒÆ’Ã‚Â³s o manifest)
@@ -2713,7 +2934,9 @@ TEST_SRCS   := \
                tests/fs/test_partition.c src/fs/storage/block_device.c src/fs/storage/chunk_wrapper.c src/fs/storage/offset_wrapper.c src/fs/storage/partition.c \
                tests/fs/test_capyfs_check.c src/fs/capyfs/capyfs_check.c \
                src/fs/capyfs/v3/capyfs_v3_super.c src/fs/capyfs/v3/capyfs_v3_ag_alloc.c \
-               src/fs/capyfs/v3/capyfs_v3_intent_tx.c src/fs/fsck/fsck_v3_streaming.c \
+               src/fs/capyfs/v3/capyfs_v3_btree.c src/fs/capyfs/v3/capyfs_v3_intent_tx.c \
+               src/fs/capyfs/v3/capyfs_v3_readahead.c \
+               src/fs/fsck/fsck_v3_streaming.c \
                tests/fs/test_capyfs_journal_cause.c src/fs/capyfs/capyfs_journal_integration.c \
                tests/fs/test_journal.c src/fs/journal/journal.c \
                tests/fs/test_fsck_geometry.c src/fs/fsck/fsck_geometry.c \
@@ -2721,6 +2944,7 @@ TEST_SRCS   := \
                \
                tests/gui/test_gui_event.c tests/gui/test_gui_event_helpers.c src/gui/core/event.c \
                tests/gui/test_compositor_events.c src/gui/core/compositor.c src/gui/core/compositor_damage.c src/gui/core/compositor_theme.c src/gui/core/compositor_render.c src/gui/core/compositor_cursor.c \
+               src/gui/core/compositor_v2_color.c src/gui/core/compositor_v2_effects.c src/gui/core/compositor_v2_buffers.c src/gui/core/compositor_v2_tiles.c src/gui/core/compositor_v2_wallpaper.c src/gui/core/compositor_v2_anim.c src/gui/core/compositor_assets.c src/gui/core/font_proportional.c \
                tests/gui/test_syscall_gfx_backend.c src/kernel/syscall_gfx_init.c \
                tests/gui/test_compositor_smoke_gate.c src/gui/core/compositor_smoke.c tests/stubs/stub_compositor_smoke_io.c \
                tests/gui/test_widget_damage.c src/gui/widgets/widget.c \
@@ -2743,6 +2967,7 @@ TEST_SRCS   := \
                tests/net/test_http_session.c src/net/services/http/http_session.c \
                tests/net/test_http_fetch_policy.c src/net/services/http/http_fetch_policy.c \
                tests/net/test_http_hsts.c src/net/services/http/http_hsts.c \
+               src/net/services/http/http_privacy.c src/net/services/http/http_csp.c \
                tests/net/test_browser_fetch.c userland/bin/capybrowse/browser_fetch.c \
                    userland/bin/capybrowse/page_budget.c \
                tests/net/test_net_dns.c src/net/services/dns.c \
@@ -2757,6 +2982,8 @@ TEST_SRCS   := \
                tests/net/test_syscall_net.c src/kernel/syscall_net.c \
                tests/net/test_syscall_net_init.c src/kernel/syscall_net_init.c \
                tests/kernel/test_syscall_gfx.c src/kernel/syscall_gfx.c \
+               src/audio/audio_stream_client.c \
+               tests/kernel/test_syscall_native.c src/kernel/syscall_native.c \
                \
                tests/userland/test_capylibc_abi.c \
                tests/userland/test_capylibc_string.c \
@@ -2777,6 +3004,8 @@ TEST_SRCS   := \
                     userland/lib/capylibc-net/capy_net_http.c \
                     userland/lib/capylibc-net/capy_net_http_chunked.c \
                     userland/lib/capylibc-net/capy_net_http_request.c \
+                    userland/lib/capylibc-net/capy_net_http_pool.c \
+                    userland/lib/capylibc-net/capy_net_http_client.c \
                tests/userland/test_capylibc_tls.c \
                tests/userland/test_capylibc_tls_trust.c \
                tests/userland/test_capylibc_tls_backend.c \
@@ -2788,6 +3017,7 @@ TEST_SRCS   := \
                    userland/lib/capylibc-tls/capy_tls_bearssl_state.c \
                    userland/lib/capylibc-tls/capy_tls_bearssl_adapter.c \
                    userland/lib/capylibc-tls/capy_tls_backend.c \
+                   userland/lib/capylibc-tls/capy_tls_session_cache.c \
                    userland/lib/capylibc-tls/capy_tls.c \
                \
                tests/drivers/test_keyboard_layouts.c src/drivers/input/keyboard/layouts/br_abnt2.c src/drivers/input/keyboard/layouts/us.c \
@@ -2806,7 +3036,7 @@ TEST_SRCS   := \
                tests/drivers/test_netvsc_session.c src/drivers/net/netvsc_session.c \
                tests/drivers/test_netvsp.c src/drivers/net/netvsp.c \
                tests/drivers/test_netvsc_control.c \
-               tests/drivers/test_netvsc_datapath.c src/drivers/net/netvsc_vmbus.c \
+               tests/drivers/test_netvsc_datapath.c src/drivers/net/netvsc_vmbus.c src/drivers/net/netvsc_vmbus_datapath.c \
                tests/drivers/test_rndis.c src/drivers/net/rndis.c \
                tests/drivers/test_storvsp.c src/drivers/storage/storvsp.c \
                tests/drivers/test_storvsc_session.c src/drivers/storage/storvsc_session.c \
@@ -2843,7 +3073,7 @@ TEST_SRCS   := \
                tests/kernel/test_task.c src/kernel/task.c \
                tests/kernel/test_task_iter.c src/kernel/task_iter.c \
                tests/kernel/test_task_stats.c \
-               tests/kernel/test_process_iter.c src/kernel/process.c src/kernel/process_iter.c src/kernel/container.c src/kernel/container_oom.c src/memory/vmm_regions.c \
+               tests/kernel/test_process_iter.c src/kernel/process.c src/kernel/process_iter.c src/kernel/container.c src/kernel/container_oom.c src/kernel/syscall_vfs_ext.c src/kernel/futex.c src/kernel/shm_ipc.c src/kernel/syscall_poll.c src/memory/vmm_regions.c src/memory/vmm_protect_policy.c \
                tests/kernel/test_process_destroy.c \
                tests/kernel/test_vmm_anon_regions.c \
                tests/kernel/test_context_switch.c tests/kernel/test_context_switch_contract.c src/kernel/scheduler.c \
@@ -3023,8 +3253,46 @@ endif
 endif
 endif
 
-.PHONY: test-modules-index-assets
-test: test-efi-snp test-rtc hyperv-baseline-evidence-selftest uefi-kernel-load-contract-selftest
+test-compositor-v2-effects: src/arch/x86_64/display_assets.S \
+		tests/gui/test_compositor_v2_effects.c \
+		src/gui/core/compositor.c src/gui/core/compositor_damage.c \
+		src/gui/core/compositor_theme.c src/gui/core/compositor_render.c \
+		src/gui/core/compositor_cursor.c src/gui/core/compositor_smoke.c \
+		tests/stubs/stub_compositor_smoke_io.c \
+		src/gui/core/compositor_v2_color.c src/gui/core/compositor_v2_effects.c \
+		src/gui/core/compositor_v2_buffers.c src/gui/core/compositor_v2_tiles.c \
+		src/gui/core/compositor_v2_wallpaper.c src/gui/core/compositor_v2_anim.c \
+		src/gui/core/compositor_assets.c \
+		src/gui/core/font_proportional.c src/gui/core/font.c src/gui/core/event.c \
+		src/gui/widgets/capyui_display_adapter.c \
+		$(CAPYUI_WIDGET_DIR)/capy_display_list.c $(CAPYUI_WIDGET_DIR)/capy_widget.c \
+		src/util/kstring.c | $(BUILD)
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) -std=c11 -O2 -g -Wall -Wextra -Werror \
+		-fsanitize=address,undefined -fno-omit-frame-pointer \
+		-DUNIT_TEST -DCAPYOS_HAVE_CAPYUI_WIDGET -DCAPYOS_HAVE_KERNEL_CAPYCODECS_IMAGE \
+		-Iinclude -Isrc -I$(CAPYUI_WIDGET_DIR) -I$(CAPYCODECS_DIR)/src/image \
+		src/arch/x86_64/display_assets.S \
+		tests/gui/test_compositor_v2_effects.c \
+		src/gui/core/compositor.c src/gui/core/compositor_damage.c \
+		src/gui/core/compositor_theme.c src/gui/core/compositor_render.c \
+		src/gui/core/compositor_cursor.c src/gui/core/compositor_smoke.c \
+		tests/stubs/stub_compositor_smoke_io.c \
+		src/gui/core/compositor_v2_color.c src/gui/core/compositor_v2_effects.c \
+		src/gui/core/compositor_v2_buffers.c src/gui/core/compositor_v2_tiles.c \
+		src/gui/core/compositor_v2_wallpaper.c src/gui/core/compositor_v2_anim.c \
+		src/gui/core/compositor_assets.c \
+		src/gui/core/font_proportional.c src/gui/core/font.c src/gui/core/event.c \
+		src/gui/widgets/capyui_display_adapter.c \
+		$(CAPYUI_WIDGET_DIR)/capy_display_list.c $(CAPYUI_WIDGET_DIR)/capy_widget.c \
+		src/util/kstring.c \
+		$(CAPYCODECS_DIR)/src/image/image.c \
+		$(CAPYCODECS_DIR)/src/image/jpeg_decode.c \
+		-o $(BUILD)/tests/compositor_v2_effects
+	$(BUILD)/tests/compositor_v2_effects
+
+.PHONY: test-modules-index-assets test-compositor-v2-effects
+test: test-efi-snp test-rtc hyperv-baseline-evidence-selftest uefi-kernel-load-contract-selftest test-compositor-v2-effects
 .PHONY: test-efi-snp
 test-efi-snp:
 	@mkdir -p $(BUILD)/tests
@@ -3476,13 +3744,39 @@ TEST_PIPELINE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/html/dom.c \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_apply.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_match.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px_inline.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_vm.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_builtins.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas2d.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_expr.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_runtime.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_heap.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_env.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_extra.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom_call.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_webapi.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_modules.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_ce_shadow.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_worker.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_mod_run.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_lexer.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval_fn.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stmt.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 TEST_PIPELINE_MAIN := $(BUILD)/tests/browser_pipeline_main.c
 TEST_PIPELINE_INCLUDES := \
@@ -3524,13 +3818,39 @@ TEST_BROWSER_JS_DOM_SRCS := \
 	$(CAPYBROWSER_DIR)/src/html/dom.c \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_apply.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_match.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px_inline.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_vm.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_builtins.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas2d.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_expr.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_runtime.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_heap.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_env.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_extra.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom_call.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_webapi.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_modules.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_ce_shadow.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_worker.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_mod_run.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_lexer.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval_fn.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stmt.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 
 .PHONY: test-browser-js-dom
@@ -3563,23 +3883,53 @@ TEST_BROWSER_MEDIA_SRCS := \
 	$(CAPYBROWSER_DIR)/src/html/dom.c \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_apply.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_match.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px_inline.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_vm.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_builtins.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas2d.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_expr.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_runtime.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_heap.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_env.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_extra.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom_call.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_webapi.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_modules.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_ce_shadow.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_worker.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_mod_run.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_lexer.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval_fn.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stmt.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
+
+ifneq ($(strip $(CAPYCODECS_AAC_AVAILABLE)),)
+TEST_BROWSER_MEDIA_SRCS += $(CAPYCODECS_AAC_SRCS)
+endif
 
 .PHONY: test-browser-media
 test-browser-media: $(TEST_BROWSER_MEDIA_BIN)
-	@echo "Executando testes rich media (GIF, data:image, video Y4M/GIF, CAPY_DL_VIDEO)..."
+	@echo "Executando testes rich media (GIF, WebP, data:image, video Y4M/GIF/session, AAC)..."
 	$(TEST_BROWSER_MEDIA_BIN)
 
 $(TEST_BROWSER_MEDIA_BIN): $(TEST_BROWSER_MEDIA_SRCS) | $(BUILD)
 	@mkdir -p $(BUILD)/tests
-	$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) $(CAPYCODECS_VIDEO_CFLAGS) -o $@ $(TEST_BROWSER_MEDIA_SRCS)
+	$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) $(CAPYCODECS_VIDEO_CFLAGS) $(CAPYCODECS_AAC_CFLAGS) -o $@ $(TEST_BROWSER_MEDIA_SRCS)
 endif
 endif
 endif
@@ -3600,8 +3950,47 @@ $(TEST_BROWSER_NAVIGATION_BIN): $(TEST_BROWSER_NAVIGATION_SRCS) | $(BUILD)
 	@mkdir -p $(BUILD)/tests
 	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capybrowse -o $@ $(TEST_BROWSER_NAVIGATION_SRCS)
 
+.PHONY: test-browser-security test-capylibc-net-http-client
+TEST_BROWSER_SECURITY_BIN := $(BUILD)/tests/browser_security_tests
+TEST_BROWSER_SECURITY_SRCS := \
+	tests/net/test_browser_security_features.c \
+	src/net/services/http/http_privacy.c \
+	src/net/services/http/http_csp.c \
+	userland/bin/capybrowse/browser_history.c \
+	userland/bin/capybrowse/browser_downloads.c \
+	userland/bin/capybrowse/browser_navigation.c \
+	userland/lib/capylibc-net/capy_net_url.c \
+	userland/lib/capylibc-net/capy_net_error.c
+
+test-browser-security: $(TEST_BROWSER_SECURITY_BIN)
+	@echo "Executando testes de seguranca anti-rastreamento, CSP, SSRF, historico e downloads..."
+	$(TEST_BROWSER_SECURITY_BIN)
+
+$(TEST_BROWSER_SECURITY_BIN): $(TEST_BROWSER_SECURITY_SRCS) | $(BUILD)
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capybrowse -o $@ $(TEST_BROWSER_SECURITY_SRCS)
+
+TEST_CAPYLIBC_HTTP_CLIENT_BIN := $(BUILD)/tests/capylibc_net_http_client_tests
+TEST_CAPYLIBC_HTTP_CLIENT_SRCS := \
+	tests/userland/test_capylibc_net_http_client.c \
+	userland/lib/capylibc-net/capy_net_http_pool.c \
+	userland/lib/capylibc-net/capy_net_http_client.c \
+	userland/lib/capylibc-net/capy_net_http.c \
+	userland/lib/capylibc-net/capy_net_http_chunked.c \
+	userland/lib/capylibc-net/capy_net_http_request.c \
+	userland/lib/capylibc-net/capy_net_url.c \
+	$(TINF_ALL_SRCS)
+
+test-capylibc-net-http-client: $(TEST_CAPYLIBC_HTTP_CLIENT_BIN)
+	@echo "Executando testes de HTTP/1.1 gzip, POST e download em streaming..."
+	$(TEST_CAPYLIBC_HTTP_CLIENT_BIN)
+
+$(TEST_CAPYLIBC_HTTP_CLIENT_BIN): $(TEST_CAPYLIBC_HTTP_CLIENT_SRCS) | $(BUILD)
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/lib/capylibc-net -o $@ $(TEST_CAPYLIBC_HTTP_CLIENT_SRCS)
+
 .PHONY: test-browser-shell
-test-browser-shell: test-browser-navigation
+test-browser-shell: test-browser-navigation test-browser-security test-capylibc-net-http-client
 
 ifneq ($(strip $(CAPYBROWSER_CORE_AVAILABLE)),)
 TEST_CAPYGFX_TOOLBAR_BIN := $(BUILD)/tests/capygfx_toolbar_tests
@@ -3622,7 +4011,93 @@ $(TEST_CAPYGFX_TOOLBAR_BIN): $(TEST_CAPYGFX_TOOLBAR_SRCS) | $(BUILD)
 		-Iuserland/bin/capybrowse -Iuserland/bin/capygfx \
 		-o $@ $(TEST_CAPYGFX_TOOLBAR_SRCS)
 
-test-browser-shell: test-capygfx-toolbar
+TEST_BROWSER_E2E_BIN := $(BUILD)/tests/browser_interactive_e2e_tests
+TEST_BROWSER_E2E_CORE_SRCS := \
+	tests/userland/test_browser_interactive_e2e.c \
+	userland/bin/capygfx/browser_pages.c \
+	userland/bin/capygfx/browser_ui_forms.c \
+	userland/bin/capygfx/browser_app_runtime.c \
+	userland/bin/capygfx/browser_app_modules.c \
+	userland/bin/capygfx/browser_app_rt_storage.c \
+	userland/bin/capybrowse/browser_render_pixel.c \
+	userland/bin/capybrowse/browser_resources.c \
+	userland/bin/capybrowse/browser_navigation.c \
+	src/gui/core/font8x8_data.c \
+	$(CAPYBROWSER_DIR)/src/url/url_parse.c \
+	$(CAPYBROWSER_DIR)/src/url/url_normalize.c \
+	$(CAPYBROWSER_DIR)/src/url/origin.c \
+	$(CAPYBROWSER_DIR)/src/text/html_entities.c \
+	$(CAPYBROWSER_DIR)/src/text/html_tokenizer.c \
+	$(CAPYBROWSER_DIR)/src/html/dom.c \
+	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_apply.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_match.c \
+	$(CAPYBROWSER_DIR)/src/css/cascade.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px_inline.c \
+	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_vm.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_builtins.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_canvas2d.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_expr.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js_runtime.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_heap.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_env.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_extra.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom_call.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_webapi.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_modules.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_ce_shadow.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_worker.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_mod_run.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_lexer.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval_fn.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stmt.c \
+	$(CAPYBROWSER_DIR)/src/page/page_render.c
+TEST_BROWSER_E2E_NET_SRCS := \
+	userland/bin/capybrowse/browser_fetch.c \
+	userland/bin/capybrowse/page_budget.c \
+	userland/bin/capybrowse/browser_history.c \
+	userland/bin/capybrowse/browser_downloads.c \
+	src/net/services/http/http_cache.c \
+	src/net/services/http/http_cookies.c \
+	src/net/services/http/http_session.c \
+	src/net/services/http/http_fetch_policy.c \
+	src/net/services/http/http_hsts.c \
+	src/net/services/http/http_privacy.c \
+	src/net/services/http/http_csp.c \
+	userland/lib/capylibc-net/capy_net_url.c \
+	userland/lib/capylibc-net/capy_net_error.c
+
+.PHONY: test-browser-interactive-e2e
+test-browser-interactive-e2e: $(TEST_BROWSER_E2E_BIN)
+	@echo "Executando testes E2E interativos (start page, <video>, Canvas games, redirects)..."
+	$(TEST_BROWSER_E2E_BIN)
+
+$(TEST_BROWSER_E2E_BIN): $(TEST_BROWSER_E2E_CORE_SRCS) $(TEST_BROWSER_E2E_NET_SRCS) | $(BUILD)
+	@mkdir -p $(BUILD)/tests/browser_e2e_objs
+	@for f in $(TEST_BROWSER_E2E_CORE_SRCS); do \
+		base=$$(basename "$$f" .c); \
+		$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) -Iuserland/bin/capygfx $(CAPYBROWSER_GFX_RENAME) -c "$$f" -o "$(BUILD)/tests/browser_e2e_objs/core_$${base}.o" || exit 1; \
+	done
+	@for f in $(TEST_BROWSER_E2E_NET_SRCS); do \
+		base=$$(basename "$$f" .c); \
+		$(HOST_CC) $(HOST_CFLAGS) -DCAPYOS_HTTP_CLIENT_EX -Iuserland/bin/capybrowse -c "$$f" -o "$(BUILD)/tests/browser_e2e_objs/net_$${base}.o" || exit 1; \
+	done
+	$(HOST_CC) -o $@ $(BUILD)/tests/browser_e2e_objs/*.o
+
+test-browser-shell: test-capygfx-toolbar test-browser-interactive-e2e
 endif
 
 .PHONY: modules-index modules-index-signed verify-modules-index-assets
@@ -3650,10 +4125,119 @@ verify-modules-index-assets:
 	python3 tools/scripts/verify_modules_index_assets.py \
 	  --index build/capypkg/modules-index.txt
 
-.PHONY: sdk-check
+.PHONY: sdk-check sdk-libcapyos sdk-package test-sdk-native-v1
 sdk-check:
 	$(HOST_CC) -std=c99 -Wall -Wextra -Werror -pedantic \
 	  -Isdk/include -fsyntax-only sdk/samples/hello-package/main.c
+
+SDK_BUILD_DIR := $(BUILD)/sdk
+SDK_LIB_DIR := $(SDK_BUILD_DIR)/lib
+SDK_DIST_DIR := $(SDK_BUILD_DIR)/dist
+SDK_LIBCAPYOS := $(SDK_LIB_DIR)/libcapyos.a
+SDK_CRT0 := $(SDK_LIB_DIR)/crt0.o
+
+SDK_RUNTIME_OBJS := \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc/syscall_stubs.o \
+	$(CAPYLIBC_STRING_OBJS) \
+	$(SDK_BUILD_DIR)/obj/capyos_display_helpers.o \
+	$(SDK_BUILD_DIR)/obj/capyos_bench.o
+
+$(SDK_BUILD_DIR)/obj/%.o: sdk/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Isdk/include $(DEPFLAGS64) -c $< -o $@
+
+$(SDK_CRT0): $(CAPYLIBC_BUILD_DIR)/lib/capylibc/crt0.o
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(SDK_LIBCAPYOS): $(SDK_RUNTIME_OBJS)
+	@mkdir -p $(dir $@)
+	rm -f $@
+	$(AR64) rcs $@ $(SDK_RUNTIME_OBJS)
+
+sdk-libcapyos: $(SDK_CRT0) $(SDK_LIBCAPYOS)
+
+sdk-package: sdk-libcapyos
+	@mkdir -p $(SDK_DIST_DIR)
+	tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner \
+	  -cf $(SDK_DIST_DIR)/org.capyos.sdk.native-0.1.0-alpha.bin \
+	  -C "$(CURDIR)/sdk" include bin samples \
+	  -C "$(CURDIR)/$(SDK_BUILD_DIR)" lib
+	@sha=$$(sha256sum $(SDK_DIST_DIR)/org.capyos.sdk.native-0.1.0-alpha.bin | awk '{print $$1}'); \
+	sz=$$(stat -c%s $(SDK_DIST_DIR)/org.capyos.sdk.native-0.1.0-alpha.bin); \
+	printf 'id=org.capyos.sdk.native\nversion=0.1.0-alpha\nabi=capyos-base-v3\npayload=org.capyos.sdk.native-0.1.0-alpha.bin\nsize=%s\nsha256=%s\n' "$$sz" "$$sha" \
+	  > $(SDK_DIST_DIR)/org.capyos.sdk.native-0.1.0-alpha.manifest
+	@echo "[ok] sdk-package -> $(SDK_DIST_DIR)/org.capyos.sdk.native-0.1.0-alpha.manifest"
+
+test-sdk-native-v1: sdk-libcapyos sdk-package
+	@mkdir -p $(SDK_BUILD_DIR)/tests $(SDK_BUILD_DIR)/samples $(SDK_BUILD_DIR)/pkg
+	sdk/bin/capyos-sdk build sdk/samples/native-hello-app \
+	  --cc $(CC64) --ld $(LD64) \
+	  -o $(SDK_BUILD_DIR)/samples/native-hello-app.elf
+	sdk/bin/capyos-sdk inspect $(SDK_BUILD_DIR)/samples/native-hello-app.elf >/dev/null
+	sdk/bin/capyos-sdk package $(SDK_BUILD_DIR)/samples/native-hello-app.elf \
+	  --manifest sdk/samples/native-hello-app/app.manifest \
+	  -o $(SDK_BUILD_DIR)/pkg
+	sdk/bin/capyos-sdk inspect $(SDK_BUILD_DIR)/pkg/org.capyos.samples.native_hello-0.1.0-alpha.manifest >/dev/null
+	@printf '#include <unistd.h>\nint main(void){return 0;}\n' > $(SDK_BUILD_DIR)/tests/bad_linux.c
+	@if sdk/bin/capyos-sdk build $(SDK_BUILD_DIR)/tests/bad_linux.c --cc $(CC64) --ld $(LD64) -o $(SDK_BUILD_DIR)/tests/bad_linux.elf 2>/dev/null; then \
+	  echo "[FAIL] capyos-sdk accepted forbidden <unistd.h>"; exit 1; fi
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DUNIT_TEST -Iinclude \
+	  -ffunction-sections -fdata-sections -Wl,--gc-sections \
+	  tests/userland/test_sdk_elf_validate.c src/kernel/elf_loader.c \
+	  src/memory/vmm_protect_policy.c \
+	  -o $(SDK_BUILD_DIR)/tests/sdk_elf_validate
+	$(SDK_BUILD_DIR)/tests/sdk_elf_validate $(SDK_BUILD_DIR)/samples/native-hello-app.elf
+	@echo "[ok] test-sdk-native-v1 passed"
+
+.PHONY: capylang-bench-blobs capylang-elf test-capylang-host-v1
+CAPYLANG_BENCH_BLOBS_H := $(BUILD_GEN)/capylang_bench_blobs.h
+CAPYLANG_VM_SRCS := \
+	userland/lib/capylang-vm/capylang_blake3.c \
+	userland/lib/capylang-vm/capylang_bytecode.c \
+	userland/lib/capylang-vm/capylang_vm_ops.c \
+	userland/lib/capylang-vm/capylang_vm.c \
+	userland/lib/capylang-vm/capylang_host_v1.c
+CAPYLANG_VM_OBJS := \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylang-vm/capylang_blake3.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylang-vm/capylang_bytecode.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylang-vm/capylang_vm_ops.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylang-vm/capylang_vm.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylang-vm/capylang_host_v1.o
+CAPYLANG_ELF := $(CAPYLIBC_BUILD_DIR)/bin/capylang/capylang.elf
+
+$(CAPYLANG_BENCH_BLOBS_H): tools/scripts/gen_capylang_bench_blobs.py
+	python3 tools/scripts/gen_capylang_bench_blobs.py \
+	  --out-dir $(BUILD)/capylang \
+	  --out-header $@
+
+capylang-bench-blobs: $(CAPYLANG_BENCH_BLOBS_H)
+
+$(CAPYLIBC_BUILD_DIR)/lib/capylang-vm/%.o: $(USERLAND_DIR)/lib/capylang-vm/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -DCAPYANG_DUMMY_UNUSED -DCAPYLANG_HOST_RING3_LIVE \
+	  -Iuserland/lib/capylang-vm -Isdk/include $(DEPFLAGS64) -c $< -o $@
+
+$(CAPYLIBC_BUILD_DIR)/bin/capylang/main.o: $(USERLAND_DIR)/bin/capylang/main.c $(CAPYLANG_BENCH_BLOBS_H)
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -DCAPYLANG_HOST_RING3_LIVE \
+	  -Iuserland/lib/capylang-vm -Isdk/include -I$(BUILD_GEN) $(DEPFLAGS64) -c $< -o $@
+
+$(CAPYLANG_ELF): $(CAPYLANG_BENCH_BLOBS_H) sdk-libcapyos $(CAPYLANG_VM_OBJS) $(CAPYLIBC_BUILD_DIR)/bin/capylang/main.o
+	@mkdir -p $(dir $@)
+	$(LD64) -nostdlib -static -z noexecstack -e _start -o $@ \
+	  $(SDK_CRT0) $(CAPYLIBC_BUILD_DIR)/bin/capylang/main.o $(CAPYLANG_VM_OBJS) $(SDK_LIBCAPYOS)
+	sdk/bin/capyos-sdk inspect $@ >/dev/null
+
+capylang-elf: $(CAPYLANG_ELF)
+
+test-capylang-host-v1: $(CAPYLANG_BENCH_BLOBS_H)
+	@mkdir -p $(BUILD)/tests
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DUNIT_TEST \
+	  -Iuserland/include -Iuserland/lib/capylang-vm -Isdk/include -Iinclude -I$(BUILD_GEN) \
+	  tests/userland/test_capylang_host_v1.c $(CAPYLANG_VM_SRCS) \
+	  -o $(BUILD)/tests/capylang_host_v1
+	$(BUILD)/tests/capylang_host_v1
 
 .PHONY: local-modules-index
 local-modules-index:
@@ -4233,7 +4817,7 @@ smoke-x64-qemu-capygfx-static-site:
 		$(SMOKE_X64_QEMU_CAPYGFX_STATIC_SITE_ARGS)
 
 # Regression for the production failure class: current bounded captures of
-# YouTube, Wikipedia and Tumblr are rendered consecutively by the real ring-3
+# parameterized site fixtures are rendered consecutively by the real ring-3
 # browser. The final marker is emitted only after two delayed blit/present
 # heartbeats while the process and window are still alive.
 .PHONY: smoke-x64-qemu-capygfx-real-sites
@@ -4258,13 +4842,17 @@ smoke-x64-qemu-capygfx-real-sites:
 # above. This exercises DNS + TCP + HTTPS inside the guest and is intentionally
 # opt-in: remote policy, availability or markup may change independently of
 # CapyOS. Success still requires all three pages plus two delayed presents.
+CAPYGFX_LIVE_SITE_1_URL ?= https://example.com/
+CAPYGFX_LIVE_SITE_2_URL ?= https://www.wikipedia.org/
+CAPYGFX_LIVE_SITE_3_URL ?= https://www.iana.org/
+
 .PHONY: smoke-x64-qemu-capygfx-live-sites
 smoke-x64-qemu-capygfx-live-sites:
 	@echo "Executando smoke QEMU HTTPS direto de sites reais..."
 	$(MAKE) clean
 	$(MAKE) all64 PROFILE=full CAPYOS_TLS_USERLAND_HANDSHAKE=1 \
 		CAPYOS_GFX_SMOKE=1 EXTRA_CFLAGS64='-DCAPYOS_GFX_SMOKE' \
-		EXTRA_USERLAND_CFLAGS='-DCAPYGFX_DESKTOP_INTERACTIVE -DCAPYGFX_REAL_SITE_LIVENESS_SMOKE -DCAPYGFX_INITIAL_URL=\"https://www.youtube.com/\" -DCAPYGFX_REAL_SITE_2_URL=\"https://www.wikipedia.org/\" -DCAPYGFX_REAL_SITE_3_URL=\"https://www.tumblr.com/\"'
+		EXTRA_USERLAND_CFLAGS='-DCAPYGFX_DESKTOP_INTERACTIVE -DCAPYGFX_REAL_SITE_LIVENESS_SMOKE -DCAPYGFX_INITIAL_URL=\"$(CAPYGFX_LIVE_SITE_1_URL)\" -DCAPYGFX_REAL_SITE_2_URL=\"$(CAPYGFX_LIVE_SITE_2_URL)\" -DCAPYGFX_REAL_SITE_3_URL=\"$(CAPYGFX_LIVE_SITE_3_URL)\"'
 	$(MAKE) iso-uefi ISO_REUSE_X64_VARIANT=1
 	$(MAKE) manifest64
 	python3 tools/scripts/smoke_x64_qemu_marker.py --networking \
@@ -4434,16 +5022,16 @@ audio-selftest: $(BUILD_GEN)/audio_ogg_fixture.h
 	$(BUILD)/tests/ac97_core_tests
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iinclude -I$(CAPYCODECS_DIR)/src/audio \
 		-DUNIT_TEST -DCAPYOS_HAVE_CAPYCODECS_AUDIO tests/audio/test_audio_service.c \
-		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c \
-		src/audio/audio_output.c tests/audio/stub_audio_runtime.c \
+		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c src/audio/audio_ring.c \
+		src/audio/audio_output.c src/audio/audio_stream_client.c tests/audio/stub_audio_runtime.c \
 		src/drivers/audio/hda_core.c src/drivers/audio/ac97_core.c \
 		$(CAPYCODECS_AUDIO_SRCS) \
 		-o $(BUILD)/tests/audio_service_tests
 	$(BUILD)/tests/audio_service_tests
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iinclude -I$(CAPYCODECS_DIR)/src/audio \
 		-DUNIT_TEST -DCAPYOS_HAVE_CAPYCODECS_AUDIO tests/audio/test_audio_service_backend_probe.c \
-		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c \
-		src/audio/audio_output.c tests/audio/stub_audio_runtime.c \
+		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c src/audio/audio_ring.c \
+		src/audio/audio_output.c src/audio/audio_stream_client.c tests/audio/stub_audio_runtime.c \
 		src/drivers/audio/hda_core.c src/drivers/audio/ac97_core.c \
 		$(CAPYCODECS_AUDIO_SRCS) \
 		-o $(BUILD)/tests/audio_backend_probe_tests
@@ -4451,8 +5039,8 @@ audio-selftest: $(BUILD_GEN)/audio_ogg_fixture.h
 	$(BUILD)/tests/audio_backend_probe_tests none
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iinclude -I$(CAPYCODECS_DIR)/src/audio \
 		-I$(BUILD_GEN) -DUNIT_TEST -DCAPYOS_HAVE_CAPYCODECS_AUDIO tests/audio/test_audio_service_multi.c \
-		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c \
-		src/audio/audio_output.c tests/audio/stub_audio_runtime.c \
+		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c src/audio/audio_ring.c \
+		src/audio/audio_output.c src/audio/audio_stream_client.c tests/audio/stub_audio_runtime.c \
 		src/drivers/audio/hda_core.c src/drivers/audio/ac97_core.c \
 		$(CAPYCODECS_AUDIO_SRCS) \
 		-o $(BUILD)/tests/audio_service_multi_tests
@@ -4466,6 +5054,7 @@ audio-selftest: $(BUILD_GEN)/audio_ogg_fixture.h
 .PHONY: smoke-x64-qemu-audio-playback-roundtrip
 .PHONY: audio-multi-artifact smoke-x64-qemu-audio-multi
 .PHONY: audio-ogg-artifact smoke-x64-qemu-audio-ogg
+
 .PHONY: test-usb-audio
 test: test-usb-audio
 test-usb-audio:
@@ -4498,6 +5087,48 @@ test-usb-audio:
 		-o $(BUILD)/tests/xhci_dma_lifetime
 	$(BUILD)/tests/xhci_dma_lifetime
 	python3 tools/scripts/test_usb_hid_smoke_contract.py
+
+.PHONY: test-wave16b-perf
+test: test-wave16b-perf
+test-wave16b-perf:
+	@mkdir -p $(BUILD)/tests
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -DUNIT_TEST \
+		tests/drivers/test_nvme_multiqueue.c \
+		src/drivers/nvme/nvme_commands.c src/drivers/nvme/nvme_queues.c \
+		-o $(BUILD)/tests/nvme_multiqueue_tests
+	$(BUILD)/tests/nvme_multiqueue_tests
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -DUNIT_TEST \
+		tests/drivers/test_ahci_ncq.c \
+		src/drivers/storage/ahci_commands.c src/drivers/storage/ahci_dispatch.c \
+		src/drivers/storage/ahci_ncq.c \
+		-o $(BUILD)/tests/ahci_ncq_tests
+	$(BUILD)/tests/ahci_ncq_tests
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+		-o $(BUILD)/tests/capyfs_v3_readahead_tests \
+		tests/fs/test_capyfs_v3_readahead.c src/fs/vfs/vfs.c \
+		$(wildcard src/fs/capyfs/runtime/*.c) $(CAPYFS_V3_HOST_SRCS) \
+		src/fs/capyfs/capyfs_check.c src/fs/capyfs/capyfs_journal_integration.c \
+		src/fs/journal/journal.c src/fs/cache/buffer_cache.c \
+		src/fs/storage/block_device.c src/fs/fsck/fsck.c \
+		src/fs/fsck/fsck_geometry.c src/drivers/storage/block_error.c \
+		src/security/sha256.c src/security/crypt.c
+	$(BUILD)/tests/capyfs_v3_readahead_tests
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -Iuserland/include \
+		-Iuserland/lib/capylibc-tls -DUNIT_TEST \
+		tests/net/test_net_tls_perf.c src/net/protocols/tcp.c \
+		userland/lib/capylibc-tls/capy_tls_session_cache.c \
+		-o $(BUILD)/tests/net_tls_perf_tests
+	$(BUILD)/tests/net_tls_perf_tests
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -I$(CAPYCODECS_DIR)/src/audio \
+		-DUNIT_TEST -DCAPYOS_HAVE_CAPYCODECS_AUDIO \
+		tests/audio/test_audio_low_latency.c \
+		src/audio/audio_service.c src/audio/audio_runtime.c src/audio/audio_mixer.c \
+		src/audio/audio_ring.c src/audio/audio_output.c src/audio/audio_stream_client.c \
+		tests/audio/stub_audio_runtime.c \
+		src/drivers/audio/hda_core.c src/drivers/audio/ac97_core.c \
+		$(CAPYCODECS_AUDIO_SRCS) \
+		-o $(BUILD)/tests/audio_low_latency_tests
+	$(BUILD)/tests/audio_low_latency_tests
 
 .PHONY: test-usb-audio-cross-objects
 test-usb-audio-cross-objects: $(BUILD)/x86_64/drivers/usb/xhci_iso_core.o $(BUILD)/x86_64/drivers/usb/xhci_event.o $(BUILD)/x86_64/drivers/usb/xhci_context.o
@@ -5261,7 +5892,7 @@ clean:
 	fi
 .PHONY: all all64 iso-uefi manifest64 release-checksums verify-release-checksums disk-gpt provision-vhd legacy-disabled clean test layout-audit layout-audit-report version-audit boot-perf-baseline boot-perf-baseline-selftest check-toolchain release-check smoke-x64-cli smoke-x64-boot-perf smoke-x64-vmware-dhcp smoke-x64-vmware-gui-session smoke-x64-vmware-mouse-events smoke-x64-vmware-usb-hid-keyboard smoke-x64-vmware-storage-resilience smoke-x64-vmware-scheduler-fairness smoke-x64-vmware-compositor-damage-track smoke-x64-vmware-thread-crash-survives smoke-x64-vmware-etapa-4 smoke-x64-cli-nvme smoke-x64-hello-user smoke-x64-hello-segfault smoke-x64-preemptive smoke-x64-preemptive-demo smoke-x64-preemptive-user smoke-x64-preemptive-user-2task smoke-x64-preemptive-all smoke-x64-fork-cow smoke-x64-exec smoke-x64-fork-wait smoke-x64-pipe smoke-x64-fork-crash smoke-x64-capysh smoke-x64-capyai smoke-x64-qemu-capyai-gui-async smoke-x64-qemu-installer-no-uart smoke-x64-iso inspect-disk capylibc hello-elf hello-blob exectarget-elf exectarget-blob capysh-elf capysh-blob
 
--include $(CAPYOS64_DEPS) $(UEFI_LOADER_DEPS)
+-include $(CAPYOS64_DEPS) $(UEFI_LOADER_DEPS) $(CAPYGFX_OBJS:.o=.d)
 
 .PHONY: test-acpi-power test-wifi smoke-x64-qemu-acpi-power smoke-x64-qemu-acpi-battery smoke-x64-vmware-acpi-power smoke-x64-vmware-acpi-battery-readout smoke-x64-vmware-wifi-dhcp-roundtrip
 test-acpi-power:
@@ -5344,7 +5975,20 @@ smp-desktop-artifact:
 smoke-x64-smp-desktop: smp-desktop-artifact
 	python3 tools/scripts/smoke_x64_smp.py --iso "$(SMP_DESKTOP_ISO)" --require-desktop
 
-.PHONY: antifreeze-smoke-artifact smoke-x64-qemu-antifreeze-container smoke-x64-vmware-antifreeze-container smoke-x64-vmware-smp-stress
+.PHONY: antifreeze-smoke-artifact smoke-x64-qemu-antifreeze-container smoke-x64-vmware-antifreeze-container smoke-x64-vmware-smp-stress compositor-v2-smoke-artifact smoke-x64-qemu-virtio-gpu-effects smoke-x64-vmware-compositor-60fps
+COMPOSITOR_V2_BUILD ?= build/ci/compositor-v2-smoke
+COMPOSITOR_V2_ISO := $(COMPOSITOR_V2_BUILD)/ci/CapyOS-Smoke-Media-Player-UEFI.iso
+compositor-v2-smoke-artifact:
+	$(MAKE) media-player-artifact BUILD="$(COMPOSITOR_V2_BUILD)" \
+		CAPYOS_COMPOSITOR_V2_SMOKE=1 \
+		MEDIA_PLAYER_SMOKE_FLAGS='$(MEDIA_PLAYER_SMOKE_FLAGS) -DCAPYOS_SMP_LOAD_SMOKE -DCAPYOS_COMPOSITOR_V2_SMOKE'
+
+smoke-x64-qemu-virtio-gpu-effects: compositor-v2-smoke-artifact
+	python3 tools/scripts/smoke_x64_compositor_v2.py --provider qemu --gpu both --iso "$(COMPOSITOR_V2_ISO)"
+
+smoke-x64-vmware-compositor-60fps: compositor-v2-smoke-artifact
+	python3 tools/scripts/smoke_x64_compositor_v2.py --provider vmware --iso "$(COMPOSITOR_V2_ISO)"
+
 ANTIFREEZE_BUILD ?= build/ci/antifreeze-smoke
 ANTIFREEZE_ISO := $(ANTIFREEZE_BUILD)/ci/CapyOS-Smoke-Media-Player-UEFI.iso
 antifreeze-smoke-artifact:
@@ -5357,6 +6001,30 @@ smoke-x64-qemu-antifreeze-container: antifreeze-smoke-artifact
 
 smoke-x64-vmware-antifreeze-container: antifreeze-smoke-artifact
 	python3 tools/scripts/smoke_x64_antifreeze.py --provider vmware --iso "$(ANTIFREEZE_ISO)"
+
+CAPYLANG_SMOKE_BUILD ?= build/ci/capylang-smoke
+CAPYLANG_SMOKE_ISO := $(CAPYLANG_SMOKE_BUILD)/ci/CapyOS-Smoke-CapyLang-UEFI.iso
+.PHONY: capylang-smoke-artifact smoke-x64-qemu-capylang smoke-x64-vmware-capylang-container smoke-x64-vmware-capylang-bench-games
+capylang-smoke-artifact:
+	$(MAKE) capylang-elf BUILD="$(CAPYLANG_SMOKE_BUILD)" TOOLCHAIN64=host
+	$(MAKE) all64 BUILD="$(CAPYLANG_SMOKE_BUILD)" TOOLCHAIN64=host PROFILE=full \
+		CAPYOS_CAPYLANG_SMOKE=1 EXTRA_CFLAGS64='-DCAPYOS_CAPYLANG_SMOKE'
+	@mkdir -p "$(CAPYLANG_SMOKE_BUILD)/ci"
+	$(MAKE) iso-uefi BUILD="$(CAPYLANG_SMOKE_BUILD)" TOOLCHAIN64=host PROFILE=full \
+		ISO_REUSE_X64_VARIANT=1 CAPYOS_CAPYLANG_SMOKE=1 EXTRA_CFLAGS64='-DCAPYOS_CAPYLANG_SMOKE' \
+		ISO_IMG_EFI="$(CAPYLANG_SMOKE_ISO)" \
+		ISO_LAST_BUILT_FILE="$(CAPYLANG_SMOKE_BUILD)/ci/CapyOS-Smoke-CapyLang-UEFI.last-built.txt"
+	$(MAKE) manifest64 BUILD="$(CAPYLANG_SMOKE_BUILD)" TOOLCHAIN64=host PROFILE=full \
+		CAPYOS_CAPYLANG_SMOKE=1 EXTRA_CFLAGS64='-DCAPYOS_CAPYLANG_SMOKE'
+
+smoke-x64-qemu-capylang: capylang-smoke-artifact
+	python3 tools/scripts/smoke_x64_capylang.py --provider qemu --mode all --iso "$(CAPYLANG_SMOKE_ISO)"
+
+smoke-x64-vmware-capylang-container: capylang-smoke-artifact
+	python3 tools/scripts/smoke_x64_capylang.py --provider vmware --mode container --iso "$(CAPYLANG_SMOKE_ISO)"
+
+smoke-x64-vmware-capylang-bench-games: capylang-smoke-artifact
+	python3 tools/scripts/smoke_x64_capylang.py --provider vmware --mode bench-games --iso "$(CAPYLANG_SMOKE_ISO)"
 
 smoke-x64-vmware-smp-stress:
 	$(MAKE) iso-uefi
@@ -5481,6 +6149,9 @@ TEST_CONTAINER_QUOTAS_SRCS := \
 	src/kernel/container.c \
 	src/kernel/container_oom.c \
 	src/kernel/process.c \
+	src/kernel/syscall_vfs_ext.c \
+	src/kernel/futex.c \
+	src/kernel/shm_ipc.c \
 	src/kernel/task.c \
 	src/kernel/scheduler.c \
 	src/kernel/pipe.c \
@@ -5521,3 +6192,386 @@ $(BUILD)/tests/modules_progress: tests/config/test_modules_progress.c \
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) -O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
 		-fsanitize=address,undefined -o $@ $(filter %.c,$^)
+
+TEST_VMM_PROTECT_BIN := $(BUILD)/tests/vmm_protect_tests
+TEST_VMM_PROTECT_SRCS := \
+	tests/kernel/test_vmm_protect.c \
+	src/memory/vmm_protect.c \
+	src/memory/vmm_protect_policy.c
+
+.PHONY: test-vmm-protect
+test-vmm-protect: $(TEST_VMM_PROTECT_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_VMM_PROTECT_BIN): $(TEST_VMM_PROTECT_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_VMM_PROTECT_SRCS)
+
+TEST_ELF_STREAM_BIN := $(BUILD)/tests/elf_stream_tests
+TEST_ELF_STREAM_SRCS := \
+	tests/kernel/test_elf_stream.c \
+	src/kernel/elf_stream_policy.c \
+	src/memory/vmm_protect_policy.c
+
+.PHONY: test-elf-stream
+test-elf-stream: $(TEST_ELF_STREAM_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_ELF_STREAM_BIN): $(TEST_ELF_STREAM_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_ELF_STREAM_SRCS)
+
+TEST_PKG_STREAM_BIN := $(BUILD)/tests/pkg_stream_install_tests
+TEST_PKG_STREAM_SRCS := \
+	tests/services/test_pkg_stream_install.c \
+	src/services/pkg_stream_install.c \
+	src/security/sha256.c \
+	src/security/sha512.c \
+	src/security/ed25519.c \
+	src/security/ed25519_group.c \
+	src/security/ed25519_encode.c \
+	src/security/ed25519_scalar.c \
+	src/security/fe25519.c
+
+.PHONY: test-pkg-stream-install
+test-pkg-stream-install: $(TEST_PKG_STREAM_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_PKG_STREAM_BIN): $(TEST_PKG_STREAM_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_PKG_STREAM_SRCS)
+
+TEST_P05_VFS_QUOTAS_BIN := $(BUILD)/tests/p05_vfs_quotas_tests
+TEST_P05_VFS_QUOTAS_SRCS := \
+	tests/kernel/test_p05_vfs_quotas.c \
+	tests/stubs/stub_kmem.c \
+	tests/stubs/stub_vmm.c \
+	src/kernel/syscall_vfs_ext.c \
+	userland/lib/capylibc/capy_rt.c \
+	src/kernel/container.c \
+	src/kernel/container_oom.c \
+	src/kernel/process.c \
+	src/kernel/task.c \
+	src/kernel/scheduler.c \
+	src/kernel/pipe.c \
+	src/kernel/spinlock.c \
+	src/memory/pmm.c \
+	src/memory/pmm_refcount.c \
+	src/memory/vmm_regions.c
+
+.PHONY: test-p05-vfs-quotas
+test-p05-vfs-quotas: $(TEST_P05_VFS_QUOTAS_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P05_VFS_QUOTAS_BIN): $(TEST_P05_VFS_QUOTAS_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/include -O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P05_VFS_QUOTAS_SRCS)
+
+TEST_BROWSER_FONT_P06_BIN := $(BUILD)/tests/browser_font_p06_tests
+TEST_BROWSER_FONT_P06_SRCS := \
+	tests/userland/test_browser_font_p06.c \
+	userland/bin/capygfx/browser_font.c \
+	userland/bin/capygfx/browser_font_ttf.c \
+	src/gui/core/font8x8_data.c \
+	$(CAPYBROWSER_DIR)/src/text/text_shape.c
+
+.PHONY: test-browser-font-p06
+test-browser-font-p06: $(TEST_BROWSER_FONT_P06_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_BROWSER_FONT_P06_BIN): $(TEST_BROWSER_FONT_P06_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capygfx -I$(CAPYBROWSER_DIR)/src/text -I$(CAPYBROWSER_DIR)/src/adapter \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie -fsanitize=address,undefined -o $@ $(TEST_BROWSER_FONT_P06_SRCS)
+
+TEST_P10_BIN := $(BUILD)/tests/p10_threads_futex_tests
+TEST_P10_SRCS := \
+	tests/kernel/test_p10_threads_futex.c \
+	tests/stubs/stub_kmem.c \
+	tests/stubs/stub_vmm.c \
+	src/kernel/futex.c \
+	src/kernel/shm_ipc.c \
+	src/kernel/syscall_vfs_ext.c \
+	src/kernel/container.c \
+	src/kernel/container_oom.c \
+	src/kernel/process.c \
+	src/kernel/task.c \
+	src/kernel/scheduler.c \
+	src/kernel/pipe.c \
+	src/kernel/spinlock.c \
+	src/memory/pmm.c \
+	src/memory/pmm_refcount.c \
+	src/memory/vmm_regions.c
+
+.PHONY: test-p10-threads-futex
+test-p10-threads-futex: $(TEST_P10_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P10_BIN): $(TEST_P10_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P10_SRCS)
+
+TEST_P11_BIN := $(BUILD)/tests/p11_shm_ipc_tests
+TEST_P11_SRCS := \
+	tests/kernel/test_p11_shm_ipc.c \
+	tests/stubs/stub_kmem.c \
+	tests/stubs/stub_vmm.c \
+	src/kernel/shm_ipc.c \
+	src/kernel/futex.c \
+	src/kernel/syscall_vfs_ext.c \
+	src/kernel/container.c \
+	src/kernel/container_oom.c \
+	src/kernel/process.c \
+	src/kernel/task.c \
+	src/kernel/scheduler.c \
+	src/kernel/pipe.c \
+	src/kernel/spinlock.c \
+	src/memory/pmm.c \
+	src/memory/pmm_refcount.c \
+	src/memory/vmm_regions.c
+
+.PHONY: test-p11-shm-ipc
+test-p11-shm-ipc: $(TEST_P11_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P11_BIN): $(TEST_P11_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P11_SRCS)
+
+TEST_P12_BIN := $(BUILD)/tests/p12_poll_net_ipv6_tests
+TEST_P12_SRCS := \
+	tests/kernel/test_p12_poll_net_ipv6.c \
+	tests/stubs/stub_kmem.c \
+	tests/stubs/stub_vmm.c \
+	src/kernel/syscall_poll.c \
+	src/net/core/ipv6_addr.c \
+	src/kernel/shm_ipc.c \
+	src/kernel/futex.c \
+	src/kernel/syscall_vfs_ext.c \
+	src/kernel/container.c \
+	src/kernel/container_oom.c \
+	src/kernel/process.c \
+	src/kernel/task.c \
+	src/kernel/scheduler.c \
+	src/kernel/pipe.c \
+	src/kernel/spinlock.c \
+	src/memory/pmm.c \
+	src/memory/pmm_refcount.c \
+	src/memory/vmm_regions.c
+
+.PHONY: test-p12-poll-net-ipv6
+test-p12-poll-net-ipv6: $(TEST_P12_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P12_BIN): $(TEST_P12_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P12_SRCS)
+
+TEST_P13_BIN := $(BUILD)/tests/p13_resources_transport_tests
+TEST_P13_SRCS := \
+	tests/userland/test_p13_resources_transport.c \
+	userland/bin/capybrowse/browser_resources.c \
+	$(CAPYBROWSER_DIR)/src/html/dom.c \
+	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
+	$(CAPYBROWSER_DIR)/src/text/html_tokenizer.c \
+	$(CAPYBROWSER_DIR)/src/text/html_entities.c \
+	$(CAPYBROWSER_DIR)/src/url/url_parse.c \
+	$(CAPYBROWSER_DIR)/src/url/url_normalize.c \
+	$(CAPYBROWSER_DIR)/src/url/origin.c
+
+.PHONY: test-p13-resources-transport
+test-p13-resources-transport: $(TEST_P13_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P13_BIN): $(TEST_P13_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capybrowse \
+		-I$(CAPYBROWSER_DIR)/src/html -I$(CAPYBROWSER_DIR)/src/text \
+		-I$(CAPYBROWSER_DIR)/src/url \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P13_SRCS)
+
+TEST_P14_BIN := $(BUILD)/tests/p14_fetch_downloads_tests
+TEST_P14_SRCS := \
+	tests/userland/test_p14_fetch_downloads.c \
+	userland/bin/capybrowse/browser_downloads.c \
+	userland/bin/capybrowse/browser_navigation.c \
+	src/net/services/http/http_privacy.c
+
+.PHONY: test-p14-fetch-downloads
+test-p14-fetch-downloads: $(TEST_P14_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P14_BIN): $(TEST_P14_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capybrowse -Iinclude \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P14_SRCS)
+
+TEST_P16_BIN := $(BUILD)/tests/p16_storage_isolation_tests
+TEST_P16_SRCS := \
+	tests/userland/test_p16_storage_isolation.c \
+	userland/bin/capygfx/browser_app_rt_storage.c
+
+.PHONY: test-p16-storage-isolation
+test-p16-storage-isolation: $(TEST_P16_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P16_BIN): $(TEST_P16_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capygfx -Iuserland/bin/capybrowse \
+		-Iinclude -I$(CAPYBROWSER_DIR)/src/html -I$(CAPYBROWSER_DIR)/src/page \
+		-I$(CAPYBROWSER_DIR)/src/url -I$(CAPYBROWSER_DIR)/src/css \
+		-I$(CAPYBROWSER_DIR)/src/layout -I$(CAPYBROWSER_DIR)/src/js \
+		-I$(CAPYBROWSER_DIR)/src/displaylist \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P16_SRCS)
+
+TEST_P18_BIN := $(BUILD)/tests/p18_surface_audio_stream_tests
+TEST_P18_SRCS := \
+	tests/kernel/test_p18_surface_audio_stream.c \
+	src/audio/audio_stream_client.c
+
+.PHONY: test-p18-surface-audio-stream
+test-p18-surface-audio-stream: $(TEST_P18_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P18_BIN): $(TEST_P18_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iinclude \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P18_SRCS)
+
+TEST_SOCKET_QUOTAS_BIN := $(BUILD)/tests/socket_quotas_tests
+TEST_SOCKET_QUOTAS_SRCS := \
+	tests/net/test_socket_quotas.c \
+	src/net/services/socket.c
+
+.PHONY: test-socket-quotas
+test-socket-quotas: $(TEST_SOCKET_QUOTAS_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_SOCKET_QUOTAS_BIN): $(TEST_SOCKET_QUOTAS_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iinclude \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_SOCKET_QUOTAS_SRCS)
+
+TEST_STACK_IPV6_BIN := $(BUILD)/tests/stack_ipv6_tests
+TEST_STACK_IPV6_SRCS := \
+	tests/net/test_stack_ipv6.c \
+	src/net/protocols/stack_ipv6.c
+
+.PHONY: test-stack-ipv6
+test-stack-ipv6: $(TEST_STACK_IPV6_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_STACK_IPV6_BIN): $(TEST_STACK_IPV6_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iinclude \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_STACK_IPV6_SRCS)
+
+TEST_P13_H2_BIN := $(BUILD)/tests/p13_http2_hpack_tests
+TEST_P13_H2_SRCS := \
+	tests/userland/test_p13_http2_hpack.c \
+	userland/lib/capylibc-net/capy_net_http2.c \
+	userland/lib/capylibc-net/capy_net_http2_huffman.c
+
+.PHONY: test-p13-http2-hpack
+test-p13-http2-hpack: $(TEST_P13_H2_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P13_H2_BIN): $(TEST_P13_H2_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/lib/capylibc-net \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P13_H2_SRCS)
+
+TEST_P13_H2C_BIN := $(BUILD)/tests/p13_http2_client_tests
+TEST_P13_H2C_SRCS := \
+	tests/userland/test_p13_http2_client.c \
+	userland/lib/capylibc-net/capy_net_http2_client.c \
+	userland/lib/capylibc-net/capy_net_http2.c \
+	userland/lib/capylibc-net/capy_net_http2_huffman.c
+
+.PHONY: test-p13-http2-client
+test-p13-http2-client: $(TEST_P13_H2C_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P13_H2C_BIN): $(TEST_P13_H2C_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/lib/capylibc-net \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P13_H2C_SRCS)
+
+TEST_P14_OAUTH_BIN := $(BUILD)/tests/p14_oauth_pkce_tests
+TEST_P14_OAUTH_SRCS := \
+	tests/userland/test_p14_oauth_pkce.c \
+	userland/bin/capybrowse/browser_oauth_pkce.c \
+	third_party/bearssl/src/hash/sha2small.c \
+	third_party/bearssl/src/codec/dec32be.c \
+	third_party/bearssl/src/codec/enc32be.c
+
+.PHONY: test-p14-oauth-pkce
+test-p14-oauth-pkce: $(TEST_P14_OAUTH_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P14_OAUTH_BIN): $(TEST_P14_OAUTH_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capybrowse \
+		-I$(BEARSSL_DIR)/inc -I$(BEARSSL_DIR)/src \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P14_OAUTH_SRCS)
+
+TEST_P16_IFRAME_BIN := $(BUILD)/tests/p16_iframe_sandbox_tests
+TEST_P16_IFRAME_SRCS := \
+	tests/userland/test_p16_iframe_sandbox.c \
+	userland/bin/capybrowse/browser_iframe_sandbox.c
+
+.PHONY: test-p16-iframe-sandbox
+test-p16-iframe-sandbox: $(TEST_P16_IFRAME_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P16_IFRAME_BIN): $(TEST_P16_IFRAME_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capybrowse \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P16_IFRAME_SRCS)
+
+TEST_P16_IDB_BIN := $(BUILD)/tests/p16_indexeddb_tests
+TEST_P16_IDB_SRCS := \
+	tests/userland/test_p16_indexeddb.c \
+	userland/bin/capybrowse/browser_indexeddb.c
+
+.PHONY: test-p16-indexeddb
+test-p16-indexeddb: $(TEST_P16_IDB_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P16_IDB_BIN): $(TEST_P16_IDB_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capybrowse \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P16_IDB_SRCS)
+
+TEST_P17_IME_BIN := $(BUILD)/tests/p17_ime_clipboard_tests
+TEST_P17_IME_SRCS := \
+	tests/userland/test_p17_ime_clipboard.c \
+	userland/bin/capygfx/browser_ime_clipboard.c
+
+.PHONY: test-p17-ime-clipboard
+test-p17-ime-clipboard: $(TEST_P17_IME_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P17_IME_BIN): $(TEST_P17_IME_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capygfx \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P17_IME_SRCS)

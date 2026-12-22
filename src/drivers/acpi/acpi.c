@@ -15,6 +15,9 @@
 #include "internal/acpi_s3_internal.h"
 #include "boot/handoff.h"
 #include "memory/vmm.h"
+#if !defined(ACPI_TABLES_TEST_MAIN) && !defined(UNIT_TEST)
+#include "arch/x86_64/smp.h"
+#endif
 
 /* ACPI PM1 Control Register bits */
 #define ACPI_SLP_EN (1 << 13)
@@ -243,42 +246,44 @@ void acpi_set_uefi_system_table(uint64_t system_table_addr) {
   g_efi_system_table = system_table_addr;
 }
 
-/* Parse _S5 object from DSDT to find SLP_TYPa value */
+/* Parse _S5 object from DSDT to find SLP_TYPa and optional SLP_TYPb values */
 static int parse_s5_from_dsdt(const uint8_t *dsdt, uint32_t length,
-                              uint16_t *slp_typa) {
-  /* Search for "_S5_" in DSDT (AML encoded) */
+                              uint16_t *slp_typa, uint16_t *slp_typb) {
   for (uint32_t i = 0; i + 4 < length; ++i) {
     if (dsdt[i] == '_' && dsdt[i + 1] == 'S' && dsdt[i + 2] == '5' &&
         dsdt[i + 3] == '_') {
-      /* Found _S5_ object, parse package */
-      /* Skip to package contents - this is simplified AML parsing */
-      /* Format varies but typically: _S5_ PackageOp PkgLength NumElements
-       * BytePrefix Value */
+      if (i > 0u && dsdt[i - 1u] != 0x08u && dsdt[i - 1u] != '\\' &&
+          dsdt[i - 1u] != '^' && dsdt[i - 1u] != '_') {
+        continue;
+      }
       uint32_t j = i + 4;
-
-      /* Skip any name path or method wrapper */
       while (j < length && j < i + 30) {
         if (dsdt[j] == 0x12) { /* PackageOp */
-          j++;                 /* Skip PackageOp */
-          /* Skip PkgLength (1-4 bytes) */
+          j++;
           if (j >= length) return -1;
           uint8_t lead = dsdt[j];
-          if ((lead & 0xC0) == 0) {
-            j += 1; /* 1-byte length */
-          } else {
-            j += (lead >> 6) + 1; /* Multi-byte length */
-          }
-          j++; /* Skip NumElements */
-
-          /* Now read the first element (SLP_TYPa) */
-          if (j < length) {
-            if (dsdt[j] == 0x0A && j + 1 < length && dsdt[j + 1] <= 7) { /* BytePrefix */
-              *slp_typa = ((uint16_t)dsdt[j + 1]) << 10;
-              return 0;
-            } else if (dsdt[j] <= 1) { /* AML ZeroOp / OneOp */
-              *slp_typa = ((uint16_t)dsdt[j]) << 10;
-              return 0;
+          j += ((lead & 0xC0) == 0) ? 1u : (uint32_t)((lead >> 6) + 1u);
+          if (j >= length) return -1;
+          uint8_t num_elems = dsdt[j++];
+          uint16_t vals[2] = {0u, 0u};
+          int got = 0;
+          for (int e = 0; e < 2 && e < (int)num_elems && j < length; ++e) {
+            if (dsdt[j] == 0x0A && j + 1 < length && dsdt[j + 1] <= 7) {
+              vals[e] = ((uint16_t)dsdt[j + 1]) << 10;
+              j += 2;
+              got++;
+            } else if (dsdt[j] <= 1) {
+              vals[e] = ((uint16_t)dsdt[j]) << 10;
+              j += 1;
+              got++;
+            } else {
+              break;
             }
+          }
+          if (got >= 1) {
+            *slp_typa = vals[0];
+            if (slp_typb) *slp_typb = (got >= 2) ? vals[1] : vals[0];
+            return 0;
           }
           break;
         }
@@ -303,11 +308,12 @@ int acpi_init(void) {
   g_pm1b_cnt = g_power.pm1b_control;
   g_slp_typa = g_slp_typb = ACPI_SLP_TYP_S5;
   const uint8_t *dsdt = map_firmware(NULL, g_power.dsdt_address, g_power.dsdt_length);
-  uint16_t slp_typ;
+  uint16_t slp_typa = 0u, slp_typb = 0u;
   if (dsdt && parse_s5_from_dsdt(dsdt + sizeof(struct acpi_header),
                                 g_power.dsdt_length - sizeof(struct acpi_header),
-                                &slp_typ) == 0) {
-    g_slp_typa = g_slp_typb = slp_typ;
+                                &slp_typa, &slp_typb) == 0) {
+    g_slp_typa = slp_typa;
+    g_slp_typb = slp_typb;
   }
   acpi_aml_ns_init(&g_aml_ns);
   acpi_zero_bytes(&g_ec, sizeof(g_ec));
@@ -338,41 +344,64 @@ int acpi_init(void) {
   return 0;
 }
 
-void acpi_shutdown(void) {
-  efi_reset_system(EFI_RESET_SHUTDOWN_K);
+#if !defined(ACPI_TABLES_TEST_MAIN) && !defined(UNIT_TEST)
+static int acpi_is_vmware_hypervisor(void) {
+  uint32_t eax = 0u, ebx = 0u, ecx = 0u, edx = 0u;
+  __asm__ volatile("cpuid"
+                   : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                   : "a"(0x40000000u));
+  /* "VMwareVMware" */
+  return ebx == 0x61774D56u && ecx == 0x4D566572u && edx == 0x65726177u;
+}
+#else
+static int acpi_is_vmware_hypervisor(void) { return 0; }
+#endif
 
+void acpi_shutdown(void) {
   if (!g_acpi_initialized) {
     (void)acpi_init();
   }
 
-  if (g_pm1a_cnt) {
-    /* Write S5 sleep command to PM1a_CNT */
-    outw(g_pm1a_cnt, g_slp_typa | ACPI_SLP_EN);
+#if !defined(ACPI_TABLES_TEST_MAIN) && !defined(UNIT_TEST)
+  __asm__ volatile("cli" ::: "memory");
+  smp_halt_other_cpus();
+#endif
 
-    /* If PM1b_CNT exists, write to it too */
+  efi_reset_system(EFI_RESET_SHUTDOWN_K);
+
+  if (g_pm1a_cnt) {
+    outw(g_pm1a_cnt, g_slp_typa | ACPI_SLP_EN);
     if (g_pm1b_cnt) {
       outw(g_pm1b_cnt, g_slp_typb | ACPI_SLP_EN);
     }
+    /* Wait for chipset/hypervisor S5 transition before trying fallbacks. */
+    for (volatile uint32_t i = 0u; i < 4000000u; ++i) {
+      __asm__ volatile("pause");
+    }
   }
 
-  /* Fallback: QEMU/Bochs exit ports */
-  outw(0x604, 0x2000);  /* QEMU isa-debug-exit */
-  outw(0xB004, 0x2000); /* Bochs/older QEMU */
+  /* QEMU/Bochs exit ports are unsafe on VMware; skip them there. */
+  if (!acpi_is_vmware_hypervisor()) {
+    outw(0x604, 0x2000);  /* QEMU isa-debug-exit */
+    outw(0xB004, 0x2000); /* Bochs/older QEMU */
+  }
 
-  /* Last resort: halt */
-  while (1) {
-    __asm__ volatile("hlt");
+  for (;;) {
+    __asm__ volatile("cli; hlt" ::: "memory");
   }
 }
 
 void acpi_reboot(void) {
-  efi_reset_system(EFI_RESET_COLD_K);
-
   if (!g_acpi_initialized) {
     (void)acpi_init();
   }
 
-  __asm__ volatile("cli");
+#if !defined(ACPI_TABLES_TEST_MAIN) && !defined(UNIT_TEST)
+  __asm__ volatile("cli" ::: "memory");
+  smp_halt_other_cpus();
+#endif
+
+  efi_reset_system(EFI_RESET_COLD_K);
 
   /* Method 0: ACPI FADT Reset (Hyper-V preferred) */
   if (g_acpi_initialized &&

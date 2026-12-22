@@ -23,7 +23,12 @@ static void part_path(char out[UPDATE_AGENT_PATH_MAX], unsigned part) {
     const char base[] = "/system/update/payload.bin.part";
     size_t i;
     for (i = 0; i < sizeof(base) - 1; ++i) out[i] = base[i];
-    out[i++] = (char)('0' + part);
+    if (part >= 10u) {
+        out[i++] = (char)('0' + (part / 10u));
+        out[i++] = (char)('0' + (part % 10u));
+    } else {
+        out[i++] = (char)('0' + part);
+    }
     out[i] = 0;
 }
 

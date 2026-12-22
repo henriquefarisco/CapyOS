@@ -12,10 +12,16 @@
  */
 #include "gui/inline_prompt.h"
 #include "gui/compositor.h"
+#include "gui/compositor_v2.h"
 #include "gui/font.h"
+#include "drivers/input/keyboard_compose.h"
 #include "drivers/input/keyboard_layout.h"
 #include "lang/app_language.h"
 #include <stddef.h>
+
+#define IP_AGUAS_W 264u
+#define IP_AGUAS_H 94u
+#define IP_AGUAS_R 14u
 
 #if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
 int inline_prompt_render_display_list(struct gui_window *win,
@@ -115,14 +121,6 @@ static void ip_visible_text(uint32_t start, uint32_t count, char *out,
   out[copied] = '\0';
 }
 
-static void ip_delete_at_cursor(void) {
-  uint32_t len = ip_strlen(g_p.text);
-  if (g_p.cursor >= len) return;
-  for (uint32_t i = g_p.cursor; i < len; i++) {
-    g_p.text[i] = g_p.text[i + 1u];
-  }
-}
-
 static uint32_t ip_visible_chars_for_width(const struct font *f,
                                            int32_t input_width) {
   uint32_t gw = (f && f->glyph_width) ? f->glyph_width : 8u;
@@ -130,9 +128,17 @@ static uint32_t ip_visible_chars_for_width(const struct font *f,
   return (uint32_t)(input_width - 8) / gw;
 }
 
+static int ip_is_aguas(void) {
+  return comp2_theme()->shell_mode == CAPY_SHELL_AGUAS;
+}
+
 static void ip_invalidate_input(void) {
-  if (g_p.win) {
-    struct gui_rect rect = { 8, 24, INLINE_PROMPT_WIDTH - 16u, 18u };
+  if (!g_p.win) return;
+  if (ip_is_aguas()) {
+    struct gui_rect rect = {12, 32, g_p.win->surface.width - 24u, 32u};
+    compositor_invalidate_rect(g_p.win->id, &rect);
+  } else {
+    struct gui_rect rect = {8, 24, INLINE_PROMPT_WIDTH - 16u, 18u};
     compositor_invalidate_rect(g_p.win->id, &rect);
   }
 }
@@ -152,8 +158,69 @@ static void ip_fill_rect(struct gui_surface *s, int32_t x, int32_t y,
   }
 }
 
+static void ip_paint_aguas(struct gui_window *win) {
+  const struct gui_theme_v2 *t2 = comp2_theme();
+  struct gui_surface *s = &win->surface;
+  uint32_t bg = t2->dark_mode ? 0x000F222Cu : 0x00F4FAF9u;
+  uint32_t border = t2->dark_mode ? 0x003D6A75u : 0x00B8D5D2u;
+  uint32_t field_bg = t2->dark_mode ? 0x00152B36u : 0x00FFFFFFu;
+  struct gui_rect full = {0, 0, s->width, s->height};
+  struct gui_rect inner = {1, 1, s->width > 2u ? s->width - 2u : s->width,
+                           s->height > 2u ? s->height - 2u : s->height};
+  struct gui_rect box = {14, 34, s->width > 28u ? s->width - 28u : 120u, 30u};
+  char shown[INLINE_PROMPT_TEXT_MAX];
+  char prefix[INLINE_PROMPT_TEXT_MAX];
+  uint32_t len = ip_strlen(g_p.text);
+  uint32_t cur = g_p.cursor > len ? len : g_p.cursor;
+  int32_t body_h = (int32_t)comp2_text_line_height(CAPY_FONT_BODY);
+  uint32_t cw = 0u;
+
+  win->glass_style = t2->dark_mode ? CAPY_GLASS_DARK : CAPY_GLASS_LIGHT;
+  win->bg_color = bg;
+  comp2_fill_rounded_rect(s, NULL, &full, IP_AGUAS_R, bg, 255u);
+  comp2_stroke_rounded_rect(s, NULL, &full, IP_AGUAS_R, 1u, border, 235u);
+  comp2_stroke_rounded_rect(s, NULL, &inner, IP_AGUAS_R - 1u, 1u,
+                            0x00FFFFFFu, t2->dark_mode ? 42u : 155u);
+  comp2_draw_text_ellipsized(s, NULL, 14, 11, s->width > 28u ? s->width - 28u : 80u,
+                             CAPY_FONT_BODY, g_p.title, t2->text_primary, 255u);
+  comp2_fill_rounded_rect(s, NULL, &box, 8u, field_bg, 255u);
+  comp2_stroke_rounded_rect(s, NULL, &box, 8u, 1u, t2->accent, 225u);
+
+  for (uint32_t i = 0u; i < len && i + 1u < sizeof(shown); ++i) {
+    shown[i] = g_p.secret ? '*' : g_p.text[i];
+  }
+  shown[len < sizeof(shown) ? len : sizeof(shown) - 1u] = '\0';
+  for (uint32_t i = 0u; i < cur && i + 1u < sizeof(prefix); ++i) {
+    prefix[i] = g_p.secret ? '*' : g_p.text[i];
+  }
+  prefix[cur < sizeof(prefix) ? cur : sizeof(prefix) - 1u] = '\0';
+  cw = comp2_measure_text(CAPY_FONT_BODY, prefix);
+
+  comp2_draw_text_ellipsized(s, &box, box.x + 9,
+                             box.y + ((int32_t)box.height - body_h) / 2,
+                             box.width > 18u ? box.width - 18u : 60u,
+                             CAPY_FONT_BODY, shown, t2->text_primary, 255u);
+  {
+    int32_t cx = box.x + 9 + (int32_t)cw;
+    if (cx > box.x + (int32_t)box.width - 8) cx = box.x + (int32_t)box.width - 8;
+    struct gui_rect caret = {cx, box.y + 6, 2u, box.height - 12u};
+    comp2_fill_rect_alpha(s, &box, &caret, t2->accent, 255u);
+  }
+  comp2_draw_text_ellipsized(
+      s, NULL, 14, 70, s->width > 28u ? s->width - 28u : 80u,
+      CAPY_FONT_CAPTION,
+      APP_T("Enter: confirmar  \xc2\xb7  Esc: cancelar",
+            "Enter: confirm  \xc2\xb7  Esc: cancel",
+            "Enter: confirmar  \xc2\xb7  Esc: cancelar"),
+      t2->text_secondary, 255u);
+}
+
 static void ip_paint(struct gui_window *win) {
   if (!win || win != g_p.win) return;
+  if (ip_is_aguas()) {
+    ip_paint_aguas(win);
+    return;
+  }
 #if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
   if (inline_prompt_render_display_list(win, g_p.title, g_p.text, g_p.cursor,
                                         g_p.secret) == 0) return;
@@ -218,11 +285,15 @@ static int inline_prompt_show_mode(const char *title, const char *default_text,
   g_p.secret = secret ? 1 : 0;
   g_p.on_submit = on_submit;
   g_p.ctx = ctx;
+  uint32_t pw = ip_is_aguas() ? IP_AGUAS_W : INLINE_PROMPT_WIDTH;
+  uint32_t ph = ip_is_aguas() ? IP_AGUAS_H : INLINE_PROMPT_HEIGHT;
+  uint32_t sw = 0u, sh = 0u;
+  compositor_screen_size(&sw, &sh);
   if (screen_x < 0) screen_x = 0;
   if (screen_y < 0) screen_y = 0;
-  g_p.win = compositor_create_window("Prompt", screen_x, screen_y,
-                                      INLINE_PROMPT_WIDTH,
-                                      INLINE_PROMPT_HEIGHT);
+  if (sw > pw && screen_x > (int32_t)(sw - pw - 6u)) screen_x = (int32_t)(sw - pw - 6u);
+  if (sh > ph && screen_y > (int32_t)(sh - ph - 6u)) screen_y = (int32_t)(sh - ph - 6u);
+  g_p.win = compositor_create_window("Prompt", screen_x, screen_y, pw, ph);
   if (!g_p.win) {
     g_p.on_submit = NULL;
     g_p.ctx = NULL;
@@ -232,9 +303,17 @@ static int inline_prompt_show_mode(const char *title, const char *default_text,
   g_p.win->decorated = 0;
   g_p.win->movable = 0;
   g_p.win->resizable = 0;
-  g_p.win->corner_radius = 6;
-  g_p.win->border_color = compositor_theme()->accent;
-  g_p.win->bg_color = compositor_theme()->window_bg;
+  if (ip_is_aguas()) {
+    const struct gui_theme_v2 *t2 = comp2_theme();
+    g_p.win->corner_radius = IP_AGUAS_R;
+    g_p.win->glass_style = t2->dark_mode ? CAPY_GLASS_DARK : CAPY_GLASS_LIGHT;
+    g_p.win->border_color = t2->dark_mode ? 0x003D6A75u : 0x00B8D5D2u;
+    g_p.win->bg_color = t2->dark_mode ? 0x000F222Cu : 0x00F4FAF9u;
+  } else {
+    g_p.win->corner_radius = 6;
+    g_p.win->border_color = compositor_theme()->accent;
+    g_p.win->bg_color = compositor_theme()->window_bg;
+  }
   g_p.win->z_order = COMPOSITOR_MAX_WINDOWS + 7;
   g_p.win->user_data = NULL;
   g_p.win->on_paint = ip_paint;
@@ -268,6 +347,7 @@ void inline_prompt_close(void) {
   g_p.secret = 0;
   g_p.on_submit = NULL;
   g_p.ctx = NULL;
+  comp2_blur_cache_invalidate_all();
 #if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
   inline_prompt_display_list_reset();
 #endif
@@ -296,28 +376,41 @@ int inline_prompt_handle_key(uint32_t keycode, char ch) {
     ip_zero(snap, INLINE_PROMPT_TEXT_MAX);
     return 1;
   }
-  /* Backspace. */
+  /* Backspace (UTF-8 aware). */
   if (ch == '\b' || keycode == '\b') {
-    if (g_p.cursor > 0) {
+    if (g_p.cursor > 0u) {
       uint32_t len = ip_strlen(g_p.text);
+      uint32_t start = g_p.cursor - 1u;
       if (g_p.cursor <= len) {
-        for (uint32_t i = g_p.cursor - 1u; i < len; i++) {
-          g_p.text[i] = g_p.text[i + 1u];
+        while (start > 0u && ((uint8_t)g_p.text[start] & 0xC0u) == 0x80u) start--;
+        uint32_t drop = g_p.cursor - start;
+        for (uint32_t i = start; i + drop <= len; ++i) {
+          g_p.text[i] = g_p.text[i + drop];
         }
-        g_p.cursor--;
+        g_p.cursor = start;
       }
     }
     ip_invalidate_input();
     return 1;
   }
   if (keycode == KEY_LEFT) {
-    if (g_p.cursor > 0) g_p.cursor--;
+    if (g_p.cursor > 0u) {
+      g_p.cursor--;
+      while (g_p.cursor > 0u && ((uint8_t)g_p.text[g_p.cursor] & 0xC0u) == 0x80u) {
+        g_p.cursor--;
+      }
+    }
     ip_invalidate_input();
     return 1;
   }
   if (keycode == KEY_RIGHT) {
     uint32_t len = ip_strlen(g_p.text);
-    if (g_p.cursor < len) g_p.cursor++;
+    if (g_p.cursor < len) {
+      g_p.cursor++;
+      while (g_p.cursor < len && ((uint8_t)g_p.text[g_p.cursor] & 0xC0u) == 0x80u) {
+        g_p.cursor++;
+      }
+    }
     ip_invalidate_input();
     return 1;
   }
@@ -332,23 +425,44 @@ int inline_prompt_handle_key(uint32_t keycode, char ch) {
     return 1;
   }
   if (keycode == KEY_DELETE) {
-    ip_delete_at_cursor();
-    ip_invalidate_input();
-    return 1;
-  }
-  /* Printable ASCII -> insert at cursor. */
-  if (ch >= 32 && ch < 127) {
     uint32_t len = ip_strlen(g_p.text);
-    if (len + 1u < INLINE_PROMPT_TEXT_MAX) {
-      for (uint32_t i = len; i > g_p.cursor; i--) {
-        g_p.text[i] = g_p.text[i - 1u];
+    if (g_p.cursor < len) {
+      uint32_t end = g_p.cursor + 1u;
+      while (end < len && ((uint8_t)g_p.text[end] & 0xC0u) == 0x80u) end++;
+      uint32_t drop = end - g_p.cursor;
+      for (uint32_t i = g_p.cursor; i + drop <= len; ++i) {
+        g_p.text[i] = g_p.text[i + drop];
       }
-      g_p.text[g_p.cursor] = ch;
-      g_p.cursor++;
-      g_p.text[len + 1u] = '\0';
     }
     ip_invalidate_input();
     return 1;
+  }
+  if (ch == 0x15) { /* Ctrl+U: clear field */
+    g_p.text[0] = '\0';
+    g_p.cursor = 0u;
+    ip_invalidate_input();
+    return 1;
+  }
+  /* Printable ASCII or CP850 accented character -> insert UTF-8 at cursor. */
+  if (keycode < 0x100u && ch != 0) {
+    char u8[4];
+    unsigned n = keyboard_compose_cp850_to_utf8((unsigned char)ch, u8);
+    if (n > 0u) {
+      uint32_t len = ip_strlen(g_p.text);
+      if (len + n < INLINE_PROMPT_TEXT_MAX) {
+        for (uint32_t i = len; i >= g_p.cursor; --i) {
+          g_p.text[i + n] = g_p.text[i];
+          if (i == 0u) break;
+        }
+        for (unsigned k = 0u; k < n; ++k) {
+          g_p.text[g_p.cursor + k] = u8[k];
+        }
+        g_p.cursor += n;
+        g_p.text[len + n] = '\0';
+      }
+      ip_invalidate_input();
+      return 1;
+    }
   }
   /* Outras teclas sao absorvidas pelo prompt sem efeito. */
   return 1;
@@ -368,6 +482,14 @@ int inline_prompt_handle_click(int32_t screen_x, int32_t screen_y) {
   {
     int32_t lx = screen_x - px;
     int32_t ly = screen_y - py;
+    if (ip_is_aguas()) {
+      int32_t bx = 14, by = 34, bw = (int32_t)pw - 28, bh = 30;
+      if (lx >= bx && lx < bx + bw && ly >= by && ly < by + bh) {
+        g_p.cursor = ip_strlen(g_p.text);
+        ip_invalidate_input();
+      }
+      return 1;
+    }
     int32_t bx = 8, by = 24;
     int32_t bw = (int32_t)pw - 16;
     int32_t bh = 18;

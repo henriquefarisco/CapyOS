@@ -167,4 +167,4 @@ Mesma mecânica do `capybrowse_text_smoke`, mas count-to-N:
 - `include/kernel/thread_crash_smoke.h` — isolamento de crash (entregue, Etapa 4).
 - `docs/reference/integration/capyui-widget-integration-contract.md` — contrato CapyUI.
 - `docs/architecture/smoke-marker-pattern.md` — pattern canônico dos markers.
-- `.windsurf/rules/40-decoupled-development.md` — fronteira CapyOS↔CapyUI.
+- `governance/rules/10-workspace-layout.md` — fronteira CapyOS↔CapyUI.

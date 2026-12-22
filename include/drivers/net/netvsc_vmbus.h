@@ -41,5 +41,9 @@ void netvsc_vmbus_set_datapath_active(int active);
 int netvsc_vmbus_data_path_ready(void);
 int netvsc_vmbus_send_frame(const uint8_t *frame, uint16_t len);
 int netvsc_vmbus_poll_frame(uint8_t *out, uint16_t cap, uint16_t *out_len);
+uint8_t *netvsc_vmbus_tx_acquire(uint16_t len);
+int netvsc_vmbus_tx_commit(uint16_t len);
+int netvsc_vmbus_rx_peek(const uint8_t **out_frame, uint16_t *out_len);
+void netvsc_vmbus_rx_release(void);
 
 #endif /* DRIVERS_NET_NETVSC_VMBUS_H */

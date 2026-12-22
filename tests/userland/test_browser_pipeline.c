@@ -176,9 +176,13 @@ int run_browser_pipeline_tests(void) {
         "<html><head><style>p { color: #123456; }</style>"
         "<link rel=\"preload stylesheet\" href=\"/site.css\">"
         "<link rel=\"stylesheet\" href=\"https://cdn.example/x.css\">"
+        "<noscript><link rel=stylesheet href='/fallback.css'>"
+        "<meta http-equiv=refresh content='0;url=/fallback'></noscript>"
+        "<template><script src='/deferred.js'></script>"
+        "<link rel=stylesheet href='/deferred.css'></template>"
         "</head><body><p>x</p></body></html>";
-    struct browser_resources resources;
-    CHECK(capy_page_render(resource_html, sizeof(resource_html) - 1u, NULL, 0u,
+    static struct browser_resources resources;
+    CHECK(capy_page_render_for_runtime(resource_html, sizeof(resource_html) - 1u, NULL, 0u,
                            "https://capy.example/docs/", 40,
                            &resource_page) == CAPY_PAGE_OK,
           "resource-discovery first pass renders");
@@ -186,6 +190,9 @@ int run_browser_pipeline_tests(void) {
                                      "https://capy.example/docs/",
                                      &resources) == 0,
           "resource discovery succeeds");
+    CHECK(resources.script_count == 0u &&
+              !capy_dom_find_meta_refresh(&resource_page.dom, NULL, NULL, 0u),
+          "inert resources and redirects are ignored");
     CHECK(resources.inline_css_len > 0u &&
               memcmp(resources.inline_css, "p { color: #123456; }", 21u) == 0,
           "inline style bytes preserved");

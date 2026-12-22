@@ -236,6 +236,35 @@ int userdb_iterate(int (*callback)(const struct user_record *, void *),
     return 0;
 }
 
+struct list_users_ctx {
+    struct user_record *out;
+    size_t max_users;
+    size_t count;
+};
+
+static int list_users_cb(const struct user_record *rec, void *userdata) {
+    struct list_users_ctx *ctx = (struct list_users_ctx *)userdata;
+    if (!ctx || !rec || ctx->count >= ctx->max_users) {
+        return 1;
+    }
+    struct user_record sanitized = *rec;
+    auth_memory_zero(&sanitized.salt, sizeof(sanitized.salt));
+    auth_memory_zero(&sanitized.hash, sizeof(sanitized.hash));
+    ctx->out[ctx->count++] = sanitized;
+    return 0;
+}
+
+int userdb_list_users(struct user_record *out, size_t max_users,
+                      size_t *out_count) {
+    if (out_count) *out_count = 0u;
+    if (!out || max_users == 0u) return -1;
+    struct list_users_ctx ctx = {out, max_users, 0u};
+    int rc = userdb_iterate(list_users_cb, &ctx);
+    if (rc < 0) return -1;
+    if (out_count) *out_count = ctx.count;
+    return 0;
+}
+
 struct find_ctx {
     const char *username;
     struct user_record *out;
