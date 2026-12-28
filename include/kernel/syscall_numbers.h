@@ -131,7 +131,10 @@
 #define SYS_IPC_SEND           66
 #define SYS_IPC_RECV           67
 #define SYS_POLL               68
-#define SYSCALL_COUNT   69
+#define SYS_AUDIO_STREAM       69
+#define SYS_SHM_CTL            70
+#define SYS_IPC_CTL            71
+#define SYSCALL_COUNT   72
 
 /* Stable return codes for SYS_GET_SESSION_LANG (additive ABI). PT_BR is the
  * no-session default, matching app_current_language() and the locked

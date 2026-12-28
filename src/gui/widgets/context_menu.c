@@ -13,7 +13,7 @@
 #include "drivers/input/keyboard_layout.h"
 #include <stddef.h>
 
-#define CM_AGUAS_WIDTH   204u
+#define CM_AGUAS_WIDTH   248u
 #define CM_AGUAS_ITEM_H  28u
 #define CM_AGUAS_SEP_H   9u
 #define CM_AGUAS_PAD_Y   8u
@@ -243,12 +243,23 @@ static void cm_paint_aguas(struct gui_window *win) {
         comp2_fill_rounded_rect(s, NULL, &rr, 8u, hbg, 238u);
         comp2_stroke_rounded_rect(s, NULL, &rr, 8u, 1u, hrim, 145u);
       }
-      comp2_draw_icon(s, NULL, rr.x + 8, rr.y + ((int32_t)rr.height - 15) / 2,
-                      15u, cm_icon_for_label(g_ctx.items[i].label), fg, 255u);
+      const char *label = g_ctx.items[i].label;
+      int32_t icon_y = rr.y + ((int32_t)rr.height - 15) / 2;
+      /* Checklist labels retain a readable fallback in the classic menu. */
+      if (label[0] == '[' && (label[1] == 'x' || label[1] == ' ') &&
+          label[2] == ']' && label[3] == ' ') {
+        struct gui_rect box = {rr.x + 8, icon_y, 15, 15};
+        comp2_stroke_rounded_rect(s, NULL, &box, 4, 1, fg, 120);
+        if (label[1] == 'x')
+          comp2_draw_icon(s, NULL, box.x + 1, box.y + 1, 13, CAPY_ICON_CHECK, fg, 255);
+        label += 4;
+      } else {
+        comp2_draw_icon(s, NULL, rr.x + 8, icon_y, 15u, cm_icon_for_label(label), fg, 255u);
+      }
       comp2_draw_text_ellipsized(s, NULL, rr.x + 30,
                                  rr.y + ((int32_t)rr.height - body_h) / 2,
                                  rr.width > 38u ? rr.width - 38u : 0u,
-                                 CAPY_FONT_BODY, g_ctx.items[i].label, fg, 255u);
+                                 CAPY_FONT_BODY, label, fg, 255u);
     }
     ey += (int32_t)row_h;
   }

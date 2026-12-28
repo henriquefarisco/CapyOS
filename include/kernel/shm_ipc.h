@@ -83,4 +83,110 @@ void shm_ipc_stats_get(struct shm_ipc_stats *out);
  * SYS_IPC_SEND (66), and SYS_IPC_RECV (67). */
 void syscall_shm_ipc_register(void);
 
+/* Wave 15: versioned SHM/IPC control syscalls (SYS_SHM_CTL=70, SYS_IPC_CTL=71). */
+#define CAPY_SHM_CTL_ABI_VERSION 1u
+#define CAPY_SHM_CTL_OP_GRANT    1u
+#define CAPY_SHM_CTL_OP_REVOKE   2u
+
+struct capy_shm_ctl_req {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  uint32_t op;
+  uint32_t flags;
+  uint32_t shm_id;
+  uint32_t shm_gen;
+  uint32_t target_pid;
+  uint32_t perms;
+};
+
+#define CAPY_IPC_CTL_ABI_VERSION 1u
+#define CAPY_IPC_CTL_OP_CREATE   1u
+#define CAPY_IPC_CTL_OP_ACK      2u
+#define CAPY_IPC_CTL_OP_CANCEL   3u
+#define CAPY_IPC_CTL_OP_CLOSE    4u
+
+struct capy_ipc_ctl_req {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  uint32_t op;
+  uint32_t flags;
+  uint32_t ch_id;
+  uint32_t ch_gen;
+  uint32_t peer_pid;
+  uint32_t reserved;
+  uint64_t seq;
+  uint64_t out_handle_ptr;
+};
+
+struct syscall_frame;
+int64_t sys_shm_ctl(struct syscall_frame *f);
+int64_t sys_ipc_ctl(struct syscall_frame *f);
+void syscall_shm_ipc_ctl_register(void);
+
+/* P16 (Etapa 16B): revocable, origin-stamped IPC control framing helpers for
+ * supervisor <-> renderer tab isolation. Renderers cannot spoof or override
+ * the supervisor-bound origin tuple or navigation generation. */
+#define CAPY_ORIGIN_SCHEME_MAX    16u
+#define CAPY_ORIGIN_HOST_MAX      96u
+#define CAPY_IPC_CTRL_ABI_VERSION 1u
+#define CAPY_IPC_ORIGIN_OPAQUE    0x01u
+#define CAPY_IPC_CTRL_MAX_CTXS    64u
+
+struct capy_origin_id {
+  uint32_t flags;        /* CAPY_IPC_ORIGIN_OPAQUE for sandbox/unique origins */
+  uint16_t port;         /* effective port (e.g. 80, 443, or explicit) */
+  uint16_t reserved;
+  uint64_t opaque_nonce; /* unique per opaque origin context */
+  char scheme[CAPY_ORIGIN_SCHEME_MAX];
+  char host[CAPY_ORIGIN_HOST_MAX];
+};
+
+struct capy_ipc_ctrl_frame {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  uint32_t msg_type;
+  uint32_t flags;
+  uint32_t ctx_id;
+  uint32_t origin_gen;
+  uint64_t nav_gen;
+  uint32_t shm_id;
+  uint32_t shm_gen;
+  uint64_t offset;
+  uint64_t length;
+  uint32_t payload_checksum;
+  uint32_t reserved;
+  struct capy_origin_id origin;
+};
+
+void capy_ipc_origin_init(void);
+int capy_ipc_origin_normalize(const char *scheme, const char *host,
+                              uint16_t port, uint32_t flags,
+                              uint64_t opaque_nonce,
+                              struct capy_origin_id *out);
+int capy_ipc_origin_eq(const struct capy_origin_id *a,
+                       const struct capy_origin_id *b);
+int capy_ipc_origin_ctx_create(uint32_t supervisor_pid, uint32_t renderer_pid,
+                               const struct capy_origin_id *origin,
+                               uint64_t nav_gen,
+                               struct capy_gen_handle *out_ctx);
+int capy_ipc_origin_ctx_navigate(uint32_t caller_pid,
+                                 struct capy_gen_handle ctx,
+                                 const struct capy_origin_id *new_origin,
+                                 uint64_t new_nav_gen);
+int capy_ipc_origin_ctx_revoke(uint32_t caller_pid, struct capy_gen_handle ctx);
+int capy_ipc_ctrl_encode_origin_frame(uint32_t caller_pid,
+                                      struct capy_gen_handle ctx,
+                                      uint32_t msg_type, uint32_t flags,
+                                      struct capy_gen_handle shm_h,
+                                      uint64_t offset, uint64_t length,
+                                      uint32_t payload_checksum,
+                                      struct capy_ipc_ctrl_frame *out_frame);
+int capy_ipc_ctrl_validate_frame(uint32_t receiver_pid,
+                                 struct capy_gen_handle ctx,
+                                 const struct capy_ipc_ctrl_frame *frame,
+                                 uint64_t expected_nav_gen,
+                                 struct capy_origin_id *out_origin);
+void capy_ipc_origin_on_process_exit(uint32_t pid);
+uint32_t capy_ipc_origin_active_count(void);
+
 #endif /* KERNEL_SHM_IPC_H */

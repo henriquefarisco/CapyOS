@@ -66,9 +66,55 @@ int capy_astream_set_muted(int stream_id, uint32_t owner_pid, int muted);
 int capy_astream_flush(int stream_id, uint32_t owner_pid);
 int capy_astream_close(int stream_id, uint32_t owner_pid);
 int capy_astream_status(int stream_id, struct capy_audio_stream_status *out);
+int capy_astream_status_owned(int stream_id, uint32_t owner_pid,
+                              struct capy_audio_stream_status *out);
 /* IRQ-safe saturating additive mix of all active unpaused client rings into
  * `output` (stereo interleaved S16LE, `frames` stereo frames). Muted streams
  * advance their ring silently. Returns number of active streams mixed. */
 int capy_astream_mix_all_additive(int16_t *output, uint32_t frames);
+
+/* P18b-c (Etapa 16B): versioned continuous PCM stream syscall ABI
+ * (SYS_AUDIO_STREAM = 69). Preserves SYS_AUDIO_PCM_PLAY (55) unchanged. */
+#define CAPY_AUDIO_STREAM_ABI_VERSION      1u
+#define CAPY_AUDIO_STREAM_MAX_WRITE_FRAMES 16384u
+#define CAPY_AUDIO_STREAM_TIER01_RESERVE   2u
+#define CAPY_AUDIO_STREAM_MAX_TIER2_PROC   4u
+#define CAPY_AUDIO_STREAM_MAX_TIER3_PROC   2u
+
+#define CAPY_AUDIO_STREAM_OP_OPEN   1u
+#define CAPY_AUDIO_STREAM_OP_WRITE  2u
+#define CAPY_AUDIO_STREAM_OP_PAUSE  3u
+#define CAPY_AUDIO_STREAM_OP_MUTE   4u
+#define CAPY_AUDIO_STREAM_OP_FLUSH  5u
+#define CAPY_AUDIO_STREAM_OP_STATUS 6u
+#define CAPY_AUDIO_STREAM_OP_CLOSE  7u
+
+#define CAPY_AUDIO_STREAM_FLAG_PAUSED 0x01u
+#define CAPY_AUDIO_STREAM_FLAG_MUTED  0x02u
+
+struct capy_audio_stream_req {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  uint32_t op;
+  uint32_t flags;
+  int32_t stream_id;
+  uint32_t sample_rate;
+  uint32_t channels;
+  uint32_t frames;
+  uint64_t pcm_ptr;
+  uint64_t status_ptr;
+};
+
+int capy_astream_open_for_tier(uint32_t owner_pid, uint32_t container_id,
+                               uint32_t qos_tier, uint32_t sample_rate,
+                               uint32_t channels);
+uint32_t capy_astream_active_count(void);
+int capy_astream_has_buffered(void);
+uint32_t capy_astream_close_owner(uint32_t owner_pid);
+void audio_stream_on_process_exit(uint32_t pid);
+
+struct syscall_frame;
+int64_t sys_audio_stream(struct syscall_frame *f);
+void syscall_audio_stream_register(void);
 
 #endif /* KERNEL_MEDIA_STREAM_ABI_H */

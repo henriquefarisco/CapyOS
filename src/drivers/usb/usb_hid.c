@@ -2,6 +2,7 @@
  * Scans USB devices enumerated by usb_core for HID boot protocol keyboards
  * and mice, then polls interrupt endpoints for input reports. */
 #include "drivers/usb/usb_hid.h"
+#include "drivers/input/keyboard_csi.h"
 #include "drivers/usb/usb_core.h"
 #include "drivers/usb/usb_hid_smoke.h"
 #include "kernel/log/klog.h"
@@ -48,6 +49,7 @@ struct usb_hid_state {
   uint8_t kbd_head;
   uint8_t kbd_tail;
   uint8_t prev_keys[6];
+  uint8_t super_pending;
   struct usb_hid_mouse_report mouse_report;
   int mouse_report_ready;
   /* Etapa 3 — Slice 3D external validation gate counters. */
@@ -180,6 +182,41 @@ static void usb_hid_dispatch_led_report(void) {
                                 g_hid.led_state);
 }
 
+/* Never queue a truncated CSI prefix when the ring is nearly full. */
+static void kbd_csi(const char *tail) {
+  if (!tail) return;
+  unsigned len = 0;
+  while (tail[len]) ++len;
+  unsigned free_bytes = (g_hid.kbd_tail + USB_HID_KBD_BUFFER_SIZE -
+                         g_hid.kbd_head - 1u) % USB_HID_KBD_BUFFER_SIZE;
+  if (len + 1u > free_bytes) return;
+  kbd_buffer_push(0x1B);
+  for (unsigned i = 0; i < len; ++i) kbd_buffer_push(tail[i]);
+}
+
+static int kbd_special(uint8_t key, uint8_t mods) {
+  static const char *const nav[] = {"[2~","[H","[5~","[3~","[F","[6~","[C","[D","[B","[A"};
+  static const char *const pad[] = {"[F","[B","[6~","[D",0,"[C","[H","[A","[5~","[2~","[3~"};
+  int alt = mods & 4u, ctrl = mods & 0x11u, super = mods & 0x88u;
+  if (key == 0x2Bu && super) kbd_csi("[94~");
+  else if (key == 0x2Bu && alt && !ctrl) kbd_csi("[95~");
+  else if (key == 0x2Cu && (super || alt)) kbd_csi("[93~");
+  else if (key == 0x3Du && alt && !ctrl) kbd_csi("[96~");
+  else if (key == 0x3Au && alt && ctrl) kbd_csi("[91~");
+  else if (key == 0x29u && alt && ctrl) kbd_csi("[92~");
+  else if (key >= 0x3Au && key <= 0x45u) {
+    if (!mods) kbd_csi(keyboard_function_tail(key - 0x3Au));
+  } else if (key >= 0x49u && key <= 0x52u) kbd_csi(nav[key - 0x49u]);
+  else if (key >= 0x54u && key <= 0x58u) kbd_buffer_push("/*-+\n"[key - 0x54u]);
+  else if (key >= 0x59u && key <= 0x63u) {
+    if (!!(g_hid.led_state & USB_HID_LED_NUM_LOCK) != !!(mods & 0x22u))
+      kbd_buffer_push("1234567890."[key - 0x59u]);
+    else kbd_csi(pad[key - 0x59u]);
+  } else if (key == 0x67u) kbd_buffer_push('=');
+  else return 0;
+  return 1;
+}
+
 void usb_hid_handle_keyboard_report(const struct usb_hid_keyboard_report *report) {
   if (!report) return;
   int shift = (report->modifiers & 0x22) ? 1 : 0; /* L/R Shift */
@@ -195,6 +232,10 @@ void usb_hid_handle_keyboard_report(const struct usb_hid_keyboard_report *report
    * new press of the Caps Lock key. */
   int caps = (g_hid.led_state & USB_HID_LED_CAPS_LOCK) ? 1 : 0;
   int led_changed = 0;
+  if (!(report->modifiers & 0x88u)) {
+    if (g_hid.super_pending == 1) kbd_csi("[90~");
+    g_hid.super_pending = 0;
+  } else if (!g_hid.super_pending) g_hid.super_pending = 1;
 
   for (int i = 0; i < 6; i++) {
     uint8_t key = report->keys[i];
@@ -205,7 +246,9 @@ void usb_hid_handle_keyboard_report(const struct usb_hid_keyboard_report *report
     for (int j = 0; j < 6; j++) {
       if (g_hid.prev_keys[j] == key) { already = 1; break; }
     }
+    if (g_hid.super_pending) g_hid.super_pending = 2;
     if (already) continue;
+    if (kbd_special(key, report->modifiers)) continue;
 
     /* Etapa 3 — Slice 3D §15.3: toggle latched LED state on lock key
      * press. The translation table maps these usages to 0, so they

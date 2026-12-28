@@ -120,6 +120,12 @@ const char *container_tier_label(uint32_t tier);
 const char *container_state_label(enum container_state state);
 
 int container_check_ram_alloc(uint32_t container_id, uint64_t add_pages);
+/* P11/P16: charge/uncharge SHM physical backing pages to a container's RSS
+ * without double-charging when mapped into the owning container's AS. */
+int container_charge_shm_pages(uint32_t container_id, uint64_t pages);
+void container_uncharge_shm_pages(uint32_t container_id, uint64_t pages);
+void container_shm_note_vmm_map(uint32_t container_id, uint64_t pages);
+void container_shm_note_vmm_unmap(uint32_t container_id, uint64_t pages);
 void container_family_budget_get(enum capy_qos_tier tier,
                                uint64_t *used_pages,
                                uint64_t *soft_pages,

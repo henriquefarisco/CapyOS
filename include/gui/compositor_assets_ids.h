@@ -102,7 +102,8 @@ enum capy_wallpaper_id {
   CAPY_WALLPAPER_IGARAPE = 0,
   CAPY_WALLPAPER_VAZANTE = 1,
   CAPY_WALLPAPER_BURITI = 2,
-  CAPY_WALLPAPER_COUNT = 3
+  CAPY_WALLPAPER_CUSTOM = 3,
+  CAPY_WALLPAPER_COUNT = 4
 };
 
 enum capy_app_plaque_id {

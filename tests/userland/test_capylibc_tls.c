@@ -284,10 +284,19 @@ static void test_tls_context_prepare_resets_on_reject(void) {
 /* === Managed context slot acquire/release/free ================== */
 
 static void test_tls_context_slot_acquire_release(void) {
-  struct capy_tls_context *ctx = capy_tls_context_acquire();
-  struct capy_tls_context *busy = capy_tls_context_acquire();
-  TEST("capy_tls_context_acquire exposes one managed slot");
-  if (ctx && !busy && ctx->socket_fd == -1 &&
+  struct capy_tls_context *slots[CAPY_TLS_CONTEXT_SLOT_COUNT];
+  struct capy_tls_context *ctx;
+  struct capy_tls_context *busy;
+  size_t i;
+  int all_ok = 1;
+  for (i = 0; i < CAPY_TLS_CONTEXT_SLOT_COUNT; i++) {
+    slots[i] = capy_tls_context_acquire();
+    if (!slots[i]) all_ok = 0;
+  }
+  ctx = slots[0];
+  busy = capy_tls_context_acquire();
+  TEST("capy_tls_context_acquire exposes bounded managed slots");
+  if (all_ok && ctx && !busy && ctx->socket_fd == -1 &&
       ctx->hostname[0] == '\0' &&
       ctx->config.verify_peer == 1 &&
       ctx->config.timeout_ms == CAPY_TLS_TIMEOUT_DEFAULT_MS &&
@@ -388,6 +397,9 @@ static void test_tls_context_slot_acquire_release(void) {
       PASS();
     } else FAIL("released slot was not reusable");
   } else FAIL("managed slot contract failed");
+  for (i = 1; i < CAPY_TLS_CONTEXT_SLOT_COUNT; i++) {
+    capy_tls_context_release(slots[i]);
+  }
 }
 
 static void test_tls_free_releases_managed_slot(void) {
@@ -547,13 +559,20 @@ static void test_tls_connect_releases_managed_slot_on_unsupported(void) {
 }
 
 static void test_tls_connect_reports_busy_context_slot(void) {
-  struct capy_tls_context *ctx = capy_tls_context_acquire();
-  int ok;
+  struct capy_tls_context *slots[CAPY_TLS_CONTEXT_SLOT_COUNT];
+  size_t i;
+  int ok = 1;
   TEST("capy_tls_connect_tcp reports busy managed slot");
-  ok = ctx && capy_tls_connect_tcp(3, "example.com", 0) == 0 &&
+  for (i = 0; i < CAPY_TLS_CONTEXT_SLOT_COUNT; i++) {
+    slots[i] = capy_tls_context_acquire();
+    if (!slots[i]) ok = 0;
+  }
+  ok = ok && capy_tls_connect_tcp(3, "example.com", 0) == 0 &&
        capy_tls_last_error() == CAPY_TLS_ESTATE &&
        capy_tls_last_state() == CAPY_TLS_STATE_ERROR;
-  capy_tls_context_release(ctx);
+  for (i = 0; i < CAPY_TLS_CONTEXT_SLOT_COUNT; i++) {
+    capy_tls_context_release(slots[i]);
+  }
   if (ok) PASS();
   else FAIL("busy slot was not reported as bad state");
 }

@@ -100,12 +100,16 @@ static int native_backend_audio_pcm_play(uint32_t app_id,
 }
 
 static int native_backend_query_caps(struct capy_caps_info_abi *out) {
+  struct audio_service_status ast;
   uint64_t caps = CAPY_CAP_VFS_STAT_LSEEK | CAPY_CAP_AUDIO_PCM_V1 |
                   CAPY_CAP_CONTAINER_V1 | CAPY_CAP_CLOCK_MONO_US |
                   CAPY_CAP_MPROTECT_WX | CAPY_CAP_ELF_STREAM_EXEC;
   if (!out) return -1;
   if (syscall_gfx_get_ops()) caps |= CAPY_CAP_GFX_SURFACE_V1;
   if (syscall_net_get_ops()) caps |= CAPY_CAP_NET_IPV4_V1;
+  if (audio_service_get_status(&ast) == 0 && ast.initialized && ast.available) {
+    caps |= CAPY_CAP_AUDIO_STREAM_PCM;
+  }
   out->caps_lo = caps;
   out->caps_hi = 0ULL;
   out->max_user_low = VMM_LOW_KERNEL_CLONE_BASE;

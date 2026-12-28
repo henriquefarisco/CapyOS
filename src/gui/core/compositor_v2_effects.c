@@ -745,9 +745,8 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
           dline[gx] = sline[sx];
           continue;
         }
-        uint32_t d2 = corner_sdf_dist_sq(lx, ly, (int32_t)rect->width,
-                                         (int32_t)rect->height, (int32_t)r);
-        if (d2 <= r * r) dline[gx] = sline[sx];
+        uint8_t cov = comp2_corner_coverage(lx, ly, rect->width, rect->height, r);
+        dline[gx] = comp2_blend_over_cov(dline[gx], sline[sx], 255u, cov);
       }
     }
   } else if (slot->ds_shift == 3u && r == 0u) {
@@ -879,16 +878,15 @@ void comp2_backdrop_blur_region(struct gui_surface *dst,
           col += 1u;
           continue;
         }
-        if (!row_mid && !(lx >= (int32_t)r && lx < (int32_t)(rect->width - r))) {
-          uint32_t d2 = corner_sdf_dist_sq(lx, ly, (int32_t)rect->width,
-                                           (int32_t)rect->height, (int32_t)r);
-          if (d2 > r * r) continue;
-        }
+        uint8_t cov = row_mid ? 255u :
+            comp2_corner_coverage(lx, ly, rect->width, rect->height, r);
+        if (!cov) continue;
         uint32_t x0 = sx >> sh_ds;
         if (x0 >= sbw) x0 = sbw - 1u;
         uint32_t x1 = (x0 + 1u < sbw) ? (x0 + 1u) : (sbw - 1u);
         uint32_t fx = (sx & ds_mask) << frac_shift;
-        dline[gx] = sample_bilinear_slot(s0, s1, x0, x1, fx, fy);
+        uint32_t sample = sample_bilinear_slot(s0, s1, x0, x1, fx, fy);
+        dline[gx] = cov == 255u ? sample : comp2_blend_over_cov(dline[gx], sample, 255u, cov);
       }
     }
   }

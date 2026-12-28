@@ -39,7 +39,7 @@ struct audio_service_app_volume {
  * (audio_engine_poll / stop paths). */
 struct audio_service_source {
     uint8_t used;
-    uint8_t completed;
+    uint8_t completed, paused;
     uint16_t channels;
     uint32_t app_id;
     uint8_t *pcm;
@@ -285,12 +285,52 @@ int audio_engine_get_output_status(struct audio_output_status *status) {
 }
 
 #ifdef CAPYOS_HAVE_CAPYCODECS_AUDIO
-/* The ring keeps running only while the backend reports a healthy stream;
- * a join onto a faulted ring would be silently discarded by the next poll. */
+/* The ring keeps running only while the backend reports a healthy stream. */
 static int audio_service_ring_healthy(void) {
     struct audio_output_status hardware;
     return g_output && g_output->get_status(&hardware) == 0 &&
            hardware.state == AUDIO_OUTPUT_PLAYING && !hardware.stream_error;
+}
+static int audio_service_fill_fragment(int16_t *output);
+static int audio_service_start_ring(struct audio_service_source *primary_src) {
+    struct audio_output_status hardware;
+    size_t i;
+    if (g_output->get_status(&hardware) != 0 ||
+        hardware.startup_padding_bytes > AUDIO_SERVICE_MAX_PCM_BYTES ||
+        hardware.drain_padding_bytes > AUDIO_SERVICE_MAX_PCM_BYTES ||
+        hardware.startup_padding_bytes % AUDIO_SERVICE_FRAGMENT_BYTES ||
+        hardware.drain_padding_bytes % AUDIO_SERVICE_FRAGMENT_BYTES) {
+        audio_service_error(-3, "[audio] invalid output latency contract");
+        return -1;
+    }
+    uint32_t ring_frags = AUDIO_SERVICE_MAX_PCM_BYTES / AUDIO_SERVICE_FRAGMENT_BYTES;
+    uint32_t sp_frags = hardware.startup_padding_bytes / AUDIO_SERVICE_FRAGMENT_BYTES;
+    uint32_t dp_frags = hardware.drain_padding_bytes / AUDIO_SERVICE_FRAGMENT_BYTES;
+    g_lead_fragments = audio_ring_compute_lead_fragments(
+        ring_frags, sp_frags, dp_frags, g_low_latency_mode);
+    if (primary_src) primary_src->start_bytes = hardware.startup_padding_bytes;
+    g_drain_frames = hardware.drain_padding_bytes / AUDIO_SERVICE_FRAME_BYTES;
+    g_played_bytes = 0; g_queued_bytes = 0; g_refilled_fragments = 0;
+    if (primary_src) audio_service_primary_sync();
+    for (i = 0; i < ring_frags; ++i) {
+        int16_t *frag = g_mix_buffer + i * AUDIO_SERVICE_FRAGMENT_BYTES / sizeof(int16_t);
+        if (i < sp_frags || i >= g_lead_fragments) {
+            kmemzero(frag, AUDIO_SERVICE_FRAGMENT_BYTES); continue;
+        }
+        if (audio_service_fill_fragment(frag) != 0) {
+            audio_service_error(-3, "[audio] stream prefill failed"); return -1;
+        }
+    }
+    if (g_output->play_stereo_s16(g_mix_buffer, AUDIO_SERVICE_MAX_MIX_FRAMES) != 0 ||
+        g_output->get_status(&hardware) != 0 || hardware.state != AUDIO_OUTPUT_PLAYING) {
+        audio_service_error(-3, "[audio] stream start failed"); return -1;
+    }
+    g_streaming = 1; g_dma_running = 1;
+    g_queued_bytes = (uint64_t)g_lead_fragments * AUDIO_SERVICE_FRAGMENT_BYTES;
+    g_last_position = 0; g_last_wallclock = hardware.wallclock_ticks;
+    g_last_progress_clock = hardware.wallclock_ticks;
+    audio_service_publish_snapshot();
+    return 0;
 }
 
 /* One 4096-byte stereo fragment mixed from every active source. IRQ-safe:
@@ -306,7 +346,7 @@ static int audio_service_fill_fragment(int16_t *output) {
         uint32_t stream_id;
         const int16_t *samples;
         consumed[i] = 0;
-        if (!source->used || source->completed || source->cursor >= source->frames)
+        if (!source->used || source->completed || source->paused || source->cursor >= source->frames)
             continue;
         consumed[i] = source->frames - source->cursor < frames
                           ? (size_t)(source->frames - source->cursor) : frames;
@@ -373,8 +413,7 @@ int audio_prepare_memory(const uint8_t *data, size_t size,
 int audio_engine_start_prepared(uint32_t app_id,
     struct audio_prepared_source *prepared, int exclusive) {
     struct audio_service_source *source;
-    struct audio_output_status hardware;
-    size_t slot, i;
+    size_t slot;
     if (!app_id || !prepared) return -1;
     if (prepared->error || !prepared->samples || !prepared->frames ||
         (prepared->channels != 1 && prepared->channels != 2)) {
@@ -383,9 +422,6 @@ int audio_engine_start_prepared(uint32_t app_id,
         return -1;
     }
     if (audio_engine_init() != 0) return -1;
-    /* Decode/I/O did not hold the engine gate: EOF or a fault may have been
-     * serviced in the meantime. Revalidate before changing source ownership.
-     * A rejected replacement leaves the application's old source intact. */
     audio_engine_poll();
     if (exclusive && g_silence_until && !g_pending_result &&
         !audio_service_sources_in_use() && audio_service_ring_healthy()) {
@@ -399,85 +435,34 @@ int audio_engine_start_prepared(uint32_t app_id,
         audio_service_reject(-7, "[audio] too many concurrent sources");
         return -1;
     }
-    /* Ownership transfers to the service until EOF/stop/error. DMA only sees
-     * mixed copies in its own ring, never this decoded allocation. */
     source = &g_sources[slot];
-    g_expect_next = 0;
-    g_silence_until = 0;
-    source->used = 1;
-    source->completed = 0;
-    source->channels = prepared->channels;
-    source->app_id = app_id;
-    source->pcm = prepared->samples;
-    source->frames = prepared->frames;
-    prepared->samples = 0;
-    source->cursor = 0;
+    g_expect_next = 0; g_silence_until = 0;
+    source->used = 1; source->completed = source->paused = 0;
+    source->channels = prepared->channels; source->app_id = app_id;
+    source->pcm = prepared->samples; source->frames = prepared->frames;
+    prepared->samples = 0; source->cursor = 0;
     source->playback_id = audio_service_next_playback_id();
     g_primary = slot;
-    g_status.sample_rate = 48000u;
-    g_status.channels = 2u;
-    g_status.last_error = 0;
+    g_status.sample_rate = 48000u; g_status.channels = 2u; g_status.last_error = 0;
     if (g_streaming) {
-        /* Join a running ring: this source starts at the next fragment queued,
-         * bounded by `g_lead_fragments` (~64 ms low-latency, 341 ms legacy). */
         source->start_bytes = g_queued_bytes;
         audio_service_primary_sync();
         audio_service_publish_snapshot();
         return 0;
     }
-    /* Fresh ring: stream offsets restart at zero before the legacy fields are
-     * derived from them, so played_frames reads 0 until the first poll. */
-    if (g_output->get_status(&hardware) != 0 ||
-        hardware.startup_padding_bytes > AUDIO_SERVICE_MAX_PCM_BYTES ||
-        hardware.drain_padding_bytes > AUDIO_SERVICE_MAX_PCM_BYTES ||
-        hardware.startup_padding_bytes % AUDIO_SERVICE_FRAGMENT_BYTES ||
-        hardware.drain_padding_bytes % AUDIO_SERVICE_FRAGMENT_BYTES) {
-        audio_service_error(-3, "[audio] invalid output latency contract");
-        return -1;
-    }
-    uint32_t ring_frags =
-        AUDIO_SERVICE_MAX_PCM_BYTES / AUDIO_SERVICE_FRAGMENT_BYTES;
-    uint32_t sp_frags =
-        hardware.startup_padding_bytes / AUDIO_SERVICE_FRAGMENT_BYTES;
-    uint32_t dp_frags =
-        hardware.drain_padding_bytes / AUDIO_SERVICE_FRAGMENT_BYTES;
-    g_lead_fragments = audio_ring_compute_lead_fragments(
-        ring_frags, sp_frags, dp_frags, g_low_latency_mode);
-    source->start_bytes = hardware.startup_padding_bytes;
-    g_drain_frames = hardware.drain_padding_bytes / AUDIO_SERVICE_FRAME_BYTES;
-    g_played_bytes = 0;
-    g_queued_bytes = 0;
-    g_refilled_fragments = 0;
-    audio_service_primary_sync();
-    for (i = 0; i < ring_frags; ++i) {
-        if (i < sp_frags || i >= g_lead_fragments) {
-            kmemzero(g_mix_buffer + i * AUDIO_SERVICE_FRAGMENT_BYTES / sizeof(int16_t),
-                      AUDIO_SERVICE_FRAGMENT_BYTES);
-            continue;
-        }
-        if (audio_service_fill_fragment(g_mix_buffer +
-                i * AUDIO_SERVICE_FRAGMENT_BYTES / sizeof(int16_t)) != 0) {
-            audio_service_error(-3, "[audio] stream prefill failed");
-            return -1;
-        }
-    }
-    if (g_output->play_stereo_s16(g_mix_buffer, AUDIO_SERVICE_MAX_MIX_FRAMES) != 0 ||
-        g_output->get_status(&hardware) != 0 ||
-        hardware.state != AUDIO_OUTPUT_PLAYING) {
-        audio_service_error(-3, "[audio] stream start failed");
-        return -1;
-    }
-    g_streaming = 1;
-    g_dma_running = 1;
-    g_queued_bytes = (uint64_t)g_lead_fragments * AUDIO_SERVICE_FRAGMENT_BYTES;
-    g_last_position = 0;
-    g_last_wallclock = hardware.wallclock_ticks;
-    g_last_progress_clock = hardware.wallclock_ticks;
+    if (audio_service_start_ring(source) != 0) return -1;
 #ifdef CAPYOS_MEDIA_PLAYER_SMOKE
     klog_dec(KLOG_INFO, "[audio] stream started wallclock=", g_last_wallclock);
 #endif
-    audio_service_publish_snapshot();
     return 0;
+}
+int audio_engine_ensure_astream_running(void) {
+    if (g_streaming && !g_pending_result && audio_service_ring_healthy()) return 0;
+    if (audio_engine_init() != 0) return -1;
+    if (g_dma_running && !g_streaming) return 0;
+    g_expect_next = 0; g_silence_until = 0; g_pending_result = 0;
+    g_status.sample_rate = 48000u; g_status.channels = 2u; g_status.last_error = 0;
+    return audio_service_start_ring(NULL);
 }
 #else
 int audio_prepare_memory(const uint8_t *data, size_t size,
@@ -493,6 +478,7 @@ int audio_engine_start_prepared(uint32_t app_id,
     audio_service_error(-4, "[audio] CapyCodecs audio ABI unavailable");
     return -1;
 }
+int audio_engine_ensure_astream_running(void) { return -1; }
 #endif
 
 void audio_prepared_release(struct audio_prepared_source *source) {
@@ -586,6 +572,14 @@ void audio_engine_stop(void) {
     g_status.active_app_id = 0;
     g_status.completed = 0;
     audio_service_publish_snapshot();
+}
+
+int audio_engine_set_paused(uint32_t app, uint64_t playback_id, int paused) {
+    size_t i = audio_service_source_find(app);
+    if (!app || i == AUDIO_SERVICE_NO_SOURCE || g_sources[i].completed ||
+        g_sources[i].playback_id != playback_id) return -1;
+    g_sources[i].paused = !!paused;
+    return 0;
 }
 
 int audio_engine_stop_app(uint32_t app_id) {
@@ -713,11 +707,15 @@ void audio_engine_poll_irq(void) {
         for (i = 0; i < AUDIO_SERVICE_MAX_SOURCES; ++i) {
             struct audio_service_source *source = &g_sources[i];
             if (!source->used) continue;
+            /* Offset only this source by the DMA advance during silence. */
+            if (source->paused) source->start_bytes += advance;
             if (!source->completed && g_played_bytes >= source->start_bytes +
                 (source->frames + g_drain_frames) * AUDIO_SERVICE_FRAME_BYTES)
                 source->completed = 1;
             if (!source->completed) all_completed = 0;
         }
+        /* Keep DMA ring alive while continuous client PCM streams are open. */
+        if (capy_astream_active_count() > 0u) all_completed = 0;
         if (g_primary != AUDIO_SERVICE_NO_SOURCE)
             g_status.played_frames =
                 audio_service_source_played(&g_sources[g_primary]);
@@ -808,7 +806,7 @@ int audio_engine_get_app_levels(uint32_t app_id, uint16_t *left, uint16_t *right
     size_t index = audio_service_source_find(app_id);
     if (index != AUDIO_SERVICE_NO_SOURCE) {
         const struct audio_service_source *source = &g_sources[index];
-        if (source->completed || !source->pcm || g_played_bytes < source->start_bytes)
+        if (source->paused || source->completed || !source->pcm || g_played_bytes < source->start_bytes)
             return 0;
         first = audio_service_source_played(source);
         frames = source->frames;

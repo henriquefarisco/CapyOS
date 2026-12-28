@@ -586,6 +586,47 @@ static void test_cursor_no_stale_pixels_dock_and_partial(void) {
   printf("  [ok] cursor_no_stale_pixels_dock_and_partial (6 scenarios)\n");
 }
 
+static void test_wallpaper_switching_and_custom_fail_closed(void) {
+  static const uint8_t bad_bytes[8] = {0xDE, 0xAD, 0xBE, 0xEF, 0, 0, 0, 0};
+  /* Minimal valid 2x2 24-bit BMP (BGR: pure red 0xFF0000). */
+  uint8_t bmp[54 + 16];
+  memset(bmp, 0, sizeof(bmp));
+  bmp[0] = 'B'; bmp[1] = 'M';
+  bmp[2] = sizeof(bmp);
+  bmp[10] = 54; bmp[14] = 40;
+  bmp[18] = 2; bmp[22] = 2;
+  bmp[26] = 1; bmp[28] = 24;
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 2; ++col) {
+      int o = 54 + row * 8 + col * 3;
+      bmp[o + 0] = 0x11; bmp[o + 1] = 0x22; bmp[o + 2] = 0xEE;
+    }
+  }
+  comp2_wallpaper_set_active(CAPY_WALLPAPER_IGARAPE);
+  assert(comp2_wallpaper_active_id() == CAPY_WALLPAPER_IGARAPE);
+  comp2_wallpaper_set_active(CAPY_WALLPAPER_VAZANTE);
+  assert(comp2_wallpaper_active_id() == CAPY_WALLPAPER_VAZANTE);
+  assert(comp2_wallpaper_solid_color(CAPY_WALLPAPER_VAZANTE) !=
+         comp2_wallpaper_solid_color(CAPY_WALLPAPER_IGARAPE));
+  comp2_wallpaper_set_active(CAPY_WALLPAPER_BURITI);
+  assert(comp2_wallpaper_active_id() == CAPY_WALLPAPER_BURITI);
+  /* Fail-closed: traversal, empty, and invalid magic preserve active wallpaper. */
+  assert(comp2_wallpaper_set_custom_file(NULL) != 0);
+  assert(comp2_wallpaper_set_custom_file("relative.bmp") != 0);
+  assert(comp2_wallpaper_set_custom_file("/home/admin/../secret.bmp") != 0);
+  assert(comp2_wallpaper_set_custom_memory(bad_bytes, sizeof(bad_bytes), 64, 64) != 0);
+  assert(comp2_wallpaper_active_id() == CAPY_WALLPAPER_BURITI);
+#if defined(CAPYOS_HAVE_KERNEL_CAPYCODECS_IMAGE)
+  assert(comp2_wallpaper_set_custom_memory(bmp, sizeof(bmp), 64, 64) == 0);
+  assert(comp2_wallpaper_active_id() == CAPY_WALLPAPER_CUSTOM);
+#else
+  (void)bmp;
+#endif
+  comp2_wallpaper_set_active(CAPY_WALLPAPER_IGARAPE);
+  assert(comp2_wallpaper_active_id() == CAPY_WALLPAPER_IGARAPE);
+  printf("  [ok] wallpaper_switching_and_custom_fail_closed\n");
+}
+
 int main(void) {
   printf("[test_compositor_v2_effects] starting...\n");
   comp2_apply_theme_tokens("aguas-claro");
@@ -600,6 +641,7 @@ int main(void) {
   test_orthogonal_themes_gradients_and_resize();
   test_animations_60fps();
   test_cursor_no_stale_pixels_dock_and_partial();
+  test_wallpaper_switching_and_custom_fail_closed();
   printf("[test_compositor_v2_effects] ALL PASSED\n");
   return 0;
 }

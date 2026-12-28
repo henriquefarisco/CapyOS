@@ -210,12 +210,35 @@ int ipv6_handle_eth_frame(struct ipv6_iface *ifc,
   dst_ip = v6 + 24;
   payload = v6 + IPV6_HDR_LEN;
 
-  if (next_hdr != IPV6_PROTO_ICMPV6 || plen < 8u) return 0;
+  if (next_hdr != IPV6_PROTO_ICMPV6) {
+    if (ifc->l4_rx &&
+        (next_hdr == IPV6_PROTO_UDP || next_hdr == IPV6_PROTO_TCP) &&
+        (v6_addr_is_ours(ifc, dst_ip) || dst_ip[0] == 0xFFu)) {
+      if (ipv6_upper_checksum(src_ip, dst_ip, next_hdr, payload, plen) != 0u)
+        return -1;
+      ifc->l4_rx(next_hdr, src_ip, dst_ip, payload, plen, ifc->l4_rx_ctx);
+    }
+    return 0;
+  }
+  if (plen < 8u) return 0;
   if (ipv6_upper_checksum(src_ip, dst_ip, IPV6_PROTO_ICMPV6, payload, plen) != 0u)
     return -1;
 
   type = payload[0];
   code = payload[1];
+
+  if (type == ICMPV6_ECHO_REPLY && code == 0u) {
+    if (ifc->echo_waiting && v6_addr_is_ours(ifc, dst_ip)) {
+      uint16_t rid = v6_be16(payload + 4);
+      uint16_t rseq = v6_be16(payload + 6);
+      if (rid == ifc->echo_id && rseq == ifc->echo_seq) {
+        ifc->echo_reply_ready = 1u;
+        ifc->echo_waiting = 0u;
+        v6_copy(ifc->echo_reply_src, src_ip, 16u);
+      }
+    }
+    return 0;
+  }
 
   if (type == ICMPV6_ECHO_REQ && code == 0u) {
     uint8_t reply_buf[1500];
@@ -340,6 +363,84 @@ int ipv6_build_rs(const struct ipv6_iface *ifc, uint8_t *tx_out, size_t tx_cap) 
   v6_copy(rs + 10, ifc->mac, 6u);
   return v6_build_icmpv6_reply(ifc, mmac, ifc->link_local, all_routers,
                                rs, sizeof(rs), tx_out, tx_cap);
+}
+
+int ipv6_route_ready(const struct ipv6_iface *ifc, const uint8_t dst_ip[16]) {
+  if (!ifc || !dst_ip) return 0;
+  if (v6_is_link_local(dst_ip) || dst_ip[0] == 0xFFu) return 1;
+  return (ifc->has_global && ifc->has_router) ? 1 : 0;
+}
+
+uint32_t ipv6_ndp_count(const struct ipv6_iface *ifc) {
+  uint32_t n = 0u;
+  if (!ifc) return 0u;
+  for (size_t i = 0u; i < IPV6_NDP_CACHE_MAX; ++i) {
+    if (ifc->cache[i].valid) n++;
+  }
+  return n;
+}
+
+void ipv6_set_l4_rx_cb(struct ipv6_iface *ifc, ipv6_l4_rx_fn cb, void *ctx) {
+  if (!ifc) return;
+  ifc->l4_rx = cb;
+  ifc->l4_rx_ctx = ctx;
+}
+
+int ipv6_build_echo_req(const struct ipv6_iface *ifc, const uint8_t dst_ip[16],
+                        uint16_t id, uint16_t seq, const uint8_t *data,
+                        size_t data_len, uint8_t *tx_out, size_t tx_cap) {
+  uint8_t icmp[128];
+  if (!ifc || !dst_ip || !tx_out || data_len > sizeof(icmp) - 8u) return -1;
+  if (data_len > 0u && !data) return -1;
+  v6_zero(icmp, 8u);
+  icmp[0] = ICMPV6_ECHO_REQ;
+  v6_put_be16(icmp + 4, id);
+  v6_put_be16(icmp + 6, seq);
+  if (data_len > 0u) v6_copy(icmp + 8, data, data_len);
+  return ipv6_build_eth_packet(ifc, dst_ip, IPV6_PROTO_ICMPV6, 64u, icmp,
+                               8u + data_len, tx_out, tx_cap);
+}
+
+int ipv6_ping_run(struct ipv6_iface *ifc, const uint8_t dst_ip[16],
+                  uint16_t id, uint16_t seq, uint32_t timeout_ms,
+                  int (*send_fn)(const uint8_t *frame, uint16_t len),
+                  int (*poll_fn)(void), void (*delay_fn)(void),
+                  uint32_t *rtt_ms) {
+  static uint8_t tx[256];
+  int n;
+  if (!ifc || !dst_ip || timeout_ms == 0u || !send_fn) return -1;
+  ifc->echo_waiting = 1u;
+  ifc->echo_reply_ready = 0u;
+  ifc->echo_id = id;
+  ifc->echo_seq = seq;
+  n = ipv6_build_echo_req(ifc, dst_ip, id, seq, (const uint8_t *)"CAPY6", 5u,
+                          tx, sizeof(tx));
+  if (n == 0) {
+    int nslen = ipv6_build_ns(ifc, dst_ip, tx, sizeof(tx));
+    if (nslen > 0) (void)send_fn(tx, (uint16_t)nslen);
+    for (uint32_t w = 0u; w < 200u && w < timeout_ms; ++w) {
+      if (poll_fn) (void)poll_fn();
+      n = ipv6_build_echo_req(ifc, dst_ip, id, seq, (const uint8_t *)"CAPY6",
+                              5u, tx, sizeof(tx));
+      if (n > 0) break;
+      if (delay_fn) delay_fn();
+    }
+  }
+  if (n <= 0 || send_fn(tx, (uint16_t)n) != 0) {
+    ifc->echo_waiting = 0u;
+    return -1;
+  }
+  for (uint32_t elapsed = 0u; elapsed <= timeout_ms; ++elapsed) {
+    if (poll_fn) (void)poll_fn();
+    if (ifc->echo_reply_ready) {
+      ifc->echo_reply_ready = 0u;
+      if (rtt_ms) *rtt_ms = elapsed;
+      return 0;
+    }
+    if (delay_fn) delay_fn();
+  }
+  ifc->echo_waiting = 0u;
+  return -1;
 }
 
 int ipv6_build_eth_packet(const struct ipv6_iface *ifc,

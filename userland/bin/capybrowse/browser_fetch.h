@@ -36,6 +36,8 @@
 
 /* Per-fetch response body scratch (32 MiB lazy capy_mmap/calloc arena). */
 #define BROWSER_FETCH_BODY_MAX (32u * 1024u * 1024u)
+/* Concurrent per-request scratch slots (zero shared global wire_resp). */
+#define BROWSER_FETCH_SCRATCH_SLOTS 8u
 
 struct browser_fetch_header {
   const char *name;
@@ -59,12 +61,34 @@ struct browser_fetch_ctx {
   long last_now;                      /* injected clock for active transport */
   uint8_t *fetch_body;                /* lazy real-transport body scratch */
   size_t fetch_body_cap;
-  void *wire_resp;                    /* P13: lazy per-context capy_http_response */
-  char *cookie_buf;                   /* P13: lazy per-context Cookie header buf */
+  void *wire_resp;                    /* unused legacy slot (kept for layout) */
+  char *cookie_buf;                   /* unused legacy slot (kept for layout) */
+  void *scratch_pool;                 /* P13b-2e: lazy per-request scratch pool */
 };
+
+/* Opaque per-request scratch handle (safe for concurrent requests on one ctx). */
+struct browser_fetch_scratch;
 
 /* Reset the session (cache + jar), the HSTS store and the transport counter. */
 void browser_fetch_init(struct browser_fetch_ctx *ctx);
+
+/* Release lazily mapped body arena and all per-request scratch handles. */
+void browser_fetch_destroy(struct browser_fetch_ctx *ctx);
+
+/* Acquire/release an isolated per-request scratch handle (capy_http_response
+ * + Cookie header buffer) owned by `ctx` or heap/mmap overflow slot. */
+struct browser_fetch_scratch *browser_fetch_scratch_acquire(
+    struct browser_fetch_ctx *ctx);
+void browser_fetch_scratch_release(struct browser_fetch_ctx *ctx,
+                                   struct browser_fetch_scratch *s);
+/* Cooperative abort poll callback invoked during HTTP/1.1 & HTTP/2 recv loops.
+ * Return non-zero to abort the active transfer immediately (socket closed cleanly). */
+typedef int (*browser_fetch_poll_fn)(void *ctx);
+void browser_fetch_set_poll_cb(struct browser_fetch_ctx *ctx,
+                               browser_fetch_poll_fn cb, void *user_ctx);
+
+/* Count currently busy pooled scratch slots (test observability). */
+uint32_t browser_fetch_scratch_busy_count(const struct browser_fetch_ctx *ctx);
 
 /* Ensure ctx->fetch_body is lazily mapped (16 MiB). Returns pointer or NULL. */
 uint8_t *browser_fetch_ensure_body(struct browser_fetch_ctx *ctx);
@@ -169,6 +193,15 @@ int browser_fetch_stream(struct browser_fetch_ctx *ctx, const char *url,
                          browser_fetch_stream_fn on_chunk, void *chunk_ctx,
                          struct http_response *resp);
 
+/* Concurrent-safe request exchange writing body into caller-owned `out_body`
+ * and using an isolated per-request scratch handle (zero shared wire_resp). */
+int browser_fetch_exchange_into(
+    struct browser_fetch_ctx *ctx, const char *method, const char *url,
+    const char *content_type, const uint8_t *body, size_t body_len,
+    const struct browser_fetch_header *extra_headers, int extra_header_count,
+    const char *user_agent, uint8_t *out_body, size_t out_body_cap,
+    struct http_response *resp, long now, int is_top_nav);
+
 /* Serialize a web origin for storage, clearing output on error. */
 int browser_fetch_origin(const char *url, char *out, size_t cap);
 
@@ -179,5 +212,22 @@ int browser_fetch_same_origin(const char *a, const char *b);
 int browser_fetch_cors_allowed(const struct browser_fetch_ctx *ctx,
                                const char *target_url,
                                const struct http_response *resp);
+
+/* Extended CORS check enforcing Fetch rule: wildcard `*` is rejected when
+ * `with_credentials != 0`, and `Access-Control-Allow-Credentials: true` is
+ * required. Defined in browser_fetch_cors.c. */
+int browser_fetch_cors_allowed_ex(const struct browser_fetch_ctx *ctx,
+                                  const char *target_url,
+                                  int with_credentials,
+                                  const struct http_response *resp);
+
+/* Validate an OPTIONS CORS preflight response against requested method,
+ * comma-separated header list, and credentials mode. */
+int browser_fetch_cors_preflight_allowed(const struct browser_fetch_ctx *ctx,
+                                         const char *target_url,
+                                         const char *req_method,
+                                         const char *req_headers_csv,
+                                         int with_credentials,
+                                         const struct http_response *opt_resp);
 
 #endif /* CAPYOS_BROWSER_FETCH_H */

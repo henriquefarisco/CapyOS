@@ -1,5 +1,6 @@
 #pragma GCC optimize("O0")
 #include "kernel/scheduler.h"
+#include "kernel/irq_spinlock.h"
 #include "kernel/scheduler_smoke.h"
 #include "kernel/task.h"
 #include "kernel/arch_sched_hooks.h"
@@ -20,6 +21,7 @@ static unsigned fp_timer_preemptions;
 
 static struct task *run_queue_head = NULL;
 static struct task *run_queue_tail = NULL;
+static struct irq_spinlock g_sched_lock = IRQ_SPINLOCK_INIT;
 static struct task *idle_task = NULL;
 static enum scheduler_policy current_policy = SCHED_POLICY_COOPERATIVE;
 static struct scheduler_stats stats;
@@ -62,6 +64,7 @@ extern void context_switch(struct task_context *old, struct task_context *new_ct
 extern void task_set_current(struct task *t);
 
 void scheduler_init(enum scheduler_policy policy) {
+  uint64_t flags = irq_spin_lock(&g_sched_lock);
   run_queue_head = NULL;
   run_queue_tail = NULL;
   idle_task = NULL;
@@ -76,22 +79,16 @@ void scheduler_init(enum scheduler_policy policy) {
 #ifdef CAPYOS_SCHEDULER_FAIRNESS_SMOKE
   fairness_smoke_helpers_started = 0;
 #endif
+  irq_spin_unlock(&g_sched_lock, flags);
 }
 
-#if defined(__x86_64__) && !defined(UNIT_TEST)
 static inline uint64_t sched_irq_save_disable(void) {
-  uint64_t flags;
-  __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
-  return flags;
+  return irq_spin_lock(&g_sched_lock);
 }
 
 static inline void sched_irq_restore(uint64_t flags) {
-  __asm__ volatile("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+  irq_spin_unlock(&g_sched_lock, flags);
 }
-#else
-static inline uint64_t sched_irq_save_disable(void) { return 0u; }
-static inline void sched_irq_restore(uint64_t flags) { (void)flags; }
-#endif
 
 static void idle_entry(void *arg) {
   (void)arg;
@@ -282,10 +279,14 @@ static void schedule(int voluntary) {
    * the call so test_context_switch can lock the contract. */
   arch_sched_apply_kernel_stack(next);
 
+  /* Release sched_lock before context_switch (new tasks enter
+   * task_entry_trampoline and never return here). Keep IRQs masked until
+   * context_switch completes. */
+  irq_spin_release_keep_irq(&g_sched_lock);
   if (current) {
     context_switch(&current->context, &next->context);
   }
-  sched_irq_restore(flags);
+  irq_spin_restore_flags(flags);
 }
 
 /* The syscall result and user FP image are already on the kernel stack
@@ -336,8 +337,9 @@ void scheduler_block_current(void *channel) {
   current->state = TASK_STATE_BLOCKED;
   current->wait_channel = channel;
   stats.blocked_count++;
+  irq_spin_release_keep_irq(&g_sched_lock);
   schedule(0);
-  sched_irq_restore(flags);
+  irq_spin_restore_flags(flags);
 }
 
 void scheduler_unblock(void *channel) {
@@ -362,54 +364,67 @@ void scheduler_sleep_current(uint64_t ticks) {
   current->state = TASK_STATE_SLEEPING;
   current->wake_tick = stats.total_ticks + ticks;
   stats.sleeping_count++;
+  irq_spin_release_keep_irq(&g_sched_lock);
   schedule(0);
-  sched_irq_restore(flags);
+  irq_spin_restore_flags(flags);
 }
 
 void scheduler_tick(void) {
+  uint32_t dead_pids[16];
+  size_t dead_n = 0u;
+  uint64_t tick_now;
+  uint64_t sleep_ticks = 0u;
+  int do_schedule = 0;
+  uint64_t flags = sched_irq_save_disable();
   stats.total_ticks++;
-#ifndef UNIT_TEST
-  container_note_tick(stats.total_ticks);
-#endif
+  tick_now = stats.total_ticks;
 
 #ifdef CAPYOS_THREAD_CRASH_SURVIVES_SMOKE
-  /* Etapa 4 Fase E: every scheduler tick after the first observed
-   * fault-killed process exit counts as evidence that the kernel
-   * survived the crash. The latch only fires on the edge that flips
-   * the gate from "not ready" to "ready"; subsequent ticks are
-   * no-ops. The emit hook lives behind the same flag as the
-   * process_exit hook to keep production builds at zero cost. */
-  if (thread_crash_smoke_try_latch_tick_global()) {
-    thread_crash_smoke_emit_marker();
-  }
+  int emit_crash_marker = thread_crash_smoke_try_latch_tick_global();
 #endif
 
   for (struct task *t = run_queue_head; t; t = t->next) {
-    if (t->state == TASK_STATE_SLEEPING && t->wake_tick <= stats.total_ticks) {
+    if (t->state == TASK_STATE_SLEEPING && t->wake_tick <= tick_now) {
       t->state = TASK_STATE_READY;
       t->wake_tick = 0;
       if (stats.sleeping_count > 0) stats.sleeping_count--;
     }
   }
 
-  /* Guard held: skip zombie reaping and preemption for this tick (see the
-   * preempt_disable_count doc above). Sleeper wake-ups already ran (pure
-   * state flips); reaping/preemption simply happen on a later tick once
-   * the guarded section ends. */
-  if (preempt_disable_count != 0u) return;
-
-  {
-    struct task *t = run_queue_head;
-    while (t) {
-      struct task *next = t->next;
-      if ((t->state == TASK_STATE_ZOMBIE || t->state == TASK_STATE_DEAD) &&
-          t != task_current()) {
-        (void)task_kill(t->pid);
-      }
-      t = next;
-    }
+  /* Guard held: skip zombie reaping and preemption for this tick. */
+  if (preempt_disable_count != 0u) {
+    sched_irq_restore(flags);
+#ifndef UNIT_TEST
+    container_note_tick(tick_now);
+#endif
+#ifdef CAPYOS_THREAD_CRASH_SURVIVES_SMOKE
+    if (emit_crash_marker) thread_crash_smoke_emit_marker();
+#endif
+    return;
   }
 
+  /* Collect zombies while holding sched_lock; call task_kill OUTSIDE
+   * sched_lock to preserve lock hierarchy task_lock -> sched_lock. */
+  {
+    struct task *cur = task_current();
+    for (struct task *t = run_queue_head; t && dead_n < 16u; t = t->next) {
+      if ((t->state == TASK_STATE_ZOMBIE || t->state == TASK_STATE_DEAD) &&
+          t != cur && (!t->is_thread || t->detached || t->join_done)) {
+        dead_pids[dead_n++] = t->pid;
+      }
+    }
+  }
+  sched_irq_restore(flags);
+
+#ifndef UNIT_TEST
+  container_note_tick(tick_now);
+#endif
+#ifdef CAPYOS_THREAD_CRASH_SURVIVES_SMOKE
+  if (emit_crash_marker) thread_crash_smoke_emit_marker();
+#endif
+  for (size_t k = 0u; k < dead_n; ++k) (void)task_kill(dead_pids[k]);
+
+  flags = sched_irq_save_disable();
   uint32_t runnable = 0;
   for (struct task *t = run_queue_head; t; t = t->next) {
     if (t->state == TASK_STATE_READY || t->state == TASK_STATE_RUNNING)
@@ -421,7 +436,7 @@ void scheduler_tick(void) {
     struct task *current = task_current();
     if (current && current->state == TASK_STATE_RUNNING && current != idle_task) {
 #ifndef UNIT_TEST
-      (void)container_account_cpu_tick(current->container_id, 0);
+      uint32_t cid = current->container_id;
 #endif
       if (current->cpu_quota_ticks > 0u &&
           current->cpu_window_ticks > current->cpu_quota_ticks) {
@@ -432,82 +447,108 @@ void scheduler_tick(void) {
           current->cpu_used_ticks = 0u;
         }
         current->cpu_used_ticks++;
-        if (current->cpu_used_ticks >= current->cpu_quota_ticks &&
-            scheduler_can_sleep_current()) {
-          uint64_t end_tick =
-              current->cpu_window_start + current->cpu_window_ticks;
-          uint64_t sleep_ticks =
-              (end_tick > stats.total_ticks) ? (end_tick - stats.total_ticks)
-                                             : 1u;
-          current->quantum_remaining = current->quantum_ticks;
-          scheduler_sleep_current(sleep_ticks);
-          return;
-        }
-      }
-      if (current->quantum_remaining > 0)
-        current->quantum_remaining--;
-      if (current->quantum_remaining == 0) {
-        current->quantum_remaining = current->quantum_ticks;
-#ifdef CAPYOS_FP_TIMER_SMOKE
-        if (runnable == 2 && ++fp_timer_preemptions == 128u) {
-          const char *marker = "[fp-timer] quantum-expirations=128\n";
-          for (const char *p = marker; *p; ++p) outb(0xe9, (uint8_t)*p);
-          com1_puts(marker);
-        }
-#endif
-        schedule(0);
-        return;
-      }
-      if (current_policy == SCHED_POLICY_PRIORITY) {
-        for (struct task *t = run_queue_head; t; t = t->next) {
-          if (t->state == TASK_STATE_READY && t->priority > current->priority) {
+        if (current->cpu_used_ticks >= current->cpu_quota_ticks) {
+          int can_sleep = 0;
+          if (sched_running && stats.total_ticks != 0) {
+            for (struct task *t = run_queue_head; t; t = t->next) {
+              if (t != current && t->state == TASK_STATE_READY) { can_sleep = 1; break; }
+            }
+            if (!can_sleep && idle_task) can_sleep = 1;
+          }
+          if (can_sleep) {
+            uint64_t end_tick =
+                current->cpu_window_start + current->cpu_window_ticks;
+            sleep_ticks = (end_tick > stats.total_ticks)
+                              ? (end_tick - stats.total_ticks)
+                              : 1u;
             current->quantum_remaining = current->quantum_ticks;
-            schedule(0);
-            return;
           }
         }
       }
-      /* Quantum still has budget and no higher-priority task is runnable:
-       * do NOT context-switch on this tick. */
+      if (sleep_ticks == 0u) {
+        if (current->quantum_remaining > 0) current->quantum_remaining--;
+        if (current->quantum_remaining == 0) {
+          current->quantum_remaining = current->quantum_ticks;
+#ifdef CAPYOS_FP_TIMER_SMOKE
+          if (runnable == 2 && ++fp_timer_preemptions == 128u) {
+            const char *marker = "[fp-timer] quantum-expirations=128\n";
+            for (const char *p = marker; *p; ++p) outb(0xe9, (uint8_t)*p);
+            com1_puts(marker);
+          }
+#endif
+          do_schedule = 1;
+        } else if (current_policy == SCHED_POLICY_PRIORITY) {
+          for (struct task *t = run_queue_head; t; t = t->next) {
+            if (t->state == TASK_STATE_READY && t->priority > current->priority) {
+              current->quantum_remaining = current->quantum_ticks;
+              do_schedule = 1;
+              break;
+            }
+          }
+        }
+      }
+      sched_irq_restore(flags);
+#ifndef UNIT_TEST
+      (void)container_account_cpu_tick(cid, 0);
+#endif
+      if (sleep_ticks > 0u) {
+        scheduler_sleep_current(sleep_ticks);
+      } else if (do_schedule) {
+        schedule(0);
+      }
       return;
     }
-    /* No current task (or current is idle): pick someone to run. */
-    schedule(0);
+    do_schedule = 1;
   }
+  sched_irq_restore(flags);
+  if (do_schedule) schedule(0);
 }
 
 void scheduler_set_running(int running) {
+  uint64_t flags = sched_irq_save_disable();
   sched_running = running ? 1 : 0;
+  sched_irq_restore(flags);
 #ifdef CAPYOS_SCHEDULER_FAIRNESS_SMOKE
-  if (sched_running) fairness_smoke_maybe_start_helpers();
+  if (running) fairness_smoke_maybe_start_helpers();
 #endif
 #ifdef CAPYOS_THREAD_CRASH_SURVIVES_SMOKE
-  if (sched_running) thread_crash_smoke_maybe_start_helper();
+  if (running) thread_crash_smoke_maybe_start_helper();
 #endif
 }
 
 void scheduler_set_policy(enum scheduler_policy policy) {
+  uint64_t flags = sched_irq_save_disable();
   current_policy = policy;
+  sched_irq_restore(flags);
 }
 
 void scheduler_stats_get(struct scheduler_stats *out) {
-  if (out) *out = stats;
+  if (!out) return;
+  uint64_t flags = sched_irq_save_disable();
+  *out = stats;
+  sched_irq_restore(flags);
 }
 
 int scheduler_running(void) {
-  return sched_running;
+  uint64_t flags = sched_irq_save_disable();
+  int r = sched_running;
+  sched_irq_restore(flags);
+  return r;
 }
 
 int scheduler_can_sleep_current(void) {
+  uint64_t flags = sched_irq_save_disable();
   struct task *current = task_current();
-  if (!sched_running || !current) return 0;
-  if (stats.total_ticks == 0) return 0;
-  if (current->state != TASK_STATE_RUNNING) return 0;
-  for (struct task *t = run_queue_head; t; t = t->next) {
-    if (t != current && t->state == TASK_STATE_READY) return 1;
+  int ok = 0;
+  if (sched_running && current && stats.total_ticks != 0 &&
+      current->state == TASK_STATE_RUNNING) {
+    for (struct task *t = run_queue_head; t; t = t->next) {
+      if (t != current && t->state == TASK_STATE_READY) { ok = 1; break; }
+    }
+    if (!ok && idle_task && current_policy != SCHED_POLICY_COOPERATIVE) ok = 1;
   }
-  if (idle_task && current_policy != SCHED_POLICY_COOPERATIVE) return 1;
-  return 0;
+  sched_irq_restore(flags);
+  return ok;
 }
 
 void scheduler_start(void) {

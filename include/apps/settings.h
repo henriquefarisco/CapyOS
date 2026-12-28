@@ -30,6 +30,7 @@ struct settings_app {
 };
 
 void settings_open(void);
+void settings_open_appearance(void);
 void settings_switch_tab(struct settings_app *app, enum settings_tab tab);
 void settings_paint(struct settings_app *app);
 

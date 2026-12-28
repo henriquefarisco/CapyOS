@@ -16,7 +16,7 @@
 #include "capylibc/capylibc.h"
 #include "capy_net_http_internal.h"
 #include "capy_net_http_pool.h"
-#include "tinf.h"
+#include "capy_net_http_transport.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -37,17 +37,7 @@ extern capy_net_err_t capy_net_internal_tls_error_to_net(capy_tls_err_t err);
 #define HTTP_CLIENT_HEAD_CAP            (24u * 1024u)
 #define HTTP_CLIENT_REQ_CAP             (8192u)
 #define HTTP_CLIENT_STREAM_CHUNK        (4096u)
-#define HTTP_CLIENT_INFLATE_MAX         (32u * 1024u * 1024u)
-#define HTTP_CLIENT_MAX_INFLATE_RATIO   (200u)
 #define HTTP_CLIENT_EXCHANGE_TIMEOUT_MS (12000u)
-
-int capy_http_inflate_ratio_ok(size_t in_len, size_t out_len, size_t max_out) {
-  if (out_len > max_out || out_len > HTTP_CLIENT_INFLATE_MAX) return 0;
-  if (out_len <= 65536u) return 1;
-  if (in_len == 0u) return 0;
-  if ((out_len / in_len) > HTTP_CLIENT_MAX_INFLATE_RATIO) return 0;
-  return 1;
-}
 
 static uint64_t cl_now_ms(void) {
 #if !HTTP_CL_HOST_BUILD
@@ -78,26 +68,10 @@ static void cl_maybe_yield(uint32_t iter) {
 #endif
 }
 
-/* Static .bss scratch buffers (single-threaded ring-3 client).
- * Large inflate scratch is lazily mapped on the first compressed response. */
+/* Static .bss scratch buffers (single-threaded ring-3 client). */
 static char g_client_req_buf[HTTP_CLIENT_REQ_CAP];
 static char g_client_head_buf[HTTP_CLIENT_HEAD_CAP];
 static uint8_t g_client_stream_buf[HTTP_CLIENT_STREAM_CHUNK];
-static uint8_t *g_client_inflate_buf;
-
-static uint8_t *cl_ensure_inflate_buf(void) {
-  if (g_client_inflate_buf) return g_client_inflate_buf;
-#if HTTP_CL_HOST_BUILD
-  g_client_inflate_buf = (uint8_t *)malloc(HTTP_CLIENT_INFLATE_MAX);
-#else
-  {
-    void *p = capy_mmap(NULL, HTTP_CLIENT_INFLATE_MAX,
-                        CAPY_PROT_READ | CAPY_PROT_WRITE, 0u);
-    if (p && p != (void *)-1) g_client_inflate_buf = (uint8_t *)p;
-  }
-#endif
-  return g_client_inflate_buf;
-}
 
 static int cl_buf_putc(char *buf, size_t cap, size_t *pos, char c) {
   if (*pos + 1u >= cap) return -1;
@@ -200,35 +174,14 @@ static int cl_parse_content_length(const char *buf, size_t len,
   return 0;
 }
 
-enum cl_encoding {
-  CL_ENC_IDENTITY = 0,
-  CL_ENC_GZIP = 1,
-  CL_ENC_DEFLATE = 2,
-  CL_ENC_UNSUPPORTED = 3
-};
-
-static enum cl_encoding cl_classify_encoding(const char *val) {
-  size_t start = 0u;
-  size_t len = 0u;
-  if (!val || val[0] == '\0') return CL_ENC_IDENTITY;
-  while (val[start] == ' ' || val[start] == '\t') start++;
-  while (val[start + len]) len++;
-  while (len > 0u &&
-         (val[start + len - 1u] == ' ' || val[start + len - 1u] == '\t'))
-    len--;
-  if (len == 0u || cl_eq_ci_range(val + start, len, "identity"))
-    return CL_ENC_IDENTITY;
-  if (cl_eq_ci_range(val + start, len, "gzip") ||
-      cl_eq_ci_range(val + start, len, "x-gzip"))
-    return CL_ENC_GZIP;
-  if (cl_eq_ci_range(val + start, len, "deflate"))
-    return CL_ENC_DEFLATE;
-  return CL_ENC_UNSUPPORTED;
-}
+#define cl_classify_encoding capy_http_classify_encoding
+#define cl_inflate_body      capy_http_inflate_response
 
 static int cl_method_valid(const char *method) {
   return http_streq_ci(method, "GET") || http_streq_ci(method, "POST") ||
-         http_streq_ci(method, "HEAD");
+         http_streq_ci(method, "HEAD") || http_streq_ci(method, "PUT") ||
+         http_streq_ci(method, "PATCH") || http_streq_ci(method, "DELETE") ||
+         http_streq_ci(method, "OPTIONS");
 }
 
 static int cl_build_request(const struct capy_url_parts *u,
@@ -271,13 +224,10 @@ static int cl_build_request(const struct capy_url_parts *u,
                   "application/xml;q=0.9,*/*;q=0.8"
                   "\r\nAccept-Language: pt-BR,pt;q=0.9,en;q=0.8\r\n") != 0)
     goto overflow;
-  if (accept_gzip) {
-    if (cl_buf_puts(buf, cap, &pos, "Accept-Encoding: gzip, deflate\r\n") != 0)
-      goto overflow;
-  } else {
-    if (cl_buf_puts(buf, cap, &pos, "Accept-Encoding: identity\r\n") != 0)
-      goto overflow;
-  }
+  if (cl_buf_puts(buf, cap, &pos, "Accept-Encoding: ") != 0 ||
+      cl_buf_puts(buf, cap, &pos, capy_http_accept_encoding(accept_gzip)) != 0 ||
+      cl_buf_puts(buf, cap, &pos, "\r\n") != 0)
+    goto overflow;
   if (privacy) {
     if (cl_buf_puts(buf, cap, &pos, "DNT: 1\r\nSec-GPC: 1\r\n") != 0)
       goto overflow;
@@ -334,7 +284,7 @@ overflow:
 
 static int cl_connect_and_send(const char *url,
                                const struct capy_http_request_opts *opts,
-                               int keep_alive,
+                               int keep_alive, int allow_pool, int allow_h2,
                                struct capy_http_client_conn *conn,
                                struct capy_url_parts *u_out,
                                struct capy_http_response *out,
@@ -351,6 +301,7 @@ static int cl_connect_and_send(const char *url,
 
   conn->fd = -1;
   conn->tls = NULL;
+  conn->is_h2 = 0u;
   if (reused_out) *reused_out = 0;
   if (status_end_out) *status_end_out = 0u;
   out->status_code = 0;
@@ -366,33 +317,49 @@ static int cl_connect_and_send(const char *url,
   if (u.is_https && capy_net_internal_https_fail_closed(&u) != 0) return -1;
   if (u_out) *u_out = u;
 
-  req_len = cl_build_request(&u, opts, keep_alive, g_client_req_buf,
-                             sizeof(g_client_req_buf));
-  if (req_len <= 0) return -1;
-
-  if (keep_alive &&
+  if (keep_alive && allow_pool &&
       capy_http_pool_take(u.is_https, u.host, u.port, cl_now_ms(), conn)) {
     reused = 1;
     if (reused_out) *reused_out = 1;
-  } else {
-    conn->fd = capy_tcp_connect_host(u.host, u.port);
-    if (conn->fd < 0) return -1;
-
-    if (u.is_https) {
-      struct capy_tls_config cfg;
-      cfg.verify_peer = 1;
-      cfg.ca_cert = NULL;
-      cfg.ca_cert_len = 0u;
-      cfg.timeout_ms = CAPY_TLS_TIMEOUT_DEFAULT_MS;
-      conn->tls = capy_tls_connect_tcp(conn->fd, u.host, &cfg);
-      if (!conn->tls) {
-        capy_net_internal_set_error(
-            capy_net_internal_tls_error_to_net(capy_tls_last_error()));
+    if (conn->is_h2) {
+      if (allow_h2) return 1;
+      cl_close(conn);
+      reused = 0;
+      if (reused_out) *reused_out = 0;
+    }
+  }
+  if (!reused) {
+    int tls_try;
+    for (tls_try = 0; tls_try < 2; ++tls_try) {
+      conn->fd = capy_tcp_connect_host(u.host, u.port);
+      if (conn->fd < 0) return -1;
+      if (!u.is_https) break;
+      {
+        int is_h2 = 0;
+        if (capy_http_tls_connect_with_alpn(conn->fd, u.host, &conn->tls,
+                                            &is_h2, allow_h2) == 0) {
+          conn->is_h2 = (uint8_t)(is_h2 ? 1u : 0u);
+          if (conn->is_h2) return 1;
+          break;
+        }
         (void)capy_close(conn->fd);
         conn->fd = -1;
+        /* Retry exactly once on a fresh TCP fd ONLY on clean TLS 1.2 ServerHello
+         * without downgrade sentinel (never on cert/sig/Finished/alert error). */
+        if (tls_try == 0 && capy_http_tls_needs_v12_retry()) {
+          capy_net_internal_reset_error();
+          continue;
+        }
         return -1;
       }
     }
+  }
+
+  req_len = cl_build_request(&u, opts, keep_alive, g_client_req_buf,
+                             sizeof(g_client_req_buf));
+  if (req_len <= 0) {
+    cl_close(conn);
+    return -1;
   }
 
   if (cl_send_all(conn, g_client_req_buf, (size_t)req_len) != (long)req_len) {
@@ -414,6 +381,11 @@ static int cl_connect_and_send(const char *url,
     while (head_len < sizeof(g_client_head_buf)) {
       size_t i;
       long n;
+      if (capy_http_check_aborted()) {
+        cl_close(conn);
+        capy_net_internal_set_error(CAPY_NET_EABORTED);
+        return -1;
+      }
       if (cl_timed_out(rx_start)) {
         cl_close(conn);
         capy_net_internal_set_error(CAPY_NET_ERECV);
@@ -498,66 +470,6 @@ got_head:
   return 0;
 }
 
-static int cl_inflate_body(enum cl_encoding enc, uint8_t *body_buf,
-                           size_t body_buf_cap, struct capy_http_response *out) {
-  unsigned int dst_len;
-  int rc;
-  size_t i;
-
-  if (enc == CL_ENC_IDENTITY || out->body_len == 0u) return 0;
-  if (out->truncated) {
-    /* Cannot safely decompress a truncated compressed payload. */
-    capy_net_internal_set_error(CAPY_NET_EBUF);
-    return -1;
-  }
-  if (out->body_len > 0xFFFFFFFFu) {
-    capy_net_internal_set_error(CAPY_NET_EBUF);
-    return -1;
-  }
-
-  uint8_t *ibuf = cl_ensure_inflate_buf();
-  if (!ibuf) {
-    capy_net_internal_set_error(CAPY_NET_EBUF);
-    return -1;
-  }
-  tinf_init();
-  dst_len = (unsigned int)(body_buf_cap < HTTP_CLIENT_INFLATE_MAX
-                               ? body_buf_cap
-                               : HTTP_CLIENT_INFLATE_MAX);
-  if (enc == CL_ENC_GZIP) {
-    rc = tinf_gzip_uncompress(ibuf, &dst_len, body_buf,
-                              (unsigned int)out->body_len);
-  } else if (enc == CL_ENC_DEFLATE) {
-    rc = tinf_zlib_uncompress(ibuf, &dst_len, body_buf,
-                              (unsigned int)out->body_len);
-    if (rc != TINF_OK) {
-      dst_len = (unsigned int)(body_buf_cap < HTTP_CLIENT_INFLATE_MAX
-                                   ? body_buf_cap
-                                   : HTTP_CLIENT_INFLATE_MAX);
-      rc = tinf_uncompress(ibuf, &dst_len, body_buf,
-                           (unsigned int)out->body_len);
-    }
-  } else {
-    capy_net_internal_set_error(CAPY_NET_EUNSUPPORTED);
-    return -1;
-  }
-
-  if (rc != TINF_OK) {
-    capy_net_internal_set_error(rc == TINF_BUF_ERROR ? CAPY_NET_EBUF
-                                                     : CAPY_NET_EHTTP);
-    return -1;
-  }
-  if (!capy_http_inflate_ratio_ok(out->body_len, (size_t)dst_len,
-                                  body_buf_cap)) {
-    capy_net_internal_set_error(CAPY_NET_EBUF);
-    return -1;
-  }
-  for (i = 0u; i < (size_t)dst_len; ++i) body_buf[i] = ibuf[i];
-  out->body_len = (size_t)dst_len;
-  out->content_length = (size_t)dst_len;
-  return 0;
-}
-
 int capy_http_exchange(const char *url,
                        const struct capy_http_request_opts *opts,
                        uint8_t *body_buf, size_t body_buf_cap,
@@ -566,11 +478,12 @@ int capy_http_exchange(const char *url,
   struct capy_url_parts u;
   size_t head_len = 0u, status_end = 0u, header_end = 0u;
   int chunked = 0, cl_known = 0, reused = 0, can_ka = 0, rc = -1, attempt;
+  int allow_h2 = 1;
   int idempotent = (!opts || !opts->method || !opts->method[0] ||
                     http_streq_ci(opts->method, "GET") ||
                     http_streq_ci(opts->method, "HEAD")) &&
                    (!opts || opts->body_len == 0u);
-  enum cl_encoding enc;
+  enum capy_http_encoding enc;
 
   capy_net_internal_reset_error();
   if (!url || !out || (!body_buf && body_buf_cap > 0u)) {
@@ -578,9 +491,28 @@ int capy_http_exchange(const char *url,
     return -1;
   }
   for (attempt = 0; attempt < 2; ++attempt) {
-    rc = cl_connect_and_send(url, opts, 1, &conn, &u, out, &head_len,
-                             &status_end, &header_end, &chunked, &cl_known,
-                             &reused);
+    rc = cl_connect_and_send(url, opts, 1, attempt == 0, allow_h2, &conn, &u,
+                             out, &head_len, &status_end, &header_end, &chunked,
+                             &cl_known, &reused);
+    if (rc == 1) {
+      int keep_h2 = 0;
+      int hrc = capy_http_h2_exchange(&conn, &u, opts, reused, body_buf,
+                                      body_buf_cap, out, &keep_h2);
+      if (hrc == CAPY_HTTP_TR_FALLBACK_H1 && idempotent && attempt == 0) {
+        cl_close(&conn); allow_h2 = 0; capy_net_internal_reset_error(); continue;
+      }
+      if (hrc == CAPY_HTTP_TR_ABORTED) { cl_close(&conn); return -1; }
+      if (hrc != CAPY_HTTP_TR_OK) { cl_close(&conn); return -1; }
+      enc = cl_classify_encoding(out->content_encoding);
+      if (enc == CAPY_HTTP_ENC_UNSUPPORTED ||
+          (enc != CAPY_HTTP_ENC_IDENTITY && (!opts || !opts->accept_gzip))) {
+        cl_close(&conn); capy_net_internal_set_error(CAPY_NET_EUNSUPPORTED); return -1;
+      }
+      hrc = cl_inflate_body(enc, body_buf, body_buf_cap, out);
+      if (hrc == 0 && keep_h2) capy_http_pool_put(u.is_https, u.host, u.port, cl_now_ms(), &conn);
+      else cl_close(&conn);
+      return hrc;
+    }
     if (rc == 0) break;
     if (rc == -2 && reused && idempotent && attempt == 0) {
       capy_net_internal_reset_error();
@@ -591,8 +523,8 @@ int capy_http_exchange(const char *url,
   if (rc != 0) return -1;
 
   enc = cl_classify_encoding(out->content_encoding);
-  if (enc == CL_ENC_UNSUPPORTED ||
-      (enc != CL_ENC_IDENTITY && (!opts || !opts->accept_gzip))) {
+  if (enc == CAPY_HTTP_ENC_UNSUPPORTED ||
+      (enc != CAPY_HTTP_ENC_IDENTITY && (!opts || !opts->accept_gzip))) {
     cl_close(&conn);
     capy_net_internal_set_error(CAPY_NET_EUNSUPPORTED);
     return -1;
@@ -611,6 +543,11 @@ int capy_http_exchange(const char *url,
         head_len - header_end);
     while (drc == 0) {
       long n;
+      if (capy_http_check_aborted()) {
+        cl_close(&conn);
+        capy_net_internal_set_error(CAPY_NET_EABORTED);
+        return -1;
+      }
       if (cl_timed_out(rx_start)) {
         cl_close(&conn);
         capy_net_internal_set_error(CAPY_NET_ERECV);
@@ -672,6 +609,11 @@ int capy_http_exchange(const char *url,
         int into_body;
         long n;
         if (cl_known && body_received >= out->content_length) break;
+        if (capy_http_check_aborted()) {
+          cl_close(&conn);
+          capy_net_internal_set_error(CAPY_NET_EABORTED);
+          return -1;
+        }
         if (cl_timed_out(rx_start)) {
           cl_close(&conn);
           capy_net_internal_set_error(CAPY_NET_ERECV);
@@ -781,7 +723,7 @@ int capy_http_download_stream(const char *url,
     stream_opts.cookie_header = NULL;
   }
 
-  if (cl_connect_and_send(url, &stream_opts, 0, &conn, NULL, out, &head_len,
+  if (cl_connect_and_send(url, &stream_opts, 0, 0, 0, &conn, NULL, out, &head_len,
                           NULL, &header_end, &chunked, &cl_known, NULL) != 0)
     return -1;
 
@@ -801,7 +743,15 @@ int capy_http_download_stream(const char *url,
                                  head_len - header_end, on_chunk, chunk_ctx,
                                  &total_received, &cancelled);
     while (drc == 0) {
-      long n = cl_recv(&conn, g_client_stream_buf, sizeof(g_client_stream_buf));
+      long n;
+      if (capy_http_check_aborted()) {
+        cl_close(&conn);
+        capy_net_internal_set_error(CAPY_NET_EABORTED);
+        out->body_len = total_received;
+        out->truncated = 1;
+        return -1;
+      }
+      n = cl_recv(&conn, g_client_stream_buf, sizeof(g_client_stream_buf));
       if (n < 0) {
         cl_close(&conn);
         capy_net_internal_set_error(CAPY_NET_ERECV);
@@ -848,6 +798,13 @@ int capy_http_download_stream(const char *url,
       size_t want = sizeof(g_client_stream_buf);
       long n;
       if (cl_known && total_received >= out->content_length) break;
+      if (capy_http_check_aborted()) {
+        cl_close(&conn);
+        capy_net_internal_set_error(CAPY_NET_EABORTED);
+        out->body_len = total_received;
+        out->truncated = 1;
+        return -1;
+      }
       if (cl_known && want > out->content_length - total_received)
         want = out->content_length - total_received;
       n = cl_recv(&conn, g_client_stream_buf, want);

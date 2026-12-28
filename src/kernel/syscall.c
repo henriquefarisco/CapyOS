@@ -817,9 +817,11 @@ void syscall_init(void) {
   {
     extern void syscall_futex_register(void);
     extern void syscall_shm_ipc_register(void);
+    extern void syscall_shm_ipc_ctl_register(void) __attribute__((weak));
     extern void syscall_poll_register(void);
     syscall_futex_register();
     syscall_shm_ipc_register();
+    if (syscall_shm_ipc_ctl_register) syscall_shm_ipc_ctl_register();
     syscall_poll_register();
   }
 

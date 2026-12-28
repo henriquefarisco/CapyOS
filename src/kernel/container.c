@@ -19,6 +19,8 @@ struct capy_container_slot {
   char name[CONTAINER_NAME_MAX];
   struct capy_container_limits limits;
   uint64_t rss_pages;
+  uint64_t shm_pages;
+  uint64_t shm_dup_pages;
   uint64_t peak_rss_pages;
   uint64_t cpu_ticks_bsp;
   uint64_t cpu_ticks_ap;
@@ -117,10 +119,16 @@ static uint32_t count_open_fds_for_container_locked(uint32_t id) {
 
 static uint64_t sum_rss_for_container_locked(uint32_t id) {
   uint64_t sum = 0;
+  const struct capy_container_slot *s = find_slot_locked(id);
   for (size_t i = 0; i < PROCESS_MAX; ++i) {
     struct process *p = process_at_index(i);
     if (!p || p->state == PROC_STATE_UNUSED || p->container_id != id) continue;
     if (p->address_space) sum += p->address_space->rss_pages;
+  }
+  if (s) {
+    uint64_t total = sum + s->shm_pages;
+    if (total < sum) total = UINT64_MAX;
+    sum = (total >= s->shm_dup_pages) ? (total - s->shm_dup_pages) : s->shm_pages;
   }
   return sum;
 }
@@ -491,6 +499,87 @@ int container_check_ram_alloc(uint32_t container_id, uint64_t add_pages) {
   }
   c_unlock(flags);
   return pmm_tier_has_headroom(tier, add_pages) ? 0 : -1;
+}
+
+int container_charge_shm_pages(uint32_t container_id, uint64_t pages) {
+  if (container_id == 0u || pages == 0u) return 0;
+  uint64_t user_pages = user_available_pages_snapshot();
+  uint32_t tier;
+  uint64_t flags = c_lock();
+  struct capy_container_slot *s = find_slot_locked(container_id);
+  if (!s) {
+    c_unlock(flags);
+    return 0;
+  }
+  if (s->state == CONTAINER_STATE_TERMINATING ||
+      s->state == CONTAINER_STATE_OOM_KILLED) {
+    c_unlock(flags);
+    return -1;
+  }
+  uint64_t current = sum_rss_for_container_locked(container_id);
+  if (pages > UINT64_MAX - current || pages > UINT64_MAX - s->shm_pages) {
+    s->oom_events++;
+    c_unlock(flags);
+    return -1;
+  }
+  tier = s->tier;
+  if (s->limits.max_ram_pages > 0u && current + pages > s->limits.max_ram_pages) {
+    s->oom_events++;
+    c_unlock(flags);
+    return -1;
+  }
+  if (tier >= CAPY_TIER_APP_CONTAINER && user_pages > 0u) {
+    uint64_t fam_hard = 0u;
+    uint64_t fam_used = sum_rss_for_tier_locked(tier);
+    family_limits_for_tier((enum capy_qos_tier)tier, user_pages, NULL, &fam_hard);
+    if (fam_hard > 0u && (pages > UINT64_MAX - fam_used || fam_used + pages > fam_hard)) {
+      s->oom_events++;
+      c_unlock(flags);
+      return -1;
+    }
+  }
+  if (!pmm_tier_has_headroom(tier, pages)) {
+    c_unlock(flags);
+    return -1;
+  }
+  s->shm_pages += pages;
+  s->rss_pages = sum_rss_for_container_locked(container_id);
+  if (s->rss_pages > s->peak_rss_pages) s->peak_rss_pages = s->rss_pages;
+  c_unlock(flags);
+  return 0;
+}
+
+void container_uncharge_shm_pages(uint32_t container_id, uint64_t pages) {
+  if (container_id == 0u || pages == 0u) return;
+  uint64_t flags = c_lock();
+  struct capy_container_slot *s = find_slot_locked(container_id);
+  if (s) {
+    s->shm_pages = (s->shm_pages >= pages) ? (s->shm_pages - pages) : 0u;
+    s->rss_pages = sum_rss_for_container_locked(container_id);
+  }
+  c_unlock(flags);
+}
+
+void container_shm_note_vmm_map(uint32_t container_id, uint64_t pages) {
+  if (container_id == 0u || pages == 0u) return;
+  uint64_t flags = c_lock();
+  struct capy_container_slot *s = find_slot_locked(container_id);
+  if (s) {
+    if (pages <= UINT64_MAX - s->shm_dup_pages) s->shm_dup_pages += pages;
+    s->rss_pages = sum_rss_for_container_locked(container_id);
+  }
+  c_unlock(flags);
+}
+
+void container_shm_note_vmm_unmap(uint32_t container_id, uint64_t pages) {
+  if (container_id == 0u || pages == 0u) return;
+  uint64_t flags = c_lock();
+  struct capy_container_slot *s = find_slot_locked(container_id);
+  if (s) {
+    s->shm_dup_pages = (s->shm_dup_pages >= pages) ? (s->shm_dup_pages - pages) : 0u;
+    s->rss_pages = sum_rss_for_container_locked(container_id);
+  }
+  c_unlock(flags);
 }
 
 void container_sync_rss_for_process(const struct process *proc) {

@@ -2,6 +2,7 @@
 #include "arch/x86_64/timebase.h"
 #include "drivers/pcie.h"
 #include "kernel/log/klog.h"
+#include "kernel/media_stream_abi.h"
 #include "memory/vmm.h"
 
 #include <stddef.h>
@@ -63,6 +64,7 @@ struct vmware_svga_state {
   uint32_t fifo_size;
   size_t fifo_map_bytes;
   volatile uint32_t *fifo;
+  struct capy_surface_slot slot;
 };
 
 static struct vmware_svga_state g_svga;
@@ -188,6 +190,7 @@ void vmware_svga_get_limits(uint32_t *out_max_w, uint32_t *out_max_h) {
 }
 
 int vmware_svga_set_mode(uint32_t width, uint32_t height) {
+  if (g_svga.slot.state == CAPY_SURF_DISPLAYING) return -1;
   if (!g_svga.detected && vmware_svga_probe() != 0) return -1;
   if (width < 640u || height < 480u || width > g_svga.max_w ||
       height > g_svga.max_h) {
@@ -215,6 +218,13 @@ int vmware_svga_set_mode(uint32_t width, uint32_t height) {
   g_svga.height = height;
   g_svga.pitch = pitch;
   g_svga.fb_offset = off;
+  /* Zero framebuffer bytes on mode change so no residual pixels survive resize. */
+  if (g_svga.fb_map) {
+    uint8_t *dst = g_svga.fb_map + off;
+    size_t clear_bytes = (size_t)height * (size_t)pitch;
+    for (size_t i = 0u; i < clear_bytes; ++i) dst[i] = 0u;
+  }
+  (void)capy_surf_resize_reset(&g_svga.slot, width, height, pitch);
   g_svga.active = 1;
   return 0;
 }
@@ -231,11 +241,57 @@ static void svga_fifo_push(uint32_t word) {
   g_svga.fifo[SVGA_FIFO_NEXT_CMD] = next2;
 }
 
-void vmware_svga_present_rects(const struct gui_rect *rects, uint32_t count) {
-  if (!g_svga.active || !g_svga.fifo || !g_svga.fifo_ready || !rects ||
-      count == 0u) {
-    return;
+static int svga_union_clamped_rects(uint32_t w, uint32_t h,
+                                    const struct gui_rect *rects, uint32_t count,
+                                    uint32_t *ox, uint32_t *oy,
+                                    uint32_t *ow, uint32_t *oh) {
+  int found = 0;
+  uint32_t ux0 = w, uy0 = h, ux1 = 0u, uy1 = 0u;
+  for (uint32_t i = 0u; i < count; ++i) {
+    int32_t x0 = rects[i].x < 0 ? 0 : rects[i].x;
+    int32_t y0 = rects[i].y < 0 ? 0 : rects[i].y;
+    int64_t x1 = (int64_t)rects[i].x + (int64_t)rects[i].width;
+    int64_t y1 = (int64_t)rects[i].y + (int64_t)rects[i].height;
+    if (x1 > (int64_t)w) x1 = (int64_t)w;
+    if (y1 > (int64_t)h) y1 = (int64_t)h;
+    if (x0 >= x1 || y0 >= y1) continue;
+    if ((uint32_t)x0 < ux0) ux0 = (uint32_t)x0;
+    if ((uint32_t)y0 < uy0) uy0 = (uint32_t)y0;
+    if ((uint32_t)x1 > ux1) ux1 = (uint32_t)x1;
+    if ((uint32_t)y1 > uy1) uy1 = (uint32_t)y1;
+    found = 1;
   }
+  if (!found) return 0;
+  *ox = ux0; *oy = uy0; *ow = ux1 - ux0; *oh = uy1 - uy0;
+  return 1;
+}
+
+int vmware_svga_surface_status(struct capy_surface_slot *out) {
+  if (!out) return -1;
+  *out = g_svga.slot;
+  return 0;
+}
+
+/* Safe CPU blit fallback honoring pitch and capy_surface_slot lifecycle. */
+int vmware_svga_blit_rects_cpu(const uint32_t *src, uint32_t src_stride_px,
+                               const struct gui_rect *rects, uint32_t count) {
+  uint32_t ux = 0u, uy = 0u, uw = 0u, uh = 0u, gen;
+  uint32_t *fb = vmware_svga_fb();
+  uint32_t dst_stride_px;
+  if (!g_svga.active || !fb || !src || !rects || count == 0u) return -1;
+  if (g_svga.slot.state == CAPY_SURF_DISPLAYING) return -1;
+  if (g_svga.pitch < g_svga.width * 4u) return -1;
+  dst_stride_px = g_svga.pitch / 4u;
+  if (!svga_union_clamped_rects(g_svga.width, g_svga.height, rects, count,
+                                &ux, &uy, &uw, &uh)) {
+    return 0;
+  }
+  if (g_svga.slot.width != g_svga.width || g_svga.slot.height != g_svga.height) {
+    if (capy_surf_resize_reset(&g_svga.slot, g_svga.width, g_svga.height,
+                               g_svga.pitch) != 0) return -1;
+  }
+  if (capy_surf_begin_write(&g_svga.slot, g_svga.width, g_svga.height,
+                            g_svga.pitch) != 0) return -1;
   for (uint32_t i = 0u; i < count; ++i) {
     int32_t x0 = rects[i].x < 0 ? 0 : rects[i].x;
     int32_t y0 = rects[i].y < 0 ? 0 : rects[i].y;
@@ -244,14 +300,93 @@ void vmware_svga_present_rects(const struct gui_rect *rects, uint32_t count) {
     if (x1 > (int64_t)g_svga.width) x1 = (int64_t)g_svga.width;
     if (y1 > (int64_t)g_svga.height) y1 = (int64_t)g_svga.height;
     if (x0 >= x1 || y0 >= y1) continue;
-    svga_fifo_push(SVGA_CMD_UPDATE);
-    svga_fifo_push((uint32_t)x0);
-    svga_fifo_push((uint32_t)y0);
-    svga_fifo_push((uint32_t)(x1 - x0));
-    svga_fifo_push((uint32_t)(y1 - y0));
+    if ((uint64_t)x1 > (uint64_t)src_stride_px) {
+      g_svga.slot.state = CAPY_SURF_FREE;
+      return -1;
+    }
+    for (uint32_t y = (uint32_t)y0; y < (uint32_t)y1; ++y) {
+      uint32_t *drow = fb + (size_t)y * dst_stride_px + (size_t)x0;
+      const uint32_t *srow = src + (size_t)y * src_stride_px + (size_t)x0;
+      uint32_t cw = (uint32_t)(x1 - x0);
+      for (uint32_t x = 0u; x < cw; ++x) drow[x] = srow[x];
+    }
   }
-  svga_sync_wait();
+  if (capy_surf_commit_ready(&g_svga.slot, ux, uy, uw, uh) != 0) {
+    g_svga.slot.state = CAPY_SURF_FREE;
+    return -1;
+  }
+  gen = g_svga.slot.generation;
+  if (capy_surf_acquire_display(&g_svga.slot, gen) != 0) return -1;
+  if (g_svga.fifo && g_svga.fifo_ready) {
+    svga_fifo_push(SVGA_CMD_UPDATE);
+    svga_fifo_push(ux);
+    svga_fifo_push(uy);
+    svga_fifo_push(uw);
+    svga_fifo_push(uh);
+    svga_sync_wait();
+  }
+  (void)capy_surf_release_display(&g_svga.slot, gen);
+  return 0;
 }
+
+void vmware_svga_present_rects(const struct gui_rect *rects, uint32_t count) {
+  uint32_t ux = 0u, uy = 0u, uw = 0u, uh = 0u, gen;
+  if (!g_svga.active || !rects || count == 0u) return;
+  if (g_svga.slot.state == CAPY_SURF_DISPLAYING) return;
+  if (!svga_union_clamped_rects(g_svga.width, g_svga.height, rects, count,
+                                &ux, &uy, &uw, &uh)) {
+    return;
+  }
+  if (g_svga.slot.width != g_svga.width || g_svga.slot.height != g_svga.height) {
+    if (capy_surf_resize_reset(&g_svga.slot, g_svga.width, g_svga.height,
+                               g_svga.pitch >= g_svga.width * 4u
+                                   ? g_svga.pitch : g_svga.width * 4u) != 0)
+      return;
+  }
+  if (capy_surf_begin_write(&g_svga.slot, g_svga.width, g_svga.height,
+                            g_svga.pitch >= g_svga.width * 4u
+                                ? g_svga.pitch : g_svga.width * 4u) != 0)
+    return;
+  if (capy_surf_commit_ready(&g_svga.slot, ux, uy, uw, uh) != 0) {
+    g_svga.slot.state = CAPY_SURF_FREE;
+    return;
+  }
+  gen = g_svga.slot.generation;
+  if (capy_surf_acquire_display(&g_svga.slot, gen) != 0) return;
+  if (g_svga.fifo && g_svga.fifo_ready) {
+    for (uint32_t i = 0u; i < count; ++i) {
+      int32_t x0 = rects[i].x < 0 ? 0 : rects[i].x;
+      int32_t y0 = rects[i].y < 0 ? 0 : rects[i].y;
+      int64_t x1 = (int64_t)rects[i].x + (int64_t)rects[i].width;
+      int64_t y1 = (int64_t)rects[i].y + (int64_t)rects[i].height;
+      if (x1 > (int64_t)g_svga.width) x1 = (int64_t)g_svga.width;
+      if (y1 > (int64_t)g_svga.height) y1 = (int64_t)g_svga.height;
+      if (x0 >= x1 || y0 >= y1) continue;
+      svga_fifo_push(SVGA_CMD_UPDATE);
+      svga_fifo_push((uint32_t)x0);
+      svga_fifo_push((uint32_t)y0);
+      svga_fifo_push((uint32_t)(x1 - x0));
+      svga_fifo_push((uint32_t)(y1 - y0));
+    }
+    svga_sync_wait();
+  }
+  (void)capy_surf_release_display(&g_svga.slot, gen);
+}
+
+#ifdef UNIT_TEST
+void vmware_svga_test_bind(uint8_t *fb_map, size_t fb_bytes,
+                           uint32_t w, uint32_t h, uint32_t pitch) {
+  for (size_t i = 0u; i < sizeof(g_svga); ++i) ((uint8_t *)&g_svga)[i] = 0u;
+  g_svga.fb_map = fb_map;
+  g_svga.fb_map_bytes = fb_bytes;
+  g_svga.width = w;
+  g_svga.height = h;
+  g_svga.pitch = pitch;
+  g_svga.active = (fb_map && w && h && pitch >= w * 4u) ? 1 : 0;
+  if (g_svga.active) (void)capy_surf_resize_reset(&g_svga.slot, w, h, pitch);
+}
+void vmware_svga_test_set_state(uint32_t st) { g_svga.slot.state = st; }
+#endif
 
 uint32_t *vmware_svga_fb(void) {
   if (!g_svga.active || !g_svga.fb_map) return NULL;

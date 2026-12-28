@@ -203,6 +203,11 @@ uint32_t comp2_tiles_compose_solid_or_copy(uint32_t *dst, const uint32_t *src,
 
 /* Wallpaper surface manager (decode via CapyCodecs outside paint loop). */
 void comp2_wallpaper_set_active(uint8_t wallpaper_id);
+int comp2_wallpaper_set_custom_file(const char *vfs_path);
+int comp2_wallpaper_set_custom_memory(const uint8_t *file_bytes,
+                                      size_t file_size, uint32_t width,
+                                      uint32_t height);
+const char *comp2_wallpaper_custom_path(void);
 void comp2_wallpaper_warm(uint32_t width, uint32_t height);
 uint8_t comp2_wallpaper_active_id(void);
 void comp2_wallpaper_blit(struct gui_surface *dst, const struct gui_rect *rect);

@@ -1,4 +1,5 @@
 #include "kernel/process.h"
+#include "kernel/irq_spinlock.h"
 #include "kernel/syscall_vfs_ext.h"
 #include "kernel/container.h"
 #include "kernel/task.h"
@@ -54,6 +55,7 @@ static void process_dbgcon_putc(uint8_t c) {
 }
 
 static struct process proc_table[PROCESS_MAX];
+static struct irq_spinlock g_proc_lock = IRQ_SPINLOCK_INIT;
 static uint32_t next_proc_pid = 1;
 static struct process *current_proc = NULL;
 
@@ -74,25 +76,7 @@ static void proc_strcpy(char *dst, const char *src, size_t max) {
   dst[i] = '\0';
 }
 
-/* M4 phase 6.5: process-tree linkage helpers.
- *
- * The `struct process` carries `parent`, `children`, and
- * `next_sibling` fields that model the kernel's process tree, but
- * before phase 6.5 only `parent` was populated. The children list
- * was dead code, and `process_destroy` could not orphan children
- * or detach itself from its parent. These two helpers centralise
- * the discipline so all entry points (process_create, process_fork,
- * process_destroy) keep the tree consistent.
- *
- * Discipline:
- *   - `child->parent` is the live owner of `child->next_sibling`.
- *     NULL means the child has been orphaned or never had a parent.
- *   - A process's `children` head is the most recently linked child
- *     (LIFO ordering). The order is not part of the public contract;
- *     tests must not depend on it.
- *   - All three fields are mutated only while holding the future
- *     SMP per-parent lock. Today the kernel is single-threaded so
- *     no lock exists yet. */
+/* M4 phase 6.5: process-tree linkage helpers (caller holds g_proc_lock). */
 static void process_link_child(struct process *child,
                                struct process *parent) {
   /* Caller guarantees the child is currently detached:
@@ -120,62 +104,60 @@ static void process_unlink_child(struct process *child) {
 }
 
 void process_system_init(void) {
+  uint64_t f = irq_spin_lock(&g_proc_lock);
   proc_memset(proc_table, 0, sizeof(proc_table));
   next_proc_pid = 1;
-  current_proc = NULL;
+  __atomic_store_n(&current_proc, NULL, __ATOMIC_RELAXED);
+  irq_spin_unlock(&g_proc_lock, f);
 }
 
 static struct process *process_create_with_parent(const char *name,
                                                   uint32_t uid,
                                                   uint32_t gid,
                                                   struct process *parent) {
+  struct process *p = NULL;
+  uint64_t f = irq_spin_lock(&g_proc_lock);
   for (int i = 0; i < PROCESS_MAX; i++) {
     if (proc_table[i].state == PROC_STATE_UNUSED) {
-      struct process *p = &proc_table[i];
+      p = &proc_table[i];
       proc_memset(p, 0, sizeof(*p));
       p->pid = next_proc_pid++;
       p->ppid = parent ? parent->pid : 0;
       proc_strcpy(p->name, name ? name : "unnamed", PROCESS_NAME_MAX);
       p->state = PROC_STATE_EMBRYO;
-      p->uid = uid;
-      p->gid = gid;
-      p->cwd[0] = '/';
-      p->cwd[1] = '\0';
+      p->uid = uid; p->gid = gid;
+      p->cwd[0] = '/'; p->cwd[1] = '\0';
       p->mmap_next = VMM_USER_MMAP_BASE;
-      p->address_space = vmm_create_address_space();
-      if (!p->address_space) {
-        process_dbgcon_putc('P');
-        p->state = PROC_STATE_UNUSED;
-        return NULL;
-      }
-      p->main_thread = task_create(p->name, NULL, NULL, TASK_PRIORITY_NORMAL);
-      if (!p->main_thread) {
-        vmm_destroy_address_space(p->address_space);
-        p->address_space = NULL;
-        p->state = PROC_STATE_UNUSED;
-        return NULL;
-      }
-      p->thread_count = 1u;
-      p->extra_threads = NULL;
-      p->main_thread->tgid = p->pid;
-      process_link_child(p, parent);
-      if (parent && parent->container_id != 0u) {
-        (void)container_attach_child(p, parent);
-      } else {
-        (void)container_create_for_process(p, CAPY_TIER_APP_CONTAINER, NULL);
-      }
+      break;
+    }
+  }
+  irq_spin_unlock(&g_proc_lock, f);
+  if (!p) return NULL;
+  p->address_space = vmm_create_address_space();
+  if (!p->address_space) {
+    process_dbgcon_putc('P');
+    f = irq_spin_lock(&g_proc_lock); p->state = PROC_STATE_UNUSED; irq_spin_unlock(&g_proc_lock, f);
+    return NULL;
+  }
+  p->main_thread = task_create(p->name, NULL, NULL, TASK_PRIORITY_NORMAL);
+  if (!p->main_thread) {
+    vmm_destroy_address_space(p->address_space);
+    p->address_space = NULL;
+    f = irq_spin_lock(&g_proc_lock); p->state = PROC_STATE_UNUSED; irq_spin_unlock(&g_proc_lock, f);
+    return NULL;
+  }
+  p->thread_count = 1u; p->extra_threads = NULL; p->main_thread->tgid = p->pid;
+  f = irq_spin_lock(&g_proc_lock); process_link_child(p, parent); irq_spin_unlock(&g_proc_lock, f);
+  if (parent && parent->container_id != 0u) (void)container_attach_child(p, parent);
+  else (void)container_create_for_process(p, CAPY_TIER_APP_CONTAINER, NULL);
 #if defined(__x86_64__) && !defined(UNIT_TEST) &&                              \
     !defined(CAPYOS_GFX_SMOKE) && !defined(CAPYOS_CAPYGFX_LIFECYCLE_SMOKE) &&  \
     !defined(CAPYOS_FP_CONTEXT_SMOKE) && !defined(CAPYOS_FP_TIMER_SMOKE)
-      if (p->main_thread && smp_online_count() > 1u) {
-        p->main_thread->ap_eligible = 1u;
-        p->main_thread->ap_user_boundary = 1u;
-      }
-#endif
-      return p;
-    }
+  if (p->main_thread && smp_online_count() > 1u) {
+    p->main_thread->ap_eligible = 1u; p->main_thread->ap_user_boundary = 1u;
   }
-  return NULL;
+#endif
+  return p;
 }
 
 struct process *process_create(const char *name, uint32_t uid, uint32_t gid) {
@@ -201,8 +183,10 @@ static struct process *process_fork_in_kernel_tables(struct process *parent) {
    * but fork wants the caller-supplied parent regardless of who is
    * scheduled. Re-link before any other state copy so the tree
    * stays consistent if a future fork()-time hook walks children. */
+  uint64_t f = irq_spin_lock(&g_proc_lock);
   process_unlink_child(child);
   process_link_child(child, parent);
+  irq_spin_unlock(&g_proc_lock, f);
 
   /* M4 phase 7c: replace the empty AS that process_create allocated
    * with a CoW clone of the parent's AS. The clone bumps the
@@ -389,8 +373,10 @@ void process_exit(int code) {
     for (;;) __asm__ volatile("hlt");
 #endif
   }
+  uint64_t f = irq_spin_lock(&g_proc_lock);
   me->exit_code = code;
   me->state = PROC_STATE_ZOMBIE;
+  irq_spin_unlock(&g_proc_lock, f);
   /* Mirror process_kill(): the process slot may remain as a zombie
    * until a parent wait()/orphan reap, but its owned descriptors must
    * close at exit time. Otherwise peers never observe pipe EOF. */
@@ -403,8 +389,13 @@ void process_exit(int code) {
   if (g_teardown_fn) g_teardown_fn(me->pid);
   {
     extern void shm_ipc_on_process_exit(uint32_t pid) __attribute__((weak));
+    extern void futex_thread_rec_on_process_exit(uint32_t tgid) __attribute__((weak));
+    extern void audio_stream_on_process_exit(uint32_t pid) __attribute__((weak));
     if (shm_ipc_on_process_exit) shm_ipc_on_process_exit(me->pid);
+    if (futex_thread_rec_on_process_exit) futex_thread_rec_on_process_exit(me->pid);
+    if (audio_stream_on_process_exit) audio_stream_on_process_exit(me->pid);
   }
+  container_detach_process(me);
   /* P10: wake any parent blocked inside process_wait(me->pid). */
   task_unblock_channel((void *)me);
   /* Etapa 4 Fase E: feed the thread-crash-survives smoke latch.
@@ -518,139 +509,85 @@ int process_wait(uint32_t pid, int *status) {
 }
 
 void process_destroy(struct process *p) {
+  uint64_t f;
+  struct task *main_th, *extra;
+  struct vmm_address_space *as;
+  uint32_t pid;
   if (!p) return;
-  if (p->state == PROC_STATE_UNUSED) return;
-
-  /* Teardown is retryable.  Never detach the process tree, kill the task or
-   * clear p->address_space while that PML4 is active: doing so would make a
-   * later orphan-reaper pass unable to recover the resource. */
+  f = irq_spin_lock(&g_proc_lock);
+  if (p->state == PROC_STATE_UNUSED) { irq_spin_unlock(&g_proc_lock, f); return; }
+  /* Never tear down while the PML4 is still active in CR3. */
   if (p->address_space && vmm_address_space_is_active(p->address_space)) {
+    irq_spin_unlock(&g_proc_lock, f);
     return;
   }
-
-  /* Phase 6.5: detach from the process tree BEFORE tearing down the
-   * payload (address space, FDs, main thread). A future SMP walker
-   * holding the parent's lock must never observe a child whose
-   * `parent`/`next_sibling` still point into a half-destroyed slot.
-   *
-   * Step 1: walk our own children and orphan each one. There is no
-   * init/PID 1 today, so an orphan keeps running with `parent=NULL`
-   * and `ppid=0`. POSIX-correct re-parenting to PID 1 is a future
-   * concern (and would simply replace these two assignments with a
-   * `process_link_child(child, init_proc)` call). The walk reads
-   * `next_sibling` BEFORE clobbering it, so the chain stays valid
-   * while the loop runs. */
   struct process *child = p->children;
   while (child) {
     struct process *next = child->next_sibling;
-    child->parent = NULL;
-    child->ppid = 0;
-    child->next_sibling = NULL;
+    child->parent = NULL; child->ppid = 0; child->next_sibling = NULL;
     child = next;
   }
   p->children = NULL;
-
-  /* Step 2: detach ourselves from our parent's children list. The
-   * helper handles the singly-linked-list traversal and resets
-   * `p->parent` / `p->next_sibling` so the slot is fully detached
-   * before the rest of teardown runs. */
   process_unlink_child(p);
-
-  /* Kill the main thread first so it cannot run on a half-torn-down
-   * address space. `task_kill` is idempotent and tolerates an
-   * already-dead pid (returns -1 silently in that case). */
-  if (p->main_thread) {
-    task_kill(p->main_thread->pid);
-    p->main_thread = NULL;
-  }
-  while (p->extra_threads) {
-    struct task *th = p->extra_threads;
-    p->extra_threads = th->group_next;
-    th->group_next = NULL;
+  main_th = p->main_thread; p->main_thread = NULL;
+  extra = p->extra_threads; p->extra_threads = NULL;
+  p->thread_count = 0u;
+  as = p->address_space; p->address_space = NULL;
+  pid = p->pid;
+  irq_spin_unlock(&g_proc_lock, f);
+  if (main_th) task_kill(main_th->pid);
+  while (extra) {
+    struct task *th = extra;
+    extra = th->group_next; th->group_next = NULL;
     task_kill(th->pid);
   }
-  p->thread_count = 0u;
-
-  if (p->address_space) {
-    vmm_destroy_address_space(p->address_space);
-    p->address_space = NULL;
-  }
-
-  for (int i = 0; i < PROCESS_FD_MAX; i++) {
-    process_fd_free(p, i);
-  }
-
-  /* Etapa 7 / Slice 7.2: release any ring-3 compositor windows owned by this
-   * pid (idempotent: a clean exit already released them in process_exit; a
-   * force-destroyed/reaped owner is cleaned up here). No-op unless registered. */
-  if (g_teardown_fn) g_teardown_fn(p->pid);
+  if (as) vmm_destroy_address_space(as);
+  for (int i = 0; i < PROCESS_FD_MAX; i++) process_fd_free(p, i);
+  if (g_teardown_fn) g_teardown_fn(pid);
   {
     extern void shm_ipc_on_process_exit(uint32_t pid) __attribute__((weak));
-    if (shm_ipc_on_process_exit) shm_ipc_on_process_exit(p->pid);
+    extern void futex_thread_rec_on_process_exit(uint32_t tgid) __attribute__((weak));
+    extern void audio_stream_on_process_exit(uint32_t pid) __attribute__((weak));
+    if (shm_ipc_on_process_exit) shm_ipc_on_process_exit(pid);
+    if (futex_thread_rec_on_process_exit) futex_thread_rec_on_process_exit(pid);
+    if (audio_stream_on_process_exit) audio_stream_on_process_exit(pid);
   }
-
   container_detach_process(p);
-
-  /* Finally release the slot for reuse. We deliberately do NOT
-   * zero the entire struct: `process_create` re-initialises the
-   * slot from scratch, and leaving `pid` / `name` legible until
-   * the next allocation makes post-mortem debugging easier when a
-   * crash happens between destroy() and the next create(). */
-  p->state = PROC_STATE_UNUSED;
+  f = irq_spin_lock(&g_proc_lock); p->state = PROC_STATE_UNUSED; irq_spin_unlock(&g_proc_lock, f);
 }
 
-/* 2026-05-02: ROOT-CAUSE fix for pipe-backed user processes missing request frames
- * (and capy_fork / capy_exec / capy_open / capy_pipe / SYS_BRK / fault
- * classifier all silently failed because process_current() returned
- * NULL).
- *
- * Pre-fix: `current_proc` was a static pointer set only by
- * `process_system_init` (to NULL) and `process_set_current` (a setter
- * that NO production code ever called). The scheduler updates
- * `current_task` via `task_set_current` on every context switch but
- * never touched `current_proc`, so `process_current()` returned NULL
- * for the entire kernel lifetime. The fact that fork/exec/pipe smokes
- * "passed" in CI was a chain of coincidences: the syscall handlers
- * that depended on a non-NULL process all returned -1, and the smokes
- * matched markers emitted via the legacy stdin_buf/debugcon fallbacks
- * that fired BEFORE the FD-table check in sys_read/sys_write.
- *
- * The pipe-backed user process path uncovered the bug because it depends
- * on `process_current()` returning the right process so sys_read(0)
- * routes to its request pipe, not stdin_buf.
- *
- * Fix: resolve dynamically from `task_current()`. The current task
- * was always tracked correctly by the scheduler; we just walk the
- * process table to find the slot whose `main_thread` is that task.
- * O(PROCESS_MAX=128) per call, only invoked from syscall and fault
- * slow paths, dwarfed by syscall entry/exit overhead.
- *
- * `current_proc` is kept as a TEST-ONLY override: host unit tests
- * that exercise sys_read/sys_write directly without driving a full
- * task can call `process_set_current(p)` to fake the resolution. In
- * production it stays NULL and the dynamic path always fires. */
+/* Resolve dynamically from task_current(); current_proc is a host test override. */
 struct process *process_current(void) {
-  if (current_proc) return current_proc; /* test override */
+  struct process *ov = __atomic_load_n(&current_proc, __ATOMIC_ACQUIRE);
+  if (ov) return ov;
   struct task *t = task_current();
   if (!t) return NULL;
+  struct process *found = NULL;
+  uint64_t f = irq_spin_lock(&g_proc_lock);
   for (int i = 0; i < PROCESS_MAX; i++) {
     struct process *p = &proc_table[i];
     if (p->state == PROC_STATE_UNUSED) continue;
-    if (p->main_thread == t || (t->is_thread && t->tgid == p->pid)) return p;
+    if (p->main_thread == t || (t->is_thread && t->tgid == p->pid)) { found = p; break; }
   }
-  return NULL;
+  irq_spin_unlock(&g_proc_lock, f);
+  return found;
 }
 
 void process_set_current(struct process *p) {
-  current_proc = p;
+  __atomic_store_n(&current_proc, p, __ATOMIC_RELEASE);
 }
 
 struct process *process_by_pid(uint32_t pid) {
+  struct process *found = NULL;
+  uint64_t f = irq_spin_lock(&g_proc_lock);
   for (int i = 0; i < PROCESS_MAX; i++) {
-    if (proc_table[i].state != PROC_STATE_UNUSED && proc_table[i].pid == pid)
-      return &proc_table[i];
+    if (proc_table[i].state != PROC_STATE_UNUSED && proc_table[i].pid == pid) {
+      found = &proc_table[i];
+      break;
+    }
   }
-  return NULL;
+  irq_spin_unlock(&g_proc_lock, f);
+  return found;
 }
 
 struct process *process_at_index(size_t index) {
@@ -660,85 +597,61 @@ struct process *process_at_index(size_t index) {
 
 void process_orphan(struct process *p) {
   if (!p) return;
+  uint64_t f = irq_spin_lock(&g_proc_lock);
   process_unlink_child(p);
   p->ppid = 0u;
+  irq_spin_unlock(&g_proc_lock, f);
 }
 
 int process_kill(uint32_t pid, int signal) {
-  struct process *p = process_by_pid(pid);
-  struct process *current;
-  if (!p) return -1;
-  current = process_current();
-  if ((current && current == p) ||
-      (p->main_thread && p->main_thread == task_current())) {
-    return -2;
+  struct process *current = process_current();
+  struct task *cur_t = task_current();
+  struct process *p = NULL;
+  struct task *main_th = NULL, *extra = NULL;
+  int has_parent = 0;
+  uint64_t f = irq_spin_lock(&g_proc_lock);
+  for (int i = 0; i < PROCESS_MAX; i++) {
+    if (proc_table[i].state != PROC_STATE_UNUSED && proc_table[i].pid == pid) {
+      p = &proc_table[i]; break;
+    }
   }
-  /* Phase 6.6: record a POSIX-ish exit code (128 + signal & 0x7F)
-   * so an eventual `wait()` consumer sees a sensible value. The
-   * 0x7F mask matches WTERMSIG semantics; signal numbers above
-   * 127 are clamped because the encoding only has 7 bits.
-   *
-   * Two-step kill so the slot is consistent for any walker that
-   * runs between state assignment and thread teardown:
-   *   1. flip state to ZOMBIE so process_count() / iterators stop
-   *      treating the slot as runnable.
-   *   2. kill the main thread (idempotent; tolerates double-kill).
-   *   3. clear the main_thread pointer so a subsequent reap does
-   *      not double-kill.
-   *
-   * Auto-reap when there is no parent (orphan or root). Without
-   * this, boot-time-spawned processes (e.g. the embedded hello
-   * binary that segfaults under CAPYOS_HELLO_FAULT) leak their
-   * address space + FDs forever because no parent will ever call
-   * process_wait(). Parented children stay ZOMBIE so the parent's
-   * wait() can read exit_code; the periodic
-   * `process_reap_orphans()` tick will only catch them if the
-   * parent itself dies first (which orphans them at that moment). */
+  if (!p) { irq_spin_unlock(&g_proc_lock, f); return -1; }
+  if ((current && current == p) || (p->main_thread && p->main_thread == cur_t)) {
+    irq_spin_unlock(&g_proc_lock, f); return -2;
+  }
   p->exit_code = 128 + (signal & 0x7F);
   p->state = PROC_STATE_ZOMBIE;
-  if (p->main_thread) {
-    task_kill(p->main_thread->pid);
-    p->main_thread = NULL;
-  }
-  while (p->extra_threads) {
-    struct task *th = p->extra_threads;
-    p->extra_threads = th->group_next;
-    th->group_next = NULL;
+  main_th = p->main_thread; p->main_thread = NULL;
+  extra = p->extra_threads; p->extra_threads = NULL;
+  p->thread_count = 0u;
+  has_parent = (p->parent != NULL);
+  irq_spin_unlock(&g_proc_lock, f);
+  if (main_th) task_kill(main_th->pid);
+  while (extra) {
+    struct task *th = extra;
+    extra = th->group_next; th->group_next = NULL;
     task_kill(th->pid);
   }
-  p->thread_count = 0u;
-  /* 2026-05-02: release FDs IMMEDIATELY on kill, even for parented
-   * processes that stay ZOMBIE waiting for wait(). The slot itself
-   * survives so wait() can still read exit_code, but the kernel
-   * resources backing the FDs (pipe ends, VFS files) must be
-   * freed at kill time so peers observing the other end of a
-   * pipe see EOF / broken-pipe deterministically. Without this,
-   * task-manager-initiated kill of a pipe-backed user process left
-   * the response_pipe write end held by the ZOMBIE slot; the supervisor
-   * polled forever after kill. parent->wait() reaps the slot via
-   * process_destroy which is a no-op on already-freed FDs. */
-  for (int i = 0; i < PROCESS_FD_MAX; i++) {
-    process_fd_free(p, i);
-  }
-  if (!p->parent) {
-    process_destroy(p);
-  }
+  for (int i = 0; i < PROCESS_FD_MAX; i++) process_fd_free(p, i);
+  if (!has_parent) process_destroy(p);
+  else container_detach_process(p);
   return 0;
 }
 
 size_t process_reap_orphans(void) {
-  size_t reaped = 0;
-  /* Single linear sweep. Process_destroy mutates the table (flips
-   * state to UNUSED) but does NOT shift slots, so the loop index
-   * stays valid across destroy(). We snapshot the table size up
-   * front for clarity even though it is constant. */
-  for (int i = 0; i < PROCESS_MAX; i++) {
+  struct process *orphans[16];
+  size_t n = 0u, reaped = 0u;
+  uint64_t f = irq_spin_lock(&g_proc_lock);
+  for (int i = 0; i < PROCESS_MAX && n < 16u; i++) {
     struct process *p = &proc_table[i];
-    if (p->state == PROC_STATE_ZOMBIE && p->parent == NULL) {
-      process_destroy(p);
-      /* process_destroy deliberately defers an AS that is still in CR3. */
-      if (p->state == PROC_STATE_UNUSED) reaped++;
-    }
+    if (p->state == PROC_STATE_ZOMBIE && p->parent == NULL) orphans[n++] = p;
+  }
+  irq_spin_unlock(&g_proc_lock, f);
+  for (size_t k = 0u; k < n; k++) {
+    process_destroy(orphans[k]);
+    f = irq_spin_lock(&g_proc_lock);
+    if (orphans[k]->state == PROC_STATE_UNUSED) reaped++;
+    irq_spin_unlock(&g_proc_lock, f);
   }
   return reaped;
 }
@@ -830,9 +743,11 @@ void process_fd_free(struct process *proc, int fd) {
 
 size_t process_count(void) {
   size_t n = 0;
+  uint64_t f = irq_spin_lock(&g_proc_lock);
   for (int i = 0; i < PROCESS_MAX; i++) {
     if (proc_table[i].state != PROC_STATE_UNUSED) n++;
   }
+  irq_spin_unlock(&g_proc_lock, f);
   return n;
 }
 
@@ -841,20 +756,26 @@ void process_list(void (*print)(const char *)) {
   print("PID  PPID STATE   UID  NAME\n");
   char buf[128];
   for (int i = 0; i < PROCESS_MAX; i++) {
+    uint64_t f = irq_spin_lock(&g_proc_lock);
     struct process *p = &proc_table[i];
-    if (p->state == PROC_STATE_UNUSED) continue;
+    if (p->state == PROC_STATE_UNUSED) { irq_spin_unlock(&g_proc_lock, f); continue; }
+    uint32_t spid = p->pid, sppid = p->ppid, suid = p->uid;
+    enum process_state sst = p->state;
+    char sname[PROCESS_NAME_MAX];
+    proc_strcpy(sname, p->name, PROCESS_NAME_MAX);
+    irq_spin_unlock(&g_proc_lock, f);
     int pos = 0;
     char tmp[12];
     int tp;
     /* pid */
-    tp = 0; uint32_t v = p->pid;
+    tp = 0; uint32_t v = spid;
     if (v == 0) tmp[tp++] = '0';
     else { char r[12]; int rp = 0; while (v) { r[rp++] = '0' + v % 10; v /= 10; }
            for (int j = rp - 1; j >= 0; j--) tmp[tp++] = r[j]; }
     for (int j = 0; j < tp && pos < 120; j++) buf[pos++] = tmp[j];
     while (pos < 5) buf[pos++] = ' ';
     /* ppid */
-    tp = 0; v = p->ppid;
+    tp = 0; v = sppid;
     if (v == 0) tmp[tp++] = '0';
     else { char r[12]; int rp = 0; while (v) { r[rp++] = '0' + v % 10; v /= 10; }
            for (int j = rp - 1; j >= 0; j--) tmp[tp++] = r[j]; }
@@ -862,7 +783,7 @@ void process_list(void (*print)(const char *)) {
     while (pos < 10) buf[pos++] = ' ';
     /* state */
     const char *st = "?";
-    switch (p->state) {
+    switch (sst) {
       case PROC_STATE_EMBRYO: st = "embryo"; break;
       case PROC_STATE_RUNNING: st = "run"; break;
       case PROC_STATE_SLEEPING: st = "sleep"; break;
@@ -872,14 +793,14 @@ void process_list(void (*print)(const char *)) {
     for (int j = 0; st[j] && pos < 120; j++) buf[pos++] = st[j];
     while (pos < 18) buf[pos++] = ' ';
     /* uid */
-    tp = 0; v = p->uid;
+    tp = 0; v = suid;
     if (v == 0) tmp[tp++] = '0';
     else { char r[12]; int rp = 0; while (v) { r[rp++] = '0' + v % 10; v /= 10; }
            for (int j = rp - 1; j >= 0; j--) tmp[tp++] = r[j]; }
     for (int j = 0; j < tp && pos < 120; j++) buf[pos++] = tmp[j];
     while (pos < 23) buf[pos++] = ' ';
     /* name */
-    for (int j = 0; p->name[j] && pos < 126; j++) buf[pos++] = p->name[j];
+    for (int j = 0; sname[j] && pos < 126; j++) buf[pos++] = sname[j];
     buf[pos++] = '\n'; buf[pos] = 0;
     print(buf);
   }

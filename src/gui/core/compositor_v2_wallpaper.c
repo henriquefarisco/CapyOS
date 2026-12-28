@@ -25,6 +25,9 @@ struct wp_cache {
 
 static struct wp_cache g_wp_cache[CAPY_WALLPAPER_COUNT];
 static uint8_t g_active_wp_id = CAPY_WALLPAPER_IGARAPE;
+static char g_custom_wp_path[128];
+static uint32_t g_last_wp_w = 0u;
+static uint32_t g_last_wp_h = 0u;
 static uint8_t g_bright_lut[256];
 static uint8_t g_bright_lut_pct = 255u;
 
@@ -170,11 +173,160 @@ static void scale_cover_focal(const uint32_t *src, uint32_t sw, uint32_t sh,
 }
 #endif
 
+#if defined(CAPYOS_HAVE_KERNEL_CAPYCODECS_IMAGE) && !defined(UNIT_TEST)
+static int wp_png_inflate(uint8_t *dest, size_t *dest_len, const uint8_t *src,
+                          size_t src_len, void *user_data);
+#endif
+
+static int wp_path_valid(const char *p) {
+  size_t len = 0u;
+  if (!p || p[0] != '/') return 0;
+  while (p[len]) {
+    unsigned char c = (unsigned char)p[len];
+    if (c < 0x20u || c == 0x7Fu || c == '\\') return 0;
+    if (p[len] == '.' && p[len + 1u] == '.' &&
+        (len == 0u || p[len - 1u] == '/') &&
+        (p[len + 2u] == '\0' || p[len + 2u] == '/')) return 0;
+    if (++len >= sizeof(g_custom_wp_path)) return 0;
+  }
+  return len > 1u;
+}
+
+static void wp_copy_path(char *dst, size_t cap, const char *src) {
+  size_t i = 0u;
+  if (!dst || cap == 0u) return;
+  if (!src) { dst[0] = '\0'; return; }
+  while (src[i] && i + 1u < cap) { dst[i] = src[i]; i++; }
+  dst[i] = '\0';
+}
+
+const char *comp2_wallpaper_custom_path(void) {
+  return g_custom_wp_path;
+}
+
+static int wp_decode_custom_to_slot(const uint8_t *file_bytes, size_t file_size,
+                                    uint32_t w, uint32_t h) {
+#if defined(CAPYOS_HAVE_KERNEL_CAPYCODECS_IMAGE)
+  struct capy_image_allocator alloc = {wp_codec_alloc, wp_codec_free, NULL};
+  struct capy_image_limits lim;
+  struct capy_image_rgba32 img;
+  int rc = CAPY_IMAGE_ERR_UNSUPPORTED_FORMAT;
+  if (!file_bytes || file_size < 4u || file_size > 4u * 1024u * 1024u) return -1;
+  if (w == 0u || h == 0u) { w = 1280u; h = 800u; }
+  capy_image_default_limits(&lim);
+  lim.max_width = 1920u;
+  lim.max_height = 1200u;
+  lim.max_output_bytes = 12u * 1024u * 1024u;
+  lim.max_temporary_bytes = 6u * 1024u * 1024u;
+  img.pixels = NULL; img.width = 0u; img.height = 0u;
+  if (file_bytes[0] == 0xFFu && file_bytes[1] == 0xD8u) {
+    rc = capy_jpeg_decode_memory_limited(file_bytes, file_size, &alloc, &lim, &img);
+  }
+#ifndef UNIT_TEST
+  else if (file_bytes[0] == 'B' && file_bytes[1] == 'M') {
+    rc = capy_bmp_decode_memory_limited(file_bytes, file_size, &alloc, &lim, &img);
+  } else if (file_size >= 8u && file_bytes[0] == 0x89u &&
+             file_bytes[1] == 'P' && file_bytes[2] == 'N' &&
+             file_bytes[3] == 'G') {
+    struct capy_image_inflater inf = {wp_png_inflate, NULL};
+    rc = capy_png_decode_memory_limited(file_bytes, file_size, &alloc, &inf, &lim, &img);
+  }
+#else
+  else if (file_bytes[0] == 'B' && file_bytes[1] == 'M') {
+    rc = capy_bmp_decode_memory_limited(file_bytes, file_size, &alloc, &lim, &img);
+  }
+#endif
+  if (rc != CAPY_IMAGE_OK || !img.pixels || img.width == 0u || img.height == 0u) {
+    if (img.pixels) wp_codec_free(img.pixels, NULL);
+    return -1;
+  }
+  size_t need_bytes = (size_t)w * (size_t)h * sizeof(uint32_t);
+  size_t pages = 0u;
+  uint32_t *scaled = alloc_pmm_buf(need_bytes, &pages);
+  if (!scaled) { wp_codec_free(img.pixels, NULL); return -1; }
+  scale_cover_focal(img.pixels, img.width, img.height, scaled, w, h,
+                    CAPY_WALLPAPER_CUSTOM);
+  wp_codec_free(img.pixels, NULL);
+  struct wp_cache *slot = &g_wp_cache[CAPY_WALLPAPER_CUSTOM];
+  if (slot->pixels) free_pmm_buf(slot->pixels, slot->pages);
+  slot->pixels = scaled; slot->pages = pages;
+  slot->w = w; slot->h = h; slot->wp_id = CAPY_WALLPAPER_CUSTOM; slot->ready = 1;
+  return 0;
+#else
+  (void)file_bytes; (void)file_size; (void)w; (void)h;
+  return -1;
+#endif
+}
+
+int comp2_wallpaper_set_custom_memory(const uint8_t *file_bytes,
+                                      size_t file_size, uint32_t width,
+                                      uint32_t height) {
+  if (wp_decode_custom_to_slot(file_bytes, file_size, width, height) != 0) return -1;
+  g_active_wp_id = CAPY_WALLPAPER_CUSTOM;
+  g_theme_v2.wallpaper_id = CAPY_WALLPAPER_CUSTOM;
+  comp2_blur_cache_invalidate_all();
+  comp2_scene_generation_bump();
+  return 0;
+}
+
+static int wp_load_custom_from_vfs(const char *vfs_path, uint32_t w, uint32_t h) {
+#if defined(CAPYOS_HAVE_KERNEL_CAPYCODECS_IMAGE) && !defined(UNIT_TEST)
+  if (!wp_path_valid(vfs_path)) return -1;
+  struct file *f = vfs_open(vfs_path, VFS_OPEN_READ);
+  if (!f) return -1;
+  size_t max_bytes = 4u * 1024u * 1024u;
+  size_t buf_pages = (max_bytes + PMM_PAGE_SIZE - 1u) / PMM_PAGE_SIZE;
+  if (!pmm_tier_has_headroom(PMM_TIER_DESKTOP_INTERACTIVE, buf_pages)) {
+    vfs_close(f);
+    return -1;
+  }
+  uint64_t phys = pmm_alloc_pages(buf_pages);
+  if (!phys) { vfs_close(f); return -1; }
+  uint8_t *buf = (uint8_t *)(uintptr_t)phys;
+  size_t total = 0u;
+  while (total < max_bytes) {
+    long n = vfs_read(f, buf + total, max_bytes - total);
+    if (n <= 0) break;
+    total += (size_t)n;
+  }
+  uint8_t probe = 0u;
+  long extra = (total == max_bytes) ? vfs_read(f, &probe, 1u) : 0;
+  vfs_close(f);
+  int rc = (total >= 4u && extra <= 0) ? wp_decode_custom_to_slot(buf, total, w, h) : -1;
+  pmm_free_pages(phys, buf_pages);
+  return rc;
+#else
+  (void)vfs_path; (void)w; (void)h;
+  return -1;
+#endif
+}
+
+int comp2_wallpaper_set_custom_file(const char *vfs_path) {
+  if (!wp_path_valid(vfs_path)) return -1;
+  uint32_t w = g_last_wp_w ? g_last_wp_w : 1280u;
+  uint32_t h = g_last_wp_h ? g_last_wp_h : 800u;
+  if (wp_load_custom_from_vfs(vfs_path, w, h) != 0) return -1;
+  wp_copy_path(g_custom_wp_path, sizeof(g_custom_wp_path), vfs_path);
+  g_active_wp_id = CAPY_WALLPAPER_CUSTOM;
+  g_theme_v2.wallpaper_id = CAPY_WALLPAPER_CUSTOM;
+  comp2_blur_cache_invalidate_all();
+  comp2_scene_generation_bump();
+  return 0;
+}
+
 static void ensure_wallpaper_slot(uint8_t wp_id, uint32_t w, uint32_t h) {
   if (w == 0u || h == 0u) return;
+  g_last_wp_w = w; g_last_wp_h = h;
   if (wp_id >= CAPY_WALLPAPER_COUNT) wp_id = CAPY_WALLPAPER_IGARAPE;
   struct wp_cache *slot = &g_wp_cache[wp_id];
   if (slot->ready && slot->pixels && slot->w == w && slot->h == h) return;
+  if (wp_id == CAPY_WALLPAPER_CUSTOM) {
+    if (g_custom_wp_path[0] && wp_load_custom_from_vfs(g_custom_wp_path, w, h) == 0) return;
+    if (slot->ready && slot->pixels) return;
+    wp_id = CAPY_WALLPAPER_IGARAPE;
+    slot = &g_wp_cache[wp_id];
+    if (slot->ready && slot->pixels && slot->w == w && slot->h == h) return;
+  }
 
   if (slot->pixels) {
     free_pmm_buf(slot->pixels, slot->pages);

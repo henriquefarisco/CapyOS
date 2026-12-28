@@ -698,12 +698,24 @@ static void test_stage_hint(void) {
   else FAIL("stage_hint localization wrong");
 }
 
+static void test_ipv6_abi_layout(void) {
+  TEST("capy_sockaddr_in6 ABI layout == 28 bytes & AF_INET6 == 10");
+  if (sizeof(struct capy_sockaddr_in6) == 28u && CAPY_AF_INET6 == 10 &&
+      CAPY_DNS_FLAG_AAAA == 1) {
+    PASS();
+  } else {
+    FAIL("IPv6 ABI layout mismatch");
+  }
+}
+
 /* === Entry point ============================================= */
 
 int test_capylibc_net_run(void) {
   printf("[test_capylibc_net]\n");
   test_capylibc_net_runs = 0;
   test_capylibc_net_passes = 0;
+
+  test_ipv6_abi_layout();
 
   test_endian_helpers();
   test_inet_pton4();

@@ -15,7 +15,11 @@
 struct capy_http_client_conn {
   int fd;
   struct capy_tls_context *tls;
+  uint8_t is_h2;
 };
+
+/* Return active idle slot count (host-test observability). */
+size_t capy_http_pool_count(void);
 
 /* Acquire an idle connection for (is_https, host, port) if valid and fresh.
  * Returns 1 if `*out` received a pooled connection, 0 otherwise. */

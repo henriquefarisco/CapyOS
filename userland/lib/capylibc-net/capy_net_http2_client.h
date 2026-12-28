@@ -17,8 +17,11 @@
 #define CAPY_H2C_ERR_GOAWAY    (-3)
 #define CAPY_H2C_ERR_OVERFLOW  (-4)
 #define CAPY_H2C_ERR_INVAL     (-5)
+#define CAPY_H2C_ERR_ABORTED   (-6)
 
-#define CAPY_H2C_HDR_BLOCK_MAX 4096u
+#define CAPY_H2C_HDR_BLOCK_MAX 16384u
+
+typedef int (*capy_h2_poll_fn)(void *ctx);
 
 struct capy_h2_io {
   int (*read)(void *ctx, uint8_t *buf, size_t len);
@@ -50,12 +53,20 @@ struct capy_h2_client {
   int cont_active;
   uint32_t cont_stream_id;
   int cont_end_stream;
+  uint32_t recv_window;
+  uint32_t recv_consumed; /* batched connection WINDOW_UPDATE counter */
+  uint32_t stream_consumed;
+  int32_t initial_send_window;
+  capy_h2_poll_fn poll_cb;
+  void *poll_ctx;
   uint8_t hdr_block[CAPY_H2C_HDR_BLOCK_MAX];
   size_t hdr_block_len;
   uint8_t frame_buf[CAPY_H2_DEFAULT_MAX_FRAME];
 };
 
 void capy_h2_client_init(struct capy_h2_client *c, struct capy_h2_io io);
+void capy_h2_client_set_poll(struct capy_h2_client *c,
+                             capy_h2_poll_fn poll_cb, void *poll_ctx);
 int capy_h2_client_handshake(struct capy_h2_client *c);
 
 int capy_h2_client_open_stream(struct capy_h2_client *c,

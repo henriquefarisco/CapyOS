@@ -10,7 +10,7 @@
 
 **CapyOS** é um sistema operacional autônomo, open source, focado na trilha `UEFI/GPT/x86_64` (C11 freestanding, sem acoplamento de runtime com Linux, macOS ou Windows). O projeto implementa boot UEFI, kernel próprio, SMP multicore, containers por aplicativo, desktop gráfico **Águas do Brasil**, sistema de arquivos cifrado **CapyFS v3**, pilha de rede/TLS 1.2, áudio HDA, navegador nativo **CapyBrowser** e pipeline de validação automatizado.
 
-Versao de referencia: `0.16.1` (build `0.16.1+20261221`; alpha `< 1.0` — ver [`VERSION.yaml`](VERSION.yaml) e [notas da release](docs/releases/capyos-0.16.1+20261221.md)).
+Versao de referencia: `0.16.2` (build `0.16.2+20261228`; alpha `< 1.0` — ver [`VERSION.yaml`](VERSION.yaml) e [notas da release](docs/releases/capyos-0.16.2+20261228.md)).
 
 ## 🇺🇸 English
 
@@ -32,7 +32,7 @@ flowchart TB
   KRN --> NET["E1000 / NetVSC + DHCP/DNS/TCP + BearSSL TLS 1.2"]
   KRN --> INP["ABNT2 / US Input (CSI + CP850->UTF-8, KEY_* >= 0x100)"]
   SMP --> UI["CapyUI (Águas do Brasil, claro/escuro, Dock contínuo)"]
-  UI --> BRW["CapyBrowser (0.8.0-alpha) + CapyCodecs (0.2.0)"]
+  UI --> BRW["CapyBrowser (0.8.3-alpha) + CapyCodecs (0.2.3-alpha)"]
   UI --> AI["CapyAI (0.3.1, fallback nativo capy-ai-core)"]
 ```
 
@@ -42,12 +42,12 @@ Veja o diagrama completo em [`docs/architecture/system-overview.md`](docs/archit
 
 - **Boot e instalador:** `UEFI/GPT/x86_64`, instalador paralelo com `4` workers HTTPS por padrão, verificação SHA-256 incremental e retomada por HTTP Range.
 - **SMP e containers:** descoberta ACPI `MADT`, filas por CPU, reserva física de RAM/CPU para Core e Desktop, watchdog e encerramento forçado (`Ctrl+Alt+Esc`).
-- **Desktop Águas do Brasil (`CapyUI`):** temas claro e escuro ortogonais, Dock com ampliação contínua inclusive nos vãos (`DOCK_GAP=12`), menu de contexto translúcido adaptado ao tema com navegação por teclado (`↑`/`↓`/`Enter`/`Esc`), ícones vetoriais de pasta/arquivo na Área de Trabalho e prompts inline arredondados em UTF-8.
+- **Desktop Águas do Brasil (`CapyUI 0.29.1-alpha`):** temas claro e escuro ortogonais, **troca de papel de parede** (`Igarapé`, `Vazante`, `Buriti` ou imagem personalizada PNG/JPEG/BMP do VFS com validação fail-closed e atalhos no menu de contexto), Dock com ampliação contínua inclusive nos vãos (`DOCK_GAP=12`), menu de contexto translúcido (`248 px`, sem truncamento) adaptado ao tema com navegação por teclado (`↑`/`↓`/`Enter`/`Esc`), ícones vetoriais de pasta/arquivo na Área de Trabalho e prompts inline arredondados em UTF-8.
 - **Teclado brasileiro ABNT2 e acessibilidade:** constantes `KEY_*` separadas do intervalo de bytes (`0x100..0x126`) e atalhos emitidos via sequências ASCII CSI (`ESC [ ...`) — acentos (`á`, `é`, `â`, `ê`, `ô`, `ç`, `Ç`, `ã`, `õ`, `ü`) nunca mais ativam overlays e são convertidos para UTF-8 na fonte `Noto Sans`. Suporte a `AltGr`, `CapsLock`, `Ctrl+A..Z`, `Alt+Tab`, `Alt+F4` e `Ctrl+S`.
 - **Apps refinados:** **Editor de Texto** com janela **Salvar como...** para arquivos sem caminho (`untitled.txt`, atalhos de pasta, validação e atualização imediata dos ícones da Área de Trabalho) e **Central de Programas** com aviso multilíngue informando que listas de softwares confiáveis serão adicionadas em breve.
 - **Estabilidade de rede, energia e áudio:** fallback automático do `CapyAI` para `capy-ai-core`, drenagem RX/GC periódico de sockets TCP e retries DHCP, desligamento ACPI S5 limpo com parada de APs (`smp_halt_other_cpus`) e detecção de VMware, áudio HDA estável sob carga multi-app e preservação de superfície ao redimensionar janelas durante carregamento.
 - **CapyFS v3 (`CPY3`):** 64-bit, Allocation Groups de `128 MiB`, inodes de `256 B`, arquivos inline `<= 128 B`, Merkle B+Tree autenticada, `reflink` CoW, `SipHash-2-4` e `fsck_v3` em streaming (`<= 256 KiB` RAM), compatível com CapyFS v2.
-- **CapyBrowser (`0.8.0-alpha`):** carregado em disco (`/system/bin/capybrowser.elf`), baseado em padrões web genéricos (HTML5, CSS3, DOM, `CapyJS 2.0`, cookies/CORS, privacidade e mídia), sem código específico por domínio.
+- **CapyBrowser (`0.8.3-alpha`):** carregado em disco (`/system/bin/capybrowser.elf`), baseado em padrões web genéricos (HTML5, CSS3, DOM, `CapyJS 2.0`, protótipos built-in ECMA-262, DevTools `Console`/`Errors`/`Network`, cookies/CORS, privacidade e mídia), sem código específico por domínio.
 - **SDK nativo (`0.1.0-alpha`):** `sdk/include/capyos/abi.h` e pacotes de exemplo alinhados abaixo de `1.0`.
 
 Clientes `0.10.0` continuam exigindo recuperação offline assinada pela ponte `0.11.2` antes de receber kernels maiores ([procedimento](docs/operations/signed-offline-recovery.md)).
@@ -59,6 +59,14 @@ Clientes `0.10.0` continuam exigindo recuperação offline assinada pela ponte `
 | Menu de Contexto (Claro) | Dock (hover no vão) |
 | --- | --- |
 | ![Menu de Contexto](docs/screenshots/CapyUI/aguas-2.0/context-menu-aguas.png) | ![Dock hover gap](docs/screenshots/CapyUI/aguas-2.0/dock-hover-gap.png) |
+
+| Troca de Papel de Parede (Presets & PNG) | Papel de Parede Personalizado |
+| --- | --- |
+| ![Seletor de papel de parede](docs/screenshots/CapyUI/aguas-2.0/wallpaper-switcher.png) | ![Papel de parede personalizado](docs/screenshots/CapyUI/aguas-2.0/wallpaper-custom.png) |
+
+| Preset Vazante | Contêineres após 3 ciclos × 10 apps |
+| --- | --- |
+| ![Wallpaper Vazante](docs/screenshots/CapyUI/aguas-2.0/wallpaper-vazante.png) | ![Gerenciador de Tarefas limpo](docs/screenshots/CapyUI/aguas-2.0/task-manager-clean.png) |
 
 | CapyAI executando ação | Terminal (`net-mode dhcp`) |
 | --- | --- |

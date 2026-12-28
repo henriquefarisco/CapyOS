@@ -357,6 +357,12 @@ void audio_service_stop(void) {
     audio_engine_stop();
     leave();
 }
+int audio_service_set_paused(uint32_t app, uint64_t playback_id, int paused) {
+    if (!enter()) return -1;
+    int rc = audio_engine_set_paused(app, playback_id, paused);
+    leave();
+    return rc;
+}
 int audio_service_stop_app(uint32_t app) {
     if (!enter()) return -1;
     int rc = audio_engine_stop_app(app);
@@ -417,6 +423,15 @@ int audio_service_set_low_latency(int enabled) {
     if (!enter()) return -1;
     int rc = audio_engine_set_low_latency(enabled);
     leave(); return rc;
+}
+int audio_service_ensure_astream_running(void) {
+    extern int audio_engine_ensure_astream_running(void) __attribute__((weak));
+    int rc = -1;
+    if (runtime_unavailable || !audio_engine_ensure_astream_running || !enter())
+        return -1;
+    rc = audio_engine_ensure_astream_running();
+    leave();
+    return rc;
 }
 int audio_service_get_telemetry(struct audio_ring_telemetry *out) {
     if (!out) return -1;

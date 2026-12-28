@@ -315,17 +315,16 @@ int32_t comp2_anim_workspace_offset_x(void) {
 static const char *chrome_resolve_window_visual(const struct gui_window *win,
                                                 uint16_t *out_icon,
                                                 uint8_t *out_plaque,
-                                                int *out_use_plaque,
-                                                uint32_t *out_badge_rgb) {
+                                                int *out_use_plaque) {
   *out_icon = CAPY_ICON_APP_WINDOW;
   *out_plaque = CAPY_PLAQUE_FILES;
   *out_use_plaque = 0;
-  *out_badge_rgb = 0u;
   if (!win) return "";
   if (win->gfx_owner_pid != 0u || comp_streq(win->title, "CapyBrowser") ||
       comp_streq(win->title, "Navegador Capy")) {
     *out_icon = CAPY_ICON_GLOBE;
     *out_plaque = CAPY_PLAQUE_BROWSER;
+    *out_use_plaque = 1;
     return "Navegador Capy";
   }
   if (comp_streq(win->title, "Terminal")) {
@@ -341,13 +340,13 @@ static const char *chrome_resolve_window_visual(const struct gui_window *win,
   if (comp_streq(win->title, "Text Editor")) {
     *out_icon = CAPY_ICON_FILE_TEXT;
     *out_plaque = CAPY_PLAQUE_EDITOR;
-    *out_badge_rgb = 0x0024466Bu;
+    *out_use_plaque = 1;
     return "Editor de Texto";
   }
   if (comp_streq(win->title, "Media Player")) {
     *out_icon = CAPY_ICON_MUSIC;
     *out_plaque = CAPY_PLAQUE_MEDIA;
-    *out_badge_rgb = 0x00137C6Eu;
+    *out_use_plaque = 1;
     return "Reprodutor de M\xc3\xad" "dia";
   }
   if (comp_streq(win->title, "Task Manager")) {
@@ -358,16 +357,19 @@ static const char *chrome_resolve_window_visual(const struct gui_window *win,
   if (comp_streq(win->title, "Settings")) {
     *out_icon = CAPY_ICON_SETTINGS;
     *out_plaque = CAPY_PLAQUE_SETTINGS;
+    *out_use_plaque = 1;
     return "Configura\xc3\xa7\xc3\xb5" "es";
   }
   if (comp_streq(win->title, "Calculator")) {
     *out_icon = CAPY_ICON_CALCULATOR;
     *out_plaque = CAPY_PLAQUE_CALCULATOR;
+    *out_use_plaque = 1;
     return "Calculadora";
   }
   if (comp_streq(win->title, "CapyAI")) {
     *out_icon = CAPY_ICON_CAPYBARA;
     *out_plaque = CAPY_PLAQUE_CAPYAI;
+    *out_use_plaque = 1;
     return "CapyAI";
   }
   if (comp_streq(win->title, "Software Center")) {
@@ -391,15 +393,13 @@ void comp2_render_window_chrome(struct gui_window *win, struct gui_surface *dst,
   uint16_t icon_id = CAPY_ICON_APP_WINDOW;
   uint8_t plaque_id = CAPY_PLAQUE_FILES;
   int use_plaque = 0;
-  uint32_t badge_rgb = 0u;
   const char *display_title = chrome_resolve_window_visual(
-      win, &icon_id, &plaque_id, &use_plaque, &badge_rgb);
+      win, &icon_id, &plaque_id, &use_plaque);
 
   int is_terminal = comp_streq(win->title, "Terminal");
   int is_emerald_dark = comp_streq(win->title, "Calculator") ||
                         comp_streq(win->title, "CapyAI");
   int is_editor = comp_streq(win->title, "Text Editor");
-  int is_capyai = comp_streq(win->title, "CapyAI");
   int is_dark_chrome =
       t2->dark_mode || is_editor || is_emerald_dark ||
       (win->glass_style == CAPY_GLASS_DARK && !is_terminal);
@@ -474,7 +474,7 @@ void comp2_render_window_chrome(struct gui_window *win, struct gui_surface *dst,
                            w > corner_r * 2u ? (w - corner_r * 2u) : w, 1u};
   comp2_fill_rect_alpha(dst, clip, &sheen, 0x00FFFFFFu,
                         is_dark_chrome ? 48u : 135u);
-  if (!is_capyai) {
+  {
     struct gui_rect sep = {win->frame.x + 1, win->frame.y - 1,
                            w > 2u ? w - 2u : 0u, 1u};
     comp2_fill_rect_alpha(dst, clip, &sep,
@@ -485,48 +485,26 @@ void comp2_render_window_chrome(struct gui_window *win, struct gui_surface *dst,
   uint32_t title_fg = is_dark_chrome
                           ? (win->focused ? 0x00EFFAF8u : 0x00A6C0CCu)
                           : (win->focused ? t2->text_primary : t2->text_secondary);
-  int32_t tx = win->frame.x + 14;
-  if (!is_capyai && w > 170u) {
+  int32_t tx = win->frame.x + 96;
+  if (w > 170u) {
     int32_t iy = origin_y + ((int32_t)title_h - 22) / 2;
     if (use_plaque) {
-      comp2_draw_app_plaque(dst, clip, win->frame.x + 12, iy, 22u, plaque_id,
+      comp2_draw_app_plaque(dst, clip, win->frame.x + 96, iy, 22u, plaque_id,
                             255u);
-    } else if (badge_rgb != 0u) {
-      struct gui_rect bdg = {win->frame.x + 12, iy, 22u, 22u};
-      comp2_fill_rounded_rect(dst, clip, &bdg, 6u, badge_rgb, 255u);
-      comp2_draw_icon(dst, clip, win->frame.x + 16, iy + 4, 14u, icon_id,
-                      0x00FFFFFFu, 255u);
     } else {
-      comp2_draw_icon(dst, clip, win->frame.x + 13, origin_y + ((int32_t)title_h - 18) / 2,
+      comp2_draw_icon(dst, clip, win->frame.x + 97, origin_y + ((int32_t)title_h - 18) / 2,
                       18u, icon_id, title_fg, 255u);
     }
-    tx = win->frame.x + 42;
+    tx = win->frame.x + 126;
   }
 
-  uint32_t max_tw = w > 164u ? (w - 164u) : 0u;
+  uint32_t reserved = (uint32_t)(tx - win->frame.x) + 14u;
+  uint32_t max_tw = w > reserved ? w - reserved : 0u;
   uint32_t lh = comp2_text_line_height(CAPY_FONT_HEADING);
   int32_t ty = origin_y + ((int32_t)title_h - (int32_t)lh) / 2;
-  if (!is_capyai && max_tw > 16u) {
+  if (max_tw > 16u) {
     comp2_draw_text_ellipsized(dst, clip, tx, ty, max_tw, CAPY_FONT_HEADING,
                                display_title, title_fg, 255u);
-  }
-
-  /* Frosted control capsule for Terminal (image1) & Editor (image4). */
-  if (is_terminal || is_editor) {
-    int32_t bx0 = 0, by0 = 0, bs0 = 0, bx2 = 0, by2 = 0, bs2 = 0;
-    comp_window_button_rect(win, 0, &bx0, &by0, &bs0);
-    comp_window_button_rect(win, 2, &bx2, &by2, &bs2);
-    if (bx0 > bx2 && bs0 > 0) {
-      struct gui_rect cap = {bx2 - 6, by2 - 2,
-                             (uint32_t)(bx0 + bs0 - bx2 + 12),
-                             (uint32_t)(bs0 + 4)};
-      comp2_fill_rounded_rect(dst, clip, &cap, cap.height / 2u,
-                              is_dark_chrome ? 0x001D2E3Du : 0x00102A28u,
-                              is_dark_chrome ? 150u : 28u);
-      comp2_stroke_rounded_rect(dst, clip, &cap, cap.height / 2u, 1u,
-                                is_dark_chrome ? 0x00648A9Cu : 0x00FFFFFFu,
-                                is_dark_chrome ? 120u : 110u);
-    }
   }
 
   struct gui_window *under =
@@ -539,35 +517,28 @@ void comp2_render_window_chrome(struct gui_window *win, struct gui_surface *dst,
                    comp_cursor_x < bx + bs && comp_cursor_y >= by &&
                    comp_cursor_y < by + bs);
     int pressed = (g_press_win_id == win->id && g_press_btn == b);
-    uint32_t icon_fg = title_fg;
-    if (hovered || pressed) {
-      struct gui_rect br = {bx, by, (uint32_t)bs, (uint32_t)bs};
-      uint32_t pill =
-          (b == 0) ? 0x00D9424Bu : (is_dark_chrome ? 0x002B4358u : 0x00D2E6E2u);
-      if (pressed) pill = comp2_adjust_brightness(pill, 84u);
-      comp2_fill_rounded_rect(dst, clip, &br, (uint32_t)bs / 2u, pill, 235u);
-      if (b == 0) icon_fg = 0x00FFFFFFu;
-    }
-    int32_t cx = bx + bs / 2;
-    int32_t cy = by + bs / 2;
+    int32_t cx = bx + bs / 2, cy = by + bs / 2;
+    uint32_t fill = b == 0 ? 0x00FF625Bu : b == 1 ? 0x0034C759u : 0x00FFBF32u;
+    if (pressed) fill = comp2_adjust_brightness(fill, 84u);
+    struct gui_rect dot = {cx - 8, cy - 8, 16u, 16u};
+    comp2_fill_rounded_rect(dst, clip, &dot, 8u, fill,
+                            win->focused || hovered ? 255u : 150u);
+    comp2_stroke_rounded_rect(dst, clip, &dot, 8u, 1u, 0x00242B2Bu, 56u);
+    if (!hovered && !pressed) continue;
+    uint32_t ink = 0x00263232u;
     if (b == 0) {
-      comp2_draw_line_aa(dst, clip, cx - 4, cy - 4, cx + 4, cy + 4, icon_fg,
-                         255u);
-      comp2_draw_line_aa(dst, clip, cx - 4, cy + 4, cx + 4, cy - 4, icon_fg,
-                         255u);
-    } else if (b == 1) {
-      if (win->maximized) {
-        struct gui_rect r1 = {cx - 3, cy - 5, 8u, 8u};
-        struct gui_rect r2 = {cx - 5, cy - 3, 8u, 8u};
-        comp2_stroke_rounded_rect(dst, clip, &r1, 2u, 1u, icon_fg, 255u);
-        comp2_stroke_rounded_rect(dst, clip, &r2, 2u, 1u, icon_fg, 255u);
-      } else {
-        struct gui_rect mx = {cx - 5, cy - 5, 10u, 10u};
-        comp2_stroke_rounded_rect(dst, clip, &mx, 2u, 1u, icon_fg, 255u);
-      }
+      comp2_draw_line_aa(dst, clip, cx - 3, cy - 3, cx + 3, cy + 3, ink, 255u);
+      comp2_draw_line_aa(dst, clip, cx - 3, cy + 3, cx + 3, cy - 3, ink, 255u);
+    } else if (b == 1 && win->maximized) {
+      struct gui_rect restore = {cx - 4, cy - 4, 8u, 8u};
+      comp2_stroke_rounded_rect(dst, clip, &restore, 1u, 1u, ink, 255u);
     } else {
-      struct gui_rect mn = {cx - 5, cy, 10u, 2u};
-      comp2_fill_rect_alpha(dst, clip, &mn, icon_fg, 255u);
+      struct gui_rect bar = {cx - 4, cy - 1, 8u, 2u};
+      comp2_fill_rect_alpha(dst, clip, &bar, ink, 255u);
+      if (b == 1) {
+        struct gui_rect stem = {cx - 1, cy - 4, 2u, 8u};
+        comp2_fill_rect_alpha(dst, clip, &stem, ink, 255u);
+      }
     }
   }
 }

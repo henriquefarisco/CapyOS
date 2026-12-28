@@ -18,6 +18,7 @@
 
 #include "kernel/syscall_net.h"
 #include "kernel/process.h"
+#include "kernel/task.h"
 #include "net/socket.h"
 #include "net/dns_cache.h"
 #include "net/stack.h"
@@ -132,6 +133,14 @@ static int syscall_dns_resolve_with_active(const char *name, uint32_t *out_ip) {
   return -1;
 }
 
+static int syscall_dns_resolve6_with_active(const char *name,
+                                            uint8_t out_ip6[16]) {
+  uint32_t ttl = 0u;
+  if (!name || !out_ip6) return -1;
+  return net_stack_dns_resolve_aaaa(name, SYSCALL_DNS_RESOLVE_TIMEOUT_MS,
+                                    out_ip6, &ttl);
+}
+
 static const struct syscall_net_ops g_default_ops = {
     .sock_create  = socket_create,
     .sock_bind    = socket_bind,
@@ -149,6 +158,11 @@ static const struct syscall_net_ops g_default_ops = {
      * never seen before (browser bar, update-agent CLI flag) without
      * each one re-implementing UDP/53 in userland. */
     .dns_resolve  = syscall_dns_resolve_with_active,
+    /* TCP/socket layer is IPv4-only today; keep sock_bind6/sock_connect6 NULL
+     * (fail-closed) while wiring real AAAA lookup through stack.c. */
+    .sock_bind6   = NULL,
+    .sock_connect6 = NULL,
+    .dns_resolve6 = syscall_dns_resolve6_with_active,
 };
 
 void syscall_net_install_default_ops(void) {
@@ -170,4 +184,5 @@ void syscall_net_install_default_ops(void) {
   dns_cache_init();
   syscall_net_install_ops(&g_default_ops);
   process_fd_register_socket_close(socket_close);
+  net_stack_set_yield_hook(task_yield);
 }

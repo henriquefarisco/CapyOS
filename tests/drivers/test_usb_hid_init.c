@@ -464,6 +464,81 @@ static void test_keyboard_report_handler_caps_lock_affects_letters(void) {
     }
 }
 
+static void expect_press(uint8_t key, uint8_t modifiers, const char *bytes) {
+    struct usb_hid_keyboard_report report = {0};
+    char c;
+    report.keys[0] = key;
+    report.modifiers = modifiers;
+    usb_hid_handle_keyboard_report(&report);
+    usb_hid_handle_keyboard_report(&report); /* Held, no repeat. */
+    memset(&report, 0, sizeof(report));
+    usb_hid_handle_keyboard_report(&report);
+    for (; *bytes; ++bytes)
+        if (!usb_hid_keyboard_poll(&c) || c != *bytes)
+            fail("wrong keyboard sequence");
+    if (usb_hid_keyboard_poll(&c)) fail("unexpected trailing byte");
+}
+
+static void test_special_keys(void) {
+    static const char *const fn[] = {
+        "\033[11~", "\033[12~", "\033[13~", "\033[14~", "\033[15~", "\033[17~",
+        "\033[18~", "\033[19~", "\033[20~", "\033[21~", "\033[23~", "\033[24~"
+    };
+    struct usb_device_info dev = make_kbd_device(USB_DEV_CONFIGURED, USB_CLASS_HID);
+    stub_usb_core_reset();
+    stub_usb_core_set_devices(&dev, 1);
+    if (usb_hid_init()) { fail("special keys init"); return; }
+    for (unsigned i = 0; i < 12; ++i) expect_press(0x3A + i, 0, fn[i]);
+    expect_press(0x3B, 4, "");
+    expect_press(0x3D, 4, "\033[96~");
+    expect_press(0x2B, 4, "\033[95~");
+    expect_press(0x3A, 5, "\033[91~"); /* Ctrl+Alt+F1 */
+    expect_press(0x29, 5, "\033[92~");
+    expect_press(0x2C, 8, "\033[93~");
+    static const char *const navigation[] = {
+        "\033[2~", "\033[H", "\033[5~", "\033[3~", "\033[F",
+        "\033[6~", "\033[C", "\033[D", "\033[B", "\033[A"
+    };
+    for (unsigned i = 0; i < 10; ++i) expect_press(0x49 + i, 0, navigation[i]);
+
+    static const char *const pad_navigation[] = {
+        "\033[F", "\033[B", "\033[6~", "\033[D", "", "\033[C",
+        "\033[H", "\033[A", "\033[5~", "\033[2~", "\033[3~"
+    };
+    const char pad[] = "/*-+\n1234567890.";
+    for (unsigned i = 0; i < 11; ++i) expect_press(0x59 + i, 0, pad_navigation[i]);
+    expect_press(0x53, 0, ""); /* Num Lock */
+    for (unsigned i = 0; pad[i]; ++i) {
+        char digit[] = {pad[i], 0};
+        expect_press(0x54 + i, 0, digit);
+    }
+    expect_press(0x67, 0, "=");
+    expect_press(0x59, 2, "\033[F"); /* Shift reverses Num Lock. */
+    expect_press(0x2B, 8, "\033[94~");
+    expect_press(0, 8, "\033[90~");
+
+    /* Only four free slots remain. Dropping F2 must not leave a partial
+     * escape sequence that could swallow the next printable character. */
+    struct usb_hid_keyboard_report report = {0};
+    const unsigned count = USB_HID_KBD_BUFFER_SIZE - 5u;
+    for (unsigned i = 0; i < count; ++i) {
+        report.keys[0] = 4;
+        usb_hid_handle_keyboard_report(&report);
+        report.keys[0] = 0;
+        usb_hid_handle_keyboard_report(&report);
+    }
+    report.keys[0] = 0x3B;
+    usb_hid_handle_keyboard_report(&report);
+    report.keys[0] = 0;
+    usb_hid_handle_keyboard_report(&report);
+    char c;
+    for (unsigned i = 0; i < count; ++i)
+        if (!usb_hid_keyboard_poll(&c) || c != 'a') fail("corrupt buffered key");
+    if (usb_hid_keyboard_poll(&c)) fail("truncated F2 escape sequence");
+    expect_press(5, 0, "b");
+    expect_press(0x3B, 0, "\033[12~");
+}
+
 int run_usb_hid_init_tests(void) {
     g_failures = 0;
     test_attached_without_class_is_ignored();
@@ -472,6 +547,7 @@ int run_usb_hid_init_tests(void) {
     test_keyboard_poll_safe_without_transfer();
     test_configured_keyboard_still_works();
     test_mixed_table_picks_correctly();
+    test_special_keys();
     test_keyboard_report_handler_buffers_ascii();
     test_mouse_report_handler_surfaces_delta();
     test_mouse_core_drains_usb_hid_reports();

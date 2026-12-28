@@ -591,12 +591,128 @@ capy_chdir:
     ret
 .size capy_chdir, .-capy_chdir
 
+# int capy_ioctl(int fd, unsigned long req, void *arg);
 .global capy_ioctl
 capy_ioctl:
     movq $SYS_IOCTL, %rax
     syscall
     ret
 .size capy_ioctl, .-capy_ioctl
+
+# int64_t capy_audio_stream(const struct capy_audio_stream_req *req);
+.global capy_audio_stream
+capy_audio_stream:
+    movq $SYS_AUDIO_STREAM, %rax
+    syscall
+    ret
+.size capy_audio_stream, .-capy_audio_stream
+
+# int64_t capy_futex(uint32_t *uaddr, uint32_t op, uint32_t val, uint64_t timeout_us);
+.global capy_futex
+capy_futex:
+    movq %rcx, %r10
+    movq $SYS_FUTEX, %rax
+    syscall
+    ret
+.size capy_futex, .-capy_futex
+
+# int64_t capy_thread_create(rip, rsp, arg, tls_base, flags, guard_va);
+.global capy_thread_create
+capy_thread_create:
+    movq %rcx, %r10
+    movq $SYS_THREAD_CREATE, %rax
+    syscall
+    ret
+.size capy_thread_create, .-capy_thread_create
+
+# void capy_thread_exit(int code) __attribute__((noreturn));
+.global capy_thread_exit
+capy_thread_exit:
+    movq $SYS_THREAD_EXIT, %rax
+    syscall
+    ud2
+.size capy_thread_exit, .-capy_thread_exit
+
+# int64_t capy_thread_join(uint32_t tid, int *out_code);
+.global capy_thread_join
+capy_thread_join:
+    movq $SYS_THREAD_JOIN, %rax
+    syscall
+    ret
+.size capy_thread_join, .-capy_thread_join
+
+# int64_t capy_set_tls(uint64_t base);
+.global capy_set_tls
+capy_set_tls:
+    movq $SYS_SET_TLS, %rax
+    syscall
+    ret
+.size capy_set_tls, .-capy_set_tls
+
+# int64_t capy_shm_create(uint64_t size, uint32_t flags, struct capy_gen_handle *out);
+.global capy_shm_create
+capy_shm_create:
+    movq $SYS_SHM_CREATE, %rax
+    syscall
+    ret
+.size capy_shm_create, .-capy_shm_create
+
+# int64_t capy_shm_map(uint32_t id, uint32_t gen, uint32_t perms, uint64_t *out_va);
+.global capy_shm_map
+capy_shm_map:
+    movq %rcx, %r10
+    movq $SYS_SHM_MAP, %rax
+    syscall
+    ret
+.size capy_shm_map, .-capy_shm_map
+
+# int64_t capy_shm_unmap(uint32_t id, uint32_t gen, uint64_t va);
+.global capy_shm_unmap
+capy_shm_unmap:
+    movq $SYS_SHM_UNMAP, %rax
+    syscall
+    ret
+.size capy_shm_unmap, .-capy_shm_unmap
+
+# int64_t capy_ipc_send(uint32_t ch_id, uint32_t ch_gen, const struct capy_ipc_msg_hdr *msg);
+.global capy_ipc_send
+capy_ipc_send:
+    movq $SYS_IPC_SEND, %rax
+    syscall
+    ret
+.size capy_ipc_send, .-capy_ipc_send
+
+# int64_t capy_ipc_recv(uint32_t ch_id, uint32_t ch_gen, struct capy_ipc_msg_hdr *out);
+.global capy_ipc_recv
+capy_ipc_recv:
+    movq $SYS_IPC_RECV, %rax
+    syscall
+    ret
+.size capy_ipc_recv, .-capy_ipc_recv
+
+# int64_t capy_poll(struct capy_pollfd *fds, size_t nfds, int32_t timeout_ms);
+.global capy_poll
+capy_poll:
+    movq $SYS_POLL, %rax
+    syscall
+    ret
+.size capy_poll, .-capy_poll
+
+# int64_t capy_shm_ctl(const struct capy_shm_ctl_req *req);
+.global capy_shm_ctl
+capy_shm_ctl:
+    movq $SYS_SHM_CTL, %rax
+    syscall
+    ret
+.size capy_shm_ctl, .-capy_shm_ctl
+
+# int64_t capy_ipc_ctl(const struct capy_ipc_ctl_req *req);
+.global capy_ipc_ctl
+capy_ipc_ctl:
+    movq $SYS_IPC_CTL, %rax
+    syscall
+    ret
+.size capy_ipc_ctl, .-capy_ipc_ctl
 
 # Mark stack as non-executable to satisfy modern binutils hardening.
 .section .note.GNU-stack,"",@progbits

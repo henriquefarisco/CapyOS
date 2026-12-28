@@ -645,6 +645,10 @@ int browser_svg_draw_dom_node_clipped(const struct capy_dom_doc *dom,
   st.cy0 = cy0 < 0 ? 0 : cy0;
   st.cx1 = cx1 > (int32_t)ow ? (int32_t)ow : cx1;
   st.cy1 = cy1 > (int32_t)oh ? (int32_t)oh : cy1;
+  if (dx > st.cx0) st.cx0 = dx;
+  if (dy > st.cy0) st.cy0 = dy;
+  if (dx + dw < st.cx1) st.cx1 = dx + dw;
+  if (dy + dh < st.cy1) st.cy1 = dy + dh;
   if (st.cx1 <= st.cx0 || st.cy1 <= st.cy0) return 0;
   st.vb_x = 0.0f;
   st.vb_y = 0.0f;

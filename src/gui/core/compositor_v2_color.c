@@ -162,8 +162,15 @@ uint32_t comp2_apply_brightness(uint32_t rgb, uint8_t brightness_pct) {
   return (r << 16) | (g << 8) | b;
 }
 
-static uint8_t corner_sdf_cov(int32_t lx, int32_t ly, int32_t w, int32_t h,
-                              int32_t r);
+/* Rounded fills must use the same alpha math at the corners and on
+ * the horizontal spans, otherwise a translucent hover has square seams. */
+static void blend_rounded_pixel(uint32_t *dst, uint32_t color, uint8_t alpha,
+                                uint8_t coverage) {
+  uint32_t product = (uint32_t)alpha * coverage + 128u;
+  uint8_t opacity = (uint8_t)((product + (product >> 8)) >> 8);
+  comp2_blend_scanline(dst, color, opacity, 1u);
+}
+
 
 uint32_t comp2_adjust_brightness(uint32_t rgb, uint32_t pct_100) {
   uint32_t r = ((rgb >> 16) & 0xFFu) * pct_100 / 100u;
@@ -225,9 +232,9 @@ void comp2_fill_rounded_rect_vgrad(struct gui_surface *dst,
           continue;
         }
       }
-      uint8_t cov = corner_sdf_cov(lx, ly, rw, rh, r);
+      uint8_t cov = comp2_corner_coverage(lx, ly, rw, rh, r);
       if (cov > 0u) {
-        line[gx] = comp2_blend_over_cov(line[gx], row_rgb, alpha, cov);
+        blend_rounded_pixel(line + gx, row_rgb, alpha, cov);
       }
     }
   }
@@ -246,10 +253,8 @@ void comp2_fill_rect_alpha(struct gui_surface *dst, const struct gui_rect *clip,
   }
 }
 
-/* Quarter-pixel coverage in Q8 fixed-point radius (center of corner disc at
- * (cx_q8, cy_q8), radius r_q8). Uses 4x4 subpixel sampling on corner fringe
- * pixels only, yielding smooth anti-aliasing without any FPU usage. */
-static uint8_t corner_sdf_cov(int32_t lx, int32_t ly, int32_t w, int32_t h,
+/* Pixel-centred coverage shared by window glass, body, fills and outlines. */
+uint8_t comp2_corner_coverage(int32_t lx, int32_t ly, int32_t w, int32_t h,
                               int32_t r) {
   if (r <= 0) return 255u;
   int32_t dx = 0;
@@ -273,7 +278,7 @@ static uint8_t corner_sdf_cov(int32_t lx, int32_t ly, int32_t w, int32_t h,
   }
   if (!in_x || !in_y) return 255u;
 
-  /* Fast early accept/reject in integer pixel radius before 4x4 supersampling */
+  /* Fast early accept/reject in integer pixel radius before the distance calculation */
   int32_t d2_min = (dx > 0 ? dx - 1 : 0) * (dx > 0 ? dx - 1 : 0) +
                    (dy > 0 ? dy - 1 : 0) * (dy > 0 ? dy - 1 : 0);
   if (d2_min >= (r + 1) * (r + 1)) return 0u;
@@ -329,9 +334,9 @@ void comp2_fill_rounded_rect(struct gui_surface *dst, const struct gui_rect *cli
           continue;
         }
       }
-      uint8_t cov = corner_sdf_cov(lx, ly, rw, rh, r);
+      uint8_t cov = comp2_corner_coverage(lx, ly, rw, rh, r);
       if (cov > 0u) {
-        line[gx] = comp2_blend_over_cov(line[gx], color_rgb, alpha, cov);
+        blend_rounded_pixel(line + gx, color_rgb, alpha, cov);
       }
     }
   }
@@ -399,16 +404,16 @@ void comp2_stroke_rounded_rect(struct gui_surface *dst,
           continue;
         }
       }
-      uint8_t out_cov = corner_sdf_cov(lx, ly, rw, rh, r_out);
+      uint8_t out_cov = comp2_corner_coverage(lx, ly, rw, rh, r_out);
       if (out_cov == 0u) continue;
       uint8_t in_cov = 0u;
       if (lx >= bw && lx < rw - bw && ly >= bw && ly < rh - bw) {
-        in_cov = corner_sdf_cov(lx - bw, ly - bw, rw - 2 * bw, rh - 2 * bw,
+        in_cov = comp2_corner_coverage(lx - bw, ly - bw, rw - 2 * bw, rh - 2 * bw,
                                 r_in);
       }
       uint8_t ring_cov = out_cov > in_cov ? (uint8_t)(out_cov - in_cov) : 0u;
       if (ring_cov > 0u) {
-        line[gx] = comp2_blend_over_cov(line[gx], color_rgb, alpha, ring_cov);
+        blend_rounded_pixel(line + gx, color_rgb, alpha, ring_cov);
       }
     }
   }

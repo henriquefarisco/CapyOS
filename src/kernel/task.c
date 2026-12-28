@@ -1,5 +1,6 @@
 #pragma GCC optimize("O0")
 #include "kernel/task.h"
+#include "kernel/irq_spinlock.h"
 #include "kernel/scheduler.h"
 #include "memory/kmem.h"
 #include "memory/vmm.h"
@@ -12,6 +13,7 @@
 #define TASK_MAX_CPUS 16u
 
 static struct task task_table[TASK_MAX_COUNT];
+static struct irq_spinlock g_task_lock = IRQ_SPINLOCK_INIT;
 static uint32_t next_pid = 1;
 static struct task *per_cpu_current[TASK_MAX_CPUS];
 static uint32_t task_active_count = 0;
@@ -44,13 +46,17 @@ static void task_entry_trampoline(void) {
 #endif
 
 void task_system_init(void) {
+  uint64_t flags = irq_spin_lock(&g_task_lock);
   for (int i = 0; i < TASK_MAX_COUNT; i++) {
     task_table[i].state = TASK_STATE_UNUSED;
     task_table[i].pid = 0;
   }
   next_pid = 1;
-  for (unsigned c = 0u; c < TASK_MAX_CPUS; ++c) per_cpu_current[c] = NULL;
+  for (unsigned c = 0u; c < TASK_MAX_CPUS; ++c) {
+    __atomic_store_n(&per_cpu_current[c], NULL, __ATOMIC_RELAXED);
+  }
   task_active_count = 0;
+  irq_spin_unlock(&g_task_lock, flags);
 }
 
 static struct task *task_alloc(void) {
@@ -82,14 +88,19 @@ static void task_context_init_fx(struct task_context *context) {
 
 struct task *task_create(const char *name, task_entry_fn entry, void *arg,
                          enum task_priority priority) {
+  uint64_t flags = irq_spin_lock(&g_task_lock);
   struct task *t = task_alloc();
-  if (!t) return NULL;
+  if (!t) {
+    irq_spin_unlock(&g_task_lock, flags);
+    return NULL;
+  }
 
   t->pid = next_pid++;
-  struct task *cur = per_cpu_current[task_cur_slot()];
+  struct task *cur = __atomic_load_n(&per_cpu_current[task_cur_slot()], __ATOMIC_RELAXED);
   t->ppid = cur ? cur->pid : 0;
   task_name_copy(t->name, name, TASK_NAME_MAX);
   t->state = TASK_STATE_CREATED;
+  irq_spin_unlock(&g_task_lock, flags);
   t->priority = priority;
   t->uid = 0;
   t->gid = 0;
@@ -126,7 +137,9 @@ struct task *task_create(const char *name, task_entry_fn entry, void *arg,
   t->kernel_stack_size = TASK_KERNEL_STACK_SIZE;
   t->kernel_stack = (uint8_t *)kmalloc(t->kernel_stack_size);
   if (!t->kernel_stack) {
+    flags = irq_spin_lock(&g_task_lock);
     t->state = TASK_STATE_UNUSED;
+    irq_spin_unlock(&g_task_lock, flags);
     return NULL;
   }
 
@@ -175,8 +188,10 @@ struct task *task_create(const char *name, task_entry_fn entry, void *arg,
   t->context.cr3 = kernel_cr3;
   task_context_init_fx(&t->context);
 
+  flags = irq_spin_lock(&g_task_lock);
   t->state = TASK_STATE_READY;
   task_active_count++;
+  irq_spin_unlock(&g_task_lock, flags);
   return t;
 }
 
@@ -186,19 +201,24 @@ struct task *task_create_kernel(const char *name, task_entry_fn entry,
 }
 
 struct task *task_current(void) {
-  return per_cpu_current[task_cur_slot()];
+  return __atomic_load_n(&per_cpu_current[task_cur_slot()], __ATOMIC_ACQUIRE);
 }
 
 void task_set_current(struct task *t) {
-  per_cpu_current[task_cur_slot()] = t;
+  __atomic_store_n(&per_cpu_current[task_cur_slot()], t, __ATOMIC_RELEASE);
 }
 
 struct task *task_by_pid(uint32_t pid) {
+  struct task *found = NULL;
+  uint64_t flags = irq_spin_lock(&g_task_lock);
   for (int i = 0; i < TASK_MAX_COUNT; i++) {
-    if (task_table[i].state != TASK_STATE_UNUSED && task_table[i].pid == pid)
-      return &task_table[i];
+    if (task_table[i].state != TASK_STATE_UNUSED && task_table[i].pid == pid) {
+      found = &task_table[i];
+      break;
+    }
   }
-  return NULL;
+  irq_spin_unlock(&g_task_lock, flags);
+  return found;
 }
 
 struct task *task_at_index(size_t index) {
@@ -209,27 +229,48 @@ struct task *task_at_index(size_t index) {
 }
 
 int task_kill(uint32_t pid) {
-  struct task *t = task_by_pid(pid);
-  if (!t || t->state == TASK_STATE_UNUSED) return -1;
+  uint8_t *ks = NULL;
+  uint8_t *us = NULL;
+  struct task *t = NULL;
+  int need_cancel_ap = 0;
+  uint64_t flags = irq_spin_lock(&g_task_lock);
+  for (int i = 0; i < TASK_MAX_COUNT; i++) {
+    if (task_table[i].state != TASK_STATE_UNUSED && task_table[i].pid == pid) {
+      t = &task_table[i];
+      break;
+    }
+  }
+  if (!t || t->state == TASK_STATE_UNUSED) {
+    irq_spin_unlock(&g_task_lock, flags);
+    return -1;
+  }
   for (unsigned c = 0u; c < TASK_MAX_CPUS; ++c) {
-    if (per_cpu_current[c] == t) return -2;
+    if (__atomic_load_n(&per_cpu_current[c], __ATOMIC_ACQUIRE) == t) {
+      irq_spin_unlock(&g_task_lock, flags);
+      return -2;
+    }
   }
 #if defined(__x86_64__) && !defined(UNIT_TEST)
-  if (t->state == TASK_STATE_ON_AP) scheduler_work_cancel_user(t);
+  if (t->state == TASK_STATE_ON_AP) need_cancel_ap = 1;
 #endif
+  /* Lock order: task_lock -> sched_lock (never invert). */
   scheduler_remove(t);
   t->state = TASK_STATE_DEAD;
-  if (t->kernel_stack) {
-    kfree(t->kernel_stack);
-    t->kernel_stack = NULL;
-  }
-  if (t->user_stack) {
-    kfree(t->user_stack);
-    t->user_stack = NULL;
-  }
+  ks = t->kernel_stack;
+  us = t->user_stack;
+  t->kernel_stack = NULL;
+  t->user_stack = NULL;
   t->state = TASK_STATE_UNUSED;
   t->active_session = NULL;
   if (task_active_count > 0) task_active_count--;
+  irq_spin_unlock(&g_task_lock, flags);
+#if defined(__x86_64__) && !defined(UNIT_TEST)
+  if (need_cancel_ap) scheduler_work_cancel_user(t);
+#else
+  (void)need_cancel_ap;
+#endif
+  if (ks) kfree(ks);
+  if (us) kfree(us);
   return 0;
 }
 
@@ -281,19 +322,26 @@ void task_sleep(uint64_t ticks) {
 }
 
 void task_wake(struct task *t) {
+  uint64_t flags;
   if (!t) return;
+  flags = irq_spin_lock(&g_task_lock);
   if (t->state == TASK_STATE_SLEEPING || t->state == TASK_STATE_BLOCKED) {
     t->state = TASK_STATE_READY;
   }
+  irq_spin_unlock(&g_task_lock, flags);
 }
 
 void task_block(struct task *t, void *channel) {
+  uint64_t flags;
   if (!t) return;
+  flags = irq_spin_lock(&g_task_lock);
   t->wait_channel = channel;
   t->state = TASK_STATE_BLOCKED;
+  irq_spin_unlock(&g_task_lock, flags);
 }
 
 void task_unblock_channel(void *channel) {
+  uint64_t flags = irq_spin_lock(&g_task_lock);
   for (int i = 0; i < TASK_MAX_COUNT; i++) {
     if (task_table[i].state == TASK_STATE_BLOCKED &&
         task_table[i].wait_channel == channel) {
@@ -301,6 +349,7 @@ void task_unblock_channel(void *channel) {
       task_table[i].wait_channel = NULL;
     }
   }
+  irq_spin_unlock(&g_task_lock, flags);
 }
 
 void task_set_cpu_quota(struct task *t, uint32_t quota_ticks,
@@ -313,7 +362,10 @@ void task_set_cpu_quota(struct task *t, uint32_t quota_ticks,
 }
 
 size_t task_count(void) {
-  return task_active_count;
+  uint64_t flags = irq_spin_lock(&g_task_lock);
+  size_t c = task_active_count;
+  irq_spin_unlock(&g_task_lock, flags);
+  return c;
 }
 
 static void task_itoa(uint32_t v, char *buf, int sz) {
@@ -333,18 +385,28 @@ void task_list(void (*print)(const char *)) {
   char buf[128];
   print("PID  STATE     PRI  NAME\n");
   for (int i = 0; i < TASK_MAX_COUNT; i++) {
-    if (task_table[i].state == TASK_STATE_UNUSED) continue;
-    char pid_str[8]; task_itoa(task_table[i].pid, pid_str, 8);
+    uint64_t flags = irq_spin_lock(&g_task_lock);
+    if (task_table[i].state == TASK_STATE_UNUSED) {
+      irq_spin_unlock(&g_task_lock, flags);
+      continue;
+    }
+    uint32_t pid = task_table[i].pid;
+    enum task_state state = task_table[i].state;
+    enum task_priority pri = task_table[i].priority;
+    char name[TASK_NAME_MAX];
+    task_name_copy(name, task_table[i].name, TASK_NAME_MAX);
+    irq_spin_unlock(&g_task_lock, flags);
+    char pid_str[8]; task_itoa(pid, pid_str, 8);
     int p = 0;
     for (int j = 0; pid_str[j] && p < 120; j++) buf[p++] = pid_str[j];
     while (p < 5) buf[p++] = ' ';
-    const char *st = (task_table[i].state <= TASK_STATE_ON_AP) ? state_names[task_table[i].state] : "?";
+    const char *st = (state <= TASK_STATE_ON_AP) ? state_names[state] : "?";
     for (int j = 0; st[j] && p < 120; j++) buf[p++] = st[j];
     while (p < 15) buf[p++] = ' ';
-    char pri_str[4]; task_itoa(task_table[i].priority, pri_str, 4);
+    char pri_str[4]; task_itoa(pri, pri_str, 4);
     for (int j = 0; pri_str[j] && p < 120; j++) buf[p++] = pri_str[j];
     while (p < 20) buf[p++] = ' ';
-    for (int j = 0; task_table[i].name[j] && p < 126; j++) buf[p++] = task_table[i].name[j];
+    for (int j = 0; name[j] && p < 126; j++) buf[p++] = name[j];
     buf[p++] = '\n'; buf[p] = 0;
     print(buf);
   }

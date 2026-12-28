@@ -257,4 +257,8 @@ void syscall_native_register_handlers(void) {
   syscall_register(SYS_CONTAINER_SELF, sys_container_self);
   syscall_register(SYS_AUDIO_PCM_PLAY, sys_audio_pcm_play);
   syscall_register(SYS_QUERY_CAPS, sys_query_caps);
+  {
+    extern void syscall_audio_stream_register(void) __attribute__((weak));
+    if (syscall_audio_stream_register) syscall_audio_stream_register();
+  }
 }

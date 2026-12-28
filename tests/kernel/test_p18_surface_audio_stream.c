@@ -74,6 +74,24 @@ int main(void) {
   if (capy_astream_status(s2, &st2) != 0 || st2.active != 0u) f++;
   /* Cross-owner access rejected. */
   if (capy_astream_close(s1, 99u) != CAPY_ERR_ACCESS) f++;
+  /* Cross-PID status query must fail closed without populating out. */
+  {
+    struct capy_audio_stream_status guard;
+    memset(&guard, 0xA5, sizeof(guard));
+    if (capy_astream_status_owned(s1, 99u, &guard) != CAPY_ERR_ACCESS) f++;
+    for (size_t i = 0u; i < sizeof(guard); ++i) {
+      if (((const uint8_t *)&guard)[i] != 0xA5u) { f++; break; }
+    }
+    /* Inactive stream (s2 was closed) must also fail closed. */
+    if (capy_astream_status_owned(s2, 20u, &guard) != CAPY_ERR_ACCESS) f++;
+    /* Invalid args rejected first. */
+    if (capy_astream_status_owned(-1, 10u, &guard) != CAPY_ERR_INVAL) f++;
+    if (capy_astream_status_owned(s1, 10u, NULL) != CAPY_ERR_INVAL) f++;
+    if (capy_astream_status_owned(s1, 0u, &guard) != CAPY_ERR_INVAL) f++;
+    /* Owner succeeds. */
+    if (capy_astream_status_owned(s1, 10u, &guard) != 0 ||
+        guard.active != 1u || guard.frames_written < total_frames) f++;
+  }
 
   /* P18c-2: saturating additive mix skips paused, advances muted silently. */
   {
@@ -99,6 +117,47 @@ int main(void) {
     (void)capy_astream_close(s3, 1u);
     (void)capy_astream_close(s4, 2u);
     (void)capy_astream_close(s5, 3u);
+    capy_astream_init();
+  }
+
+  /* P18b-c: Tier 0/1 slot reservation, Tier 2/3 caps, resampling & owner cleanup. */
+  {
+    int t2[4], t3[2], extra, t0[2];
+    int16_t mono_in[240];
+    int16_t res_out[480 * 2];
+    capy_astream_init();
+    for (int i = 0; i < 4; ++i) {
+      t2[i] = capy_astream_open_for_tier(200u, 20u, 2u, 48000u, 2u);
+      if (t2[i] < 0) f++;
+    }
+    /* Tier 2 container capped at 4. */
+    if (capy_astream_open_for_tier(200u, 20u, 2u, 48000u, 2u) != CAPY_ERR_NOMEM) f++;
+    /* Tier 3 capped at 2. */
+    t3[0] = capy_astream_open_for_tier(300u, 30u, 3u, 48000u, 2u);
+    t3[1] = capy_astream_open_for_tier(300u, 30u, 3u, 48000u, 2u);
+    if (t3[0] < 0 || t3[1] < 0) f++;
+    if (capy_astream_open_for_tier(300u, 30u, 3u, 48000u, 2u) != CAPY_ERR_NOMEM) f++;
+    /* 6 of 8 used by T2/T3: another T2 MUST be refused, leaving 2 for T0/1. */
+    extra = capy_astream_open_for_tier(201u, 21u, 2u, 48000u, 2u);
+    if (extra != CAPY_ERR_NOMEM) f++;
+    t0[0] = capy_astream_open_for_tier(1u, 1u, 0u, 48000u, 2u);
+    t0[1] = capy_astream_open_for_tier(2u, 2u, 1u, 24000u, 1u);
+    if (t0[0] < 0 || t0[1] < 0) f++;
+    if (capy_astream_active_count() != 8u) f++;
+    /* 24 kHz mono resamples 2:1 into 48 kHz stereo (240 in -> ~480 out frames). */
+    for (int i = 0; i < 240; ++i) mono_in[i] = 777;
+    if (capy_astream_write(t0[1], 2u, mono_in, 240u) != 240) f++;
+    if (!capy_astream_has_buffered()) f++;
+    if (capy_astream_status(t0[1], &st1) != 0 || st1.buffered_frames != 480u) f++;
+    if (capy_astream_read_mix(t0[1], res_out, 480u) != 480 ||
+        res_out[0] != 777 || res_out[959] != 777) f++;
+    /* Owner exit cleanup closes all owned streams cleanly. */
+    audio_stream_on_process_exit(200u);
+    audio_stream_on_process_exit(300u);
+    if (capy_astream_active_count() != 2u) f++;
+    (void)capy_astream_close_owner(1u);
+    (void)capy_astream_close_owner(2u);
+    if (capy_astream_active_count() != 0u) f++;
     capy_astream_init();
   }
 

@@ -138,6 +138,7 @@ static void test_session_redirects(void) {
       "location.href='/success';</script></body>";
   const int statuses[] = {301,302,303,307,308,302,302,307};
   for (size_t i = 0; i < sizeof(statuses)/sizeof(statuses[0]); i++) {
+    browser_fetch_destroy(&g_fetch);
     browser_fetch_init(&g_fetch);
     g_requests = 0;
     g_redirect = statuses[i];
@@ -149,6 +150,7 @@ static void test_session_redirects(void) {
     CHECK(g_fetch.session.jar.set_count == 1, "only same-origin cookies accepted once");
   }
   g_redirect = 0;
+  browser_fetch_destroy(&g_fetch);
   browser_fetch_init(&g_fetch);
   (void)run_script_page("https://auth.test/",
       "<script>sessionStorage.setItem('k','yes');</script>");
@@ -159,9 +161,7 @@ static void test_session_redirects(void) {
   CHECK(run_script_page("https://auth.test:443/", script),
         "default port shares the original session storage");
   browser_rt_reset();
-  free(g_fetch.fetch_body);
-  g_fetch.fetch_body = NULL;
-  g_fetch.fetch_body_cap = 0;
+  browser_fetch_destroy(&g_fetch);
 }
 
 static void test_start_page_and_search_form(void) {
@@ -175,6 +175,7 @@ static void test_start_page_and_search_form(void) {
 
   browser_history_init(&g_hist, "/tmp/capy-test-hist");
   browser_downloads_init(&g_dl, "/tmp/capy-test-dl");
+  browser_fetch_destroy(&g_fetch);
   browser_fetch_init(&g_fetch);
   browser_forms_reset(&g_forms);
   browser_pages_set_search_engine(NULL, NULL);
@@ -574,6 +575,7 @@ static void test_contenteditable_and_storage_limits(void) {
                                      int privacy_strict, const char *key,
                                      const char *val);
   g_redirect = 0;
+  browser_fetch_destroy(&g_fetch);
   browser_fetch_init(&g_fetch);
   CHECK(run_script_page("https://editor.test/", html) == 0,
         "editor page initializes without redirect");
@@ -630,6 +632,7 @@ static void test_contenteditable_and_storage_limits(void) {
           "oversized origin fails closed");
   }
   browser_rt_reset();
+  browser_fetch_destroy(&g_fetch);
 }
 
 int main(void) {

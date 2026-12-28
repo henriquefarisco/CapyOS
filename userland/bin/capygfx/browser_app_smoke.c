@@ -202,7 +202,7 @@ int browser_app_run_startup(int window, uint32_t *pixels, uint32_t width,
                          sizeof(g_app.navigation.current_url),
                          CAPYGFX_START_URL);
     g_app.navigation.state = BROWSER_NAVIGATION_READY;
-    capygfx_toolbar_compute_layout(width, height, &layout);
+    capygfx_toolbar_compute_layout_ex(&g_app.toolbar, width, height, &layout);
     if (browser_app_build_page(width, layout.page_height) != 0 ||
         browser_app_present(window, pixels, width, height) != 0) {
       capy_write(1, fail, sizeof(fail) - 1u);

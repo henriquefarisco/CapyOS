@@ -138,13 +138,19 @@ static void test_url_parse_rejects_hyphen_edge_host_label(void) {
   else FAIL("hyphen-edge host label accepted");
 }
 
-static void test_url_parse_rejects_ipv6(void) {
+static void test_url_parse_ipv6_literals(void) {
   fake_reset();
-  TEST("url_parse rejects IPv6 literal [::1]");
+  TEST("url_parse accepts RFC 3986 IPv6 literal [::1] and rejects malformed");
   struct capy_url_parts u;
-  if (capy_url_parse("http://[::1]/", &u) == -1 &&
+  if (capy_url_parse("http://[::1]/", &u) == 0 &&
+      strcmp(u.host, "[::1]") == 0 && u.port == 80u &&
+      capy_url_parse("https://[2001:db8::1]:8443/p", &u) == 0 &&
+      strcmp(u.host, "[2001:db8::1]") == 0 && u.port == 8443u &&
+      capy_url_parse("http://[::1/", &u) == -1 &&
+      capy_net_last_error() == CAPY_NET_EPARSE &&
+      capy_url_parse("http://[gggg::1]/", &u) == -1 &&
       capy_net_last_error() == CAPY_NET_EPARSE) PASS();
-  else FAIL("ipv6 accepted");
+  else FAIL("ipv6 literal parsing mismatch");
 }
 
 static void test_url_parse_rejects_empty_host(void) {
@@ -671,7 +677,7 @@ void test_capylibc_net_url_cases(void) {
   test_url_parse_rejects_percent_in_host();
   test_url_parse_rejects_empty_host_label();
   test_url_parse_rejects_hyphen_edge_host_label();
-  test_url_parse_rejects_ipv6();
+  test_url_parse_ipv6_literals();
   test_url_parse_rejects_empty_host();
   test_url_parse_rejects_zero_port();
   test_url_parse_rejects_overflow_port();

@@ -1026,11 +1026,14 @@ channels:
         date: 2024-02-18
         summary: "Primeira build beta com suporte a multiplos usuarios"
   stable:
-    current: 0.16.1
-    extended: 0.16.1+20261221
+    current: 0.16.2
+    extended: 0.16.2+20261228
     stability: production
-    current_summary: "0.16.1+20261221 consolida as Etapas 15 (CapyDisplay 2.0 + Aguas do Brasil), 16 (CapyLang v0.2.0 + SDK Nativo 0.1.0-alpha + CapyBenchmark v0.0.13) e os avancos de estabilizacao da Etapa 16B: renumeracao alpha do CapyUI para v0.29.0-alpha (preservando ABIs capy-ui-widget v2.22 e capy-ui-desktop-session v1), CapyBrowser v0.8.2 e CapyCodecs v0.2.2 (todos abaixo de 1.0); fallback nativo CapyAI, estabilidade DHCP/TCP/E1000, desligamento ACPI S5/SMP seguro, menu de contexto claro/escuro com navegacao por teclado, audio multi-app estavel, resize sem blackout, Dock continuo, mapeamento ABNT2 sem colisao com acentos, dialogo Salvar Como no Editor de Texto, icones vetoriais no Desktop e aviso da Central de Programas. Validado em host (make test ASan/UBSan), QEMU 2 GiB e VMware Workstation."
+    current_summary: "0.16.2+20261228 consolida as rodadas Wave 1-16b da Etapa 16B (audio PCM em streaming ativo, IPv6 DNS AAAA, syscalls SHM/IPC, prototipos ECMA-262, alinhamento CSS/inline, DevTools Console/Errors/Network, build portavel cross-platform do CapyBrowser, VP9 Perfis 0-3, WebP animado e AV1 Fase 1-2 fora do kernel), alem de troca de papel de parede (presets Igarape/Vazante/Buriti e imagem PNG/JPG/BMP customizada do VFS com validacao fail-closed e menus de contexto), largura ampliada do menu de contexto Aguas do Brasil (248 px) e endurecimento do encerramento de aplicativos ring-3 sem persistencia em Tarefas/Conteineres."
     history:
+      - version: 0.16.1+20261221
+        date: 2026-12-21
+        summary: "0.16.1+20261221 consolida as Etapas 15 (CapyDisplay 2.0 + Aguas do Brasil), 16 (CapyLang v0.2.0 + SDK Nativo 0.1.0-alpha + CapyBenchmark v0.0.13) e os avancos de estabilizacao da Etapa 16B: renumeracao alpha do CapyUI para v0.29.0-alpha (preservando ABIs capy-ui-widget v2.22 e capy-ui-desktop-session v1), CapyBrowser v0.8.2 e CapyCodecs v0.2.2 (todos abaixo de 1.0); fallback nativo CapyAI, estabilidade DHCP/TCP/E1000, desligamento ACPI S5/SMP seguro, menu de contexto claro/escuro com navegacao por teclado, audio multi-app estavel, resize sem blackout, Dock continuo, mapeamento ABNT2 sem colisao com acentos, dialogo Salvar Como no Editor de Texto, icones vetoriais no Desktop e aviso da Central de Programas."
       - version: 0.16.0+20261213
         date: 2026-12-13
         summary: "0.16.0+20261213 conclui a Etapa 14 e consolida a Etapa 13 do instalador paralelo: downloads HTTPS paralelos com 4 workers por padrao, SHA-256 incremental e retomada via HTTP Range; SMP x86-64 (MADT/LAPIC/IOAPIC/IPIs) com filas por CPU e execucao Ring-3 nos APs; 4 tiers QoS (CORE_CRITICAL, DESKTOP_INTERACTIVE, APP_CONTAINER, BACKGROUND_WORKER) com reserva fisica obrigatoria para Core e Desktop; containers capy-container-v1 com quotas de RAM/CPU/FDs/janelas, OOM seletivo, heartbeat watchdog e Forcar Encerramento (Ctrl+Alt+Esc ou aba Containers do CapyUI v2.29.0) com reclaim integral de recursos sem vazamentos."

@@ -159,11 +159,12 @@ static void test_schedule_irq_contract(void) {
   const char *fn_end = fn ? strstr(fn, "void scheduler_yield(void)") : NULL;
   const char *irq_save = fn ? strstr(fn, "sched_irq_save_disable()") : NULL;
   const char *set_cur = fn ? strstr(fn, "task_set_current(next)") : NULL;
+  const char *rel_keep_irq = fn ? strstr(fn, "irq_spin_release_keep_irq(&g_sched_lock)") : NULL;
   const char *ctx_sw = fn ? strstr(fn, "context_switch(&current->context, &next->context)") : NULL;
-  const char *irq_rest = ctx_sw ? strstr(ctx_sw, "sched_irq_restore(flags)") : NULL;
-  CHECK(fn && fn_end && irq_save && set_cur && ctx_sw && irq_rest &&
-            irq_save < set_cur && set_cur < ctx_sw && ctx_sw < irq_rest &&
-            irq_rest < fn_end,
+  const char *irq_rest = ctx_sw ? strstr(ctx_sw, "irq_spin_restore_flags(flags)") : NULL;
+  CHECK(fn && fn_end && irq_save && set_cur && rel_keep_irq && ctx_sw &&
+            irq_rest && irq_save < set_cur && set_cur < rel_keep_irq &&
+            rel_keep_irq < ctx_sw && ctx_sw < irq_rest && irq_rest < fn_end,
         "schedule() brackets state transitions and context_switch with IRQ disable/restore");
 }
 

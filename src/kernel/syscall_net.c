@@ -29,11 +29,43 @@
 #include "kernel/container.h"
 #include "kernel/process.h"
 #include "net/socket.h"
+#include "net/ipv6_addr.h"
 #include "net/tcp.h"
 #include "memory/vmm.h"
 
 #include <stddef.h>
 #include <stdint.h>
+
+#define NET_USER_TOP_LIMIT 0x0000800000000000ULL
+
+static int net_user_ptr_ok(uint64_t addr, uint64_t bytes) {
+  if (addr == 0u || addr >= NET_USER_TOP_LIMIT) return 0;
+  if (bytes > (NET_USER_TOP_LIMIT - addr)) return 0;
+  return 1;
+}
+
+static int net_user_read_ok(uint64_t addr, size_t bytes) {
+  if (bytes == 0u) return 1;
+  if (!net_user_ptr_ok(addr, (uint64_t)bytes)) return 0;
+#ifndef UNIT_TEST
+  struct process *proc = process_current();
+  if (!proc || !proc->address_space ||
+      !vmm_user_range_accessible(proc->address_space, addr, bytes, 0)) {
+    return 0;
+  }
+#endif
+  return 1;
+}
+
+static int net_user_cstr_ok(const char *s, size_t max_len) {
+  if (!s) return 0;
+  uint64_t base = (uint64_t)(uintptr_t)s;
+  for (size_t i = 0u; i < max_len; ++i) {
+    if (!net_user_read_ok(base + (uint64_t)i, 1u)) return 0;
+    if (s[i] == '\0') return 1;
+  }
+  return 0;
+}
 
 static const struct syscall_net_ops *g_net_ops = NULL;
 
@@ -71,6 +103,15 @@ static int resolve_socket_fd(int fd) {
 static int copy_sockaddr_in(const struct sockaddr_in *user_addr,
                             struct sockaddr_in *out) {
   if (!user_addr || !out) return -1;
+  if (!net_user_read_ok((uint64_t)(uintptr_t)user_addr, sizeof(*out))) return -1;
+  *out = *user_addr;
+  return 0;
+}
+
+static int copy_sockaddr_in6(const struct capy_sockaddr_in6 *user_addr,
+                             struct capy_sockaddr_in6 *out) {
+  if (!user_addr || !out) return -1;
+  if (!net_user_read_ok((uint64_t)(uintptr_t)user_addr, sizeof(*out))) return -1;
   *out = *user_addr;
   return 0;
 }
@@ -91,7 +132,11 @@ int64_t sys_socket(struct syscall_frame *f) {
   int protocol = (int)f->rdx;
 
   if (!g_net_ops || !g_net_ops->sock_create) return -1;
-  if (domain != AF_INET) return -1;
+  if (domain == AF_INET6) {
+    if (!g_net_ops->sock_connect6) return -1;
+  } else if (domain != AF_INET) {
+    return -1;
+  }
   if (type != SOCK_STREAM && type != SOCK_DGRAM) return -1;
 
   struct process *proc = process_current();
@@ -137,12 +182,22 @@ int64_t sys_bind(struct syscall_frame *f) {
       (const struct sockaddr_in *)f->rsi;
   uint32_t addrlen = (uint32_t)f->rdx;
 
-  if (!g_net_ops || !g_net_ops->sock_bind) return -1;
-  if (!user_addr) return -1;
-  if (addrlen < sizeof(struct sockaddr_in)) return -1;
+  if (!g_net_ops) return -1;
+  if (!user_addr || addrlen < sizeof(uint16_t)) return -1;
+  if (!net_user_read_ok((uint64_t)(uintptr_t)user_addr, sizeof(uint16_t))) return -1;
 
   int kernel_fd = resolve_socket_fd(fd);
   if (kernel_fd < 0) return -1;
+
+  if (user_addr->sin_family == AF_INET6) {
+    struct capy_sockaddr_in6 local6;
+    if (!g_net_ops->sock_bind6 || addrlen < sizeof(local6)) return -1;
+    if (copy_sockaddr_in6((const struct capy_sockaddr_in6 *)user_addr, &local6) != 0)
+      return -1;
+    if (local6.sin6_family != AF_INET6) return -1;
+    return (int64_t)g_net_ops->sock_bind6(kernel_fd, &local6);
+  }
+  if (!g_net_ops->sock_bind || addrlen < sizeof(struct sockaddr_in)) return -1;
 
   struct sockaddr_in local;
   if (copy_sockaddr_in(user_addr, &local) != 0) return -1;
@@ -234,12 +289,22 @@ int64_t sys_connect(struct syscall_frame *f) {
       (const struct sockaddr_in *)f->rsi;
   uint32_t addrlen = (uint32_t)f->rdx;
 
-  if (!g_net_ops || !g_net_ops->sock_connect) return -1;
-  if (!user_addr) return -1;
-  if (addrlen < sizeof(struct sockaddr_in)) return -1;
+  if (!g_net_ops) return -1;
+  if (!user_addr || addrlen < sizeof(uint16_t)) return -1;
+  if (!net_user_read_ok((uint64_t)(uintptr_t)user_addr, sizeof(uint16_t))) return -1;
 
   int kernel_fd = resolve_socket_fd(fd);
   if (kernel_fd < 0) return -1;
+
+  if (user_addr->sin_family == AF_INET6) {
+    struct capy_sockaddr_in6 local6;
+    if (!g_net_ops->sock_connect6 || addrlen < sizeof(local6)) return -1;
+    if (copy_sockaddr_in6((const struct capy_sockaddr_in6 *)user_addr, &local6) != 0)
+      return -1;
+    if (local6.sin6_family != AF_INET6) return -1;
+    return (int64_t)g_net_ops->sock_connect6(kernel_fd, &local6);
+  }
+  if (!g_net_ops->sock_connect || addrlen < sizeof(struct sockaddr_in)) return -1;
 
   struct sockaddr_in local;
   if (copy_sockaddr_in(user_addr, &local) != 0) return -1;
@@ -262,6 +327,7 @@ int64_t sys_send(struct syscall_frame *f) {
 
   if (!g_net_ops || !g_net_ops->sock_send) return -1;
   if (!buf && len > 0) return -1;
+  if (len > 0u && !net_user_read_ok((uint64_t)(uintptr_t)buf, len)) return -1;
 
   int kernel_fd = resolve_socket_fd(fd);
   if (kernel_fd < 0) return -1;
@@ -291,6 +357,7 @@ int64_t sys_recv(struct syscall_frame *f) {
   if (kernel_fd < 0) return -1;
 
   if (len > TCP_RECV_BUF_DEFAULT) len = TCP_RECV_BUF_DEFAULT;
+  if (len > 0u && !net_user_ptr_ok((uintptr_t)buf, (uint64_t)len)) return -1;
   if (!vmm_prepare_user_write((uintptr_t)buf, len)) return -1;
   return (int64_t)g_net_ops->sock_recv(kernel_fd, buf, len, flags);
 }
@@ -315,10 +382,16 @@ int64_t sys_dns_resolve(struct syscall_frame *f) {
   uint32_t *out_ip = (uint32_t *)f->rsi;
   int flags = (int)f->rdx;
 
-  if (!g_net_ops || !g_net_ops->dns_resolve) return -1;
-  if (!name || !out_ip) return -1;
-  if (flags != 0) return -1;
-
+  if (!g_net_ops || !name || !out_ip) return -1;
+  if (!net_user_cstr_ok(name, 256u)) return -1;
+  if (flags == CAPY_DNS_FLAG_AAAA) {
+    if (!g_net_ops->dns_resolve6) return -1;
+    if (!net_user_ptr_ok((uintptr_t)out_ip, 16u)) return -1;
+    if (!vmm_prepare_user_write((uintptr_t)out_ip, 16u)) return -1;
+    return (int64_t)g_net_ops->dns_resolve6(name, (uint8_t *)out_ip);
+  }
+  if (!g_net_ops->dns_resolve || flags != 0) return -1;
+  if (!net_user_ptr_ok((uintptr_t)out_ip, (uint64_t)sizeof(*out_ip))) return -1;
   if (!vmm_prepare_user_write((uintptr_t)out_ip, sizeof(*out_ip))) return -1;
   return (int64_t)g_net_ops->dns_resolve(name, out_ip);
 }

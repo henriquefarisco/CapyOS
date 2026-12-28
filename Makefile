@@ -683,9 +683,11 @@ CAPYOS64_OBJS = \
 	$(BUILD)/x86_64/kernel/syscall_vfs_ext.o \
 	$(BUILD)/x86_64/kernel/futex.o \
 	$(BUILD)/x86_64/kernel/shm_ipc.o \
+	$(BUILD)/x86_64/kernel/shm_ipc_ctrl.o \
 	$(BUILD)/x86_64/kernel/syscall_poll.o \
 	$(BUILD)/x86_64/net/core/ipv6_addr.o \
 	$(BUILD)/x86_64/audio/audio_stream_client.o \
+	$(BUILD)/x86_64/audio/audio_stream_syscall.o \
 	$(BUILD)/x86_64/kernel/linux_compat/linux_syscall.o \
 	$(BUILD)/x86_64/kernel/linux_compat/linux_clock.o \
 	$(BUILD)/x86_64/kernel/linux_compat/linux_clock_init.o \
@@ -1276,14 +1278,17 @@ CAPYBROWSER_PIPELINE_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/text_shape.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/dom.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/html_parse.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/html_parse_stream.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_parse.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_style.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_style_at.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_style_apply.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/css_style_match.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/cascade.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/layout.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/layout_px.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/layout_px_inline.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/layout_px_extra.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/display_list.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_lexer.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js_bridge.o \
@@ -1299,6 +1304,7 @@ CAPYBROWSER_PIPELINE_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_regex.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_stdlib.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_stdlib_extra.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_stdlib_es.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_dom.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_dom_call.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_webapi.o \
@@ -1306,7 +1312,13 @@ CAPYBROWSER_PIPELINE_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_ce_shadow.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_worker.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_mod_run.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_edit.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_lexer.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_bc_emit.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_bc_stmt.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_bc_ext.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_bc_run.o \
+	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_tokbuf.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_eval.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_eval_fn.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/capy_js2_stmt.o \
@@ -1404,6 +1416,10 @@ ifneq ($(strip $(CAPYCODECS_DIR)),)
                                -I$(CAPYCODECS_DIR)/src/video
     include $(CAPYCODECS_DIR)/src/video/sources.mk
     CAPYCODECS_VIDEO_SRCS := $(addprefix $(CAPYCODECS_DIR)/src/video/,$(CAPY_VIDEO_SOURCE_NAMES))
+    ifneq ($(strip $(CAPY_VIDEO_VP9_SRCS)),)
+      CAPYCODECS_VIDEO_CFLAGS += -DCAPYOS_HAVE_CAPYCODECS_VP9
+      CAPYCODECS_VIDEO_SRCS += $(addprefix $(CAPYCODECS_DIR)/src/video/,$(CAPY_VIDEO_VP9_SRCS))
+    endif
     $(info [build] CapyCodecs video core (capy-codec-video v1) detected; video decode enabled)
   endif
 endif
@@ -1493,7 +1509,8 @@ endif
 ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
 CAPYCODECS_VIDEO_GFX_OBJS := \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_video.o \
-	$(addprefix $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/,$(CAPY_VIDEO_SOURCE_NAMES:.c=.o))
+	$(addprefix $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/,$(CAPY_VIDEO_SOURCE_NAMES:.c=.o)) \
+	$(addprefix $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/,$(CAPY_VIDEO_VP9_SRCS:.c=.o))
 
 $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_video.o: $(USERLAND_DIR)/bin/capybrowse/browser_video.c
 	@mkdir -p $(dir $@)
@@ -1550,9 +1567,32 @@ CAPYLIBC_NET_OBJS = \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_chunked.o \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_request.o \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_pool.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http2.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http2_huffman.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http2_client.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_transport.o \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_client.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_brotli_tables.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_brotli_huff.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_brotli.o \
+	$(CAPYLIBC_BUILD_DIR)/third_party/brotli/rfc7932_dict.o \
 	$(CAPYLIBC_TINF_OBJS) \
 	$(CAPYLIBC_TLS_OBJS)
+
+$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_brotli.o \
+$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_brotli_tables.o \
+$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_brotli_huff.o: \
+$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/%.o: $(USERLAND_DIR)/lib/capylibc-net/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Ithird_party/brotli $(DEPFLAGS64) -c $< -o $@
+
+$(CAPYLIBC_BUILD_DIR)/third_party/brotli/rfc7932_dict.o: third_party/brotli/rfc7932_dict.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Ithird_party/brotli $(DEPFLAGS64) -c $< -o $@
+
+$(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_transport.o: $(USERLAND_DIR)/lib/capylibc-net/capy_net_http_transport.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Ithird_party/tinf $(DEPFLAGS64) -c $< -o $@
 
 $(CAPYLIBC_BUILD_DIR)/lib/capylibc-net/capy_net_http_client.o: $(USERLAND_DIR)/lib/capylibc-net/capy_net_http_client.c
 	@mkdir -p $(dir $@)
@@ -1588,6 +1628,9 @@ ifneq ($(CAPYOS_TLS_USERLAND_HANDSHAKE),0)
 USERLAND_CFLAGS += -DCAPYOS_TLS_USERLAND_HANDSHAKE
 CAPYLIBC_TLS_OBJS += \
 	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls_handshake.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls13_kdf.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls13_rec.o \
+	$(CAPYLIBC_BUILD_DIR)/lib/capylibc-tls/capy_tls13_hs.o \
 	$(CAPYLIBC_BUILD_DIR)/security/tls_trust_anchors.o \
 	$(BEARSSL_USERLAND_OBJS)
 $(CAPYLIBC_BUILD_DIR)/security/%.o: src/security/%.c
@@ -1626,6 +1669,10 @@ TEST_CAPYLIBC_NET_SRCS := \
 	userland/lib/capylibc-net/capy_net_http_chunked.c \
 	userland/lib/capylibc-net/capy_net_http_request.c \
 	userland/lib/capylibc-net/capy_net_http_pool.c \
+	userland/lib/capylibc-net/capy_net_http2.c \
+	userland/lib/capylibc-net/capy_net_http2_huffman.c \
+	userland/lib/capylibc-net/capy_net_http2_client.c \
+	userland/lib/capylibc-net/capy_net_http_transport.c \
 	userland/lib/capylibc-net/capy_net_http_client.c \
 	$(TINF_ALL_SRCS)
 
@@ -1643,6 +1690,7 @@ TEST_BROWSER_FETCH_SRCS := \
 	tests/net/test_browser_fetch_focused_main.c \
 	tests/net/test_browser_fetch.c \
 	userland/bin/capybrowse/browser_fetch.c \
+	userland/bin/capybrowse/browser_fetch_cors.c \
 	userland/bin/capybrowse/page_budget.c \
 	src/net/services/http/http_cache.c \
 	src/net/services/http/http_cookies.c \
@@ -1929,6 +1977,7 @@ $(CAPYLIBC_BUILD_DIR)/capymultifetch/%.o: src/net/services/http/%.c
 CAPYMULTIFETCH_OBJS = \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/main.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/browser_fetch.o \
+	$(CAPYLIBC_BUILD_DIR)/capymultifetch/browser_fetch_cors.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/page_budget.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_cache.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_cookies.o \
@@ -2083,6 +2132,7 @@ CAPYGFX_OBJS += \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_input.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_runtime.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_modules.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_sandbox_idb.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_rt_storage.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_app_smoke.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_ime_clipboard.o \
@@ -2092,7 +2142,9 @@ CAPYGFX_OBJS += \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_svg.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_render_px.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_media.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_media_audio.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_media_stream.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_media_mse.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_pages.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_ui_forms.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_pipeline.o \
@@ -2103,6 +2155,7 @@ CAPYGFX_OBJS += \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/browser_resources.o \
 	$(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/font8x8_data.o \
 	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/toolbar.o \
+	$(CAPYLIBC_BUILD_DIR)/bin/capygfx/toolbar_render.o \
 	$(CAPYLIBC_STRING_OBJS) \
 	$(CAPYLIBC_RT_OBJS) \
 	$(CAPYBROWSER_PIPELINE_OBJS)
@@ -2117,9 +2170,33 @@ ifneq ($(strip $(CAPYCODECS_VIDEO_AVAILABLE)),)
 CAPYGFX_EXTRA_CFLAGS += $(CAPYCODECS_VIDEO_CFLAGS)
 CAPYGFX_OBJS += $(CAPYCODECS_VIDEO_GFX_OBJS)
 endif
+# Browser/userland-only FLAC + WebM A_VORBIS decoders (NEVER linked into kernel capyos64.bin).
+CAPYCODECS_EXT_AUDIO_AVAILABLE :=
+CAPYCODECS_EXT_AUDIO_CFLAGS :=
+CAPYCODECS_EXT_AUDIO_GFX_OBJS :=
+CAPYCODECS_EXT_AUDIO_SRCS :=
+ifneq ($(strip $(CAPYCODECS_DIR)),)
+  ifneq ($(wildcard $(CAPYCODECS_DIR)/src/audio/flac_decode.h),)
+    ifneq ($(wildcard $(CAPYCODECS_DIR)/src/audio/webm_vorbis.h),)
+      CAPYCODECS_EXT_AUDIO_AVAILABLE := 1
+      CAPYCODECS_EXT_AUDIO_CFLAGS := -DCAPYOS_HAVE_CAPYCODECS_FLAC -DCAPYOS_HAVE_CAPYCODECS_WEBM_VORBIS -I$(CAPYCODECS_DIR)/src/audio
+      CAPYCODECS_EXT_AUDIO_NAMES := $(CAPY_AUDIO_SOURCE_NAMES) $(CAPY_AUDIO_FLAC_SRCS) $(CAPY_AUDIO_WEBM_VORBIS_SRCS)
+      CAPYCODECS_EXT_AUDIO_SRCS := $(addprefix $(CAPYCODECS_DIR)/src/audio/,$(CAPYCODECS_EXT_AUDIO_NAMES))
+      CAPYCODECS_EXT_AUDIO_GFX_OBJS := $(addprefix $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/,$(CAPYCODECS_EXT_AUDIO_NAMES:.c=.o))
+$(CAPYCODECS_EXT_AUDIO_GFX_OBJS): $(CAPYLIBC_BUILD_DIR)/capybrowser-gfx/%.o: $(CAPYCODECS_DIR)/src/audio/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Os $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(CAPYCODECS_AAC_CFLAGS) $(CAPYCODECS_EXT_AUDIO_CFLAGS) $(DEPFLAGS64) -c $< -o $@
+    endif
+  endif
+endif
+
 ifneq ($(strip $(CAPYCODECS_AAC_AVAILABLE)),)
 CAPYGFX_EXTRA_CFLAGS += $(CAPYCODECS_AAC_CFLAGS)
 CAPYGFX_OBJS += $(CAPYCODECS_AAC_GFX_OBJ)
+endif
+ifneq ($(strip $(CAPYCODECS_EXT_AUDIO_AVAILABLE)),)
+CAPYGFX_EXTRA_CFLAGS += $(CAPYCODECS_EXT_AUDIO_CFLAGS)
+CAPYGFX_OBJS += $(CAPYCODECS_EXT_AUDIO_GFX_OBJS)
 endif
 # Etapa 7 / Slice 7.5 (alpha.303): now that the graphical core's own
 # `capy_url_parse` is renamed (CAPYBROWSER_GFX_RENAME, above), capygfx can also
@@ -2132,9 +2209,16 @@ $(CAPYLIBC_BUILD_DIR)/capygfx-net/browser_fetch.o: $(USERLAND_DIR)/bin/capybrows
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse -DCAPYOS_HTTP_CLIENT_EX $(DEPFLAGS64) -c $< -o $@
 
+$(CAPYLIBC_BUILD_DIR)/capygfx-net/%.o: $(USERLAND_DIR)/bin/capybrowse/%.c
+	@mkdir -p $(dir $@)
+	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) -Iuserland/bin/capybrowse -DCAPYOS_HTTP_CLIENT_EX $(DEPFLAGS64) -c $< -o $@
+
 CAPYGFX_EXTRA_CFLAGS += -DCAPYOS_HAVE_CAPYGFX_NET
 CAPYGFX_OBJS += \
 	$(CAPYLIBC_BUILD_DIR)/capygfx-net/browser_fetch.o \
+	$(CAPYLIBC_BUILD_DIR)/capygfx-net/browser_fetch_cors.o \
+	$(CAPYLIBC_BUILD_DIR)/capygfx-net/browser_iframe_sandbox.o \
+	$(CAPYLIBC_BUILD_DIR)/capygfx-net/browser_indexeddb.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/page_budget.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_cache.o \
 	$(CAPYLIBC_BUILD_DIR)/capymultifetch/http_cookies.o \
@@ -2162,7 +2246,7 @@ $(CAPYLIBC_BUILD_DIR)/bin/capygfx/%.o: $(USERLAND_DIR)/bin/capygfx/%.c
 	@mkdir -p $(dir $@)
 	$(CC64) $(USERLAND_CFLAGS) $(EXTRA_USERLAND_CFLAGS) $(CAPYGFX_EXTRA_CFLAGS) $(DEPFLAGS64) -c $< -o $@
 
-$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_font_blob.o: $(USERLAND_DIR)/bin/capygfx/browser_font_blob.S assets/display/font_noto_pack.bin
+$(CAPYLIBC_BUILD_DIR)/bin/capygfx/browser_font_blob.o: $(USERLAND_DIR)/bin/capygfx/browser_font_blob.S assets/display/font_noto_pack.bin assets/display/font_noto_arabic.ttf assets/display/font_cjk_fallback.bin
 	@mkdir -p $(dir $@)
 	$(CC64) -m64 -c $< -o $@
 
@@ -2969,10 +3053,11 @@ TEST_SRCS   := \
                tests/net/test_http_hsts.c src/net/services/http/http_hsts.c \
                src/net/services/http/http_privacy.c src/net/services/http/http_csp.c \
                tests/net/test_browser_fetch.c userland/bin/capybrowse/browser_fetch.c \
+                   userland/bin/capybrowse/browser_fetch_cors.c \
                    userland/bin/capybrowse/page_budget.c \
                tests/net/test_net_dns.c src/net/services/dns.c \
                tests/net/test_net_dhcp_options.c src/net/core/dhcp_options.c \
-               tests/net/test_net_dhcp_wire.c src/net/core/stack_services.c \
+               tests/net/test_net_dhcp_wire.c src/net/core/stack_services.c src/net/core/ipv6_addr.c \
                tests/drivers/test_e1000_identity.c src/drivers/net/e1000.c \
                tests/net/test_net_icmp.c src/net/protocols/stack_icmp.c \
                tests/net/test_net_arp.c src/net/protocols/stack_arp.c \
@@ -3005,6 +3090,10 @@ TEST_SRCS   := \
                     userland/lib/capylibc-net/capy_net_http_chunked.c \
                     userland/lib/capylibc-net/capy_net_http_request.c \
                     userland/lib/capylibc-net/capy_net_http_pool.c \
+                    userland/lib/capylibc-net/capy_net_http2.c \
+                    userland/lib/capylibc-net/capy_net_http2_huffman.c \
+                    userland/lib/capylibc-net/capy_net_http2_client.c \
+                    userland/lib/capylibc-net/capy_net_http_transport.c \
                     userland/lib/capylibc-net/capy_net_http_client.c \
                tests/userland/test_capylibc_tls.c \
                tests/userland/test_capylibc_tls_trust.c \
@@ -3288,6 +3377,7 @@ test-compositor-v2-effects: src/arch/x86_64/display_assets.S \
 		src/util/kstring.c \
 		$(CAPYCODECS_DIR)/src/image/image.c \
 		$(CAPYCODECS_DIR)/src/image/jpeg_decode.c \
+		$(CAPYCODECS_DIR)/src/image/bmp_decode.c \
 		-o $(BUILD)/tests/compositor_v2_effects
 	$(BUILD)/tests/compositor_v2_effects
 
@@ -3743,14 +3833,17 @@ TEST_PIPELINE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/text/html_tokenizer.c \
 	$(CAPYBROWSER_DIR)/src/html/dom.c \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
+	$(CAPYBROWSER_DIR)/src/html/html_parse_stream.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_at.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style_apply.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style_match.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout_px_inline.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px_extra.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
@@ -3766,6 +3859,7 @@ TEST_PIPELINE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_extra.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_es.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom_call.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_webapi.c \
@@ -3773,7 +3867,13 @@ TEST_PIPELINE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_ce_shadow.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_worker.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_mod_run.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_edit.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_lexer.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_emit.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_stmt.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_ext.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_run.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_tokbuf.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval_fn.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stmt.c \
@@ -3817,14 +3917,17 @@ TEST_BROWSER_JS_DOM_SRCS := \
 	$(CAPYBROWSER_DIR)/src/text/html_tokenizer.c \
 	$(CAPYBROWSER_DIR)/src/html/dom.c \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
+	$(CAPYBROWSER_DIR)/src/html/html_parse_stream.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_at.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style_apply.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style_match.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout_px_inline.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px_extra.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
@@ -3840,6 +3943,7 @@ TEST_BROWSER_JS_DOM_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_extra.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_es.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom_call.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_webapi.c \
@@ -3847,7 +3951,13 @@ TEST_BROWSER_JS_DOM_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_ce_shadow.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_worker.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_mod_run.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_edit.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_lexer.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_emit.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_stmt.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_ext.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_run.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_tokbuf.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval_fn.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stmt.c \
@@ -3882,14 +3992,17 @@ TEST_BROWSER_MEDIA_SRCS := \
 	$(CAPYBROWSER_DIR)/src/text/html_tokenizer.c \
 	$(CAPYBROWSER_DIR)/src/html/dom.c \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
+	$(CAPYBROWSER_DIR)/src/html/html_parse_stream.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_at.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style_apply.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style_match.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout_px_inline.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px_extra.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
@@ -3905,6 +4018,7 @@ TEST_BROWSER_MEDIA_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_extra.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_es.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom_call.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_webapi.c \
@@ -3912,7 +4026,13 @@ TEST_BROWSER_MEDIA_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_ce_shadow.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_worker.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_mod_run.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_edit.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_lexer.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_emit.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_stmt.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_ext.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_run.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_tokbuf.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval_fn.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stmt.c \
@@ -3920,6 +4040,9 @@ TEST_BROWSER_MEDIA_SRCS := \
 
 ifneq ($(strip $(CAPYCODECS_AAC_AVAILABLE)),)
 TEST_BROWSER_MEDIA_SRCS += $(CAPYCODECS_AAC_SRCS)
+endif
+ifneq ($(strip $(CAPYCODECS_EXT_AUDIO_AVAILABLE)),)
+TEST_BROWSER_MEDIA_SRCS += $(CAPYCODECS_EXT_AUDIO_SRCS)
 endif
 
 .PHONY: test-browser-media
@@ -3929,7 +4052,7 @@ test-browser-media: $(TEST_BROWSER_MEDIA_BIN)
 
 $(TEST_BROWSER_MEDIA_BIN): $(TEST_BROWSER_MEDIA_SRCS) | $(BUILD)
 	@mkdir -p $(BUILD)/tests
-	$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) $(CAPYCODECS_VIDEO_CFLAGS) $(CAPYCODECS_AAC_CFLAGS) -o $@ $(TEST_BROWSER_MEDIA_SRCS)
+	$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) $(CAPYCODECS_VIDEO_CFLAGS) $(CAPYCODECS_AAC_CFLAGS) $(CAPYCODECS_EXT_AUDIO_CFLAGS) -o $@ $(TEST_BROWSER_MEDIA_SRCS)
 endif
 endif
 endif
@@ -3974,6 +4097,10 @@ TEST_CAPYLIBC_HTTP_CLIENT_BIN := $(BUILD)/tests/capylibc_net_http_client_tests
 TEST_CAPYLIBC_HTTP_CLIENT_SRCS := \
 	tests/userland/test_capylibc_net_http_client.c \
 	userland/lib/capylibc-net/capy_net_http_pool.c \
+	userland/lib/capylibc-net/capy_net_http2.c \
+	userland/lib/capylibc-net/capy_net_http2_huffman.c \
+	userland/lib/capylibc-net/capy_net_http2_client.c \
+	userland/lib/capylibc-net/capy_net_http_transport.c \
 	userland/lib/capylibc-net/capy_net_http_client.c \
 	userland/lib/capylibc-net/capy_net_http.c \
 	userland/lib/capylibc-net/capy_net_http_chunked.c \
@@ -3997,6 +4124,7 @@ TEST_CAPYGFX_TOOLBAR_BIN := $(BUILD)/tests/capygfx_toolbar_tests
 TEST_CAPYGFX_TOOLBAR_SRCS := \
 	tests/userland/test_capygfx_toolbar.c \
 	userland/bin/capygfx/toolbar.c \
+	userland/bin/capygfx/toolbar_render.c \
 	userland/bin/capybrowse/browser_navigation.c \
 	src/gui/core/font8x8_data.c
 
@@ -4018,10 +4146,26 @@ TEST_BROWSER_E2E_CORE_SRCS := \
 	userland/bin/capygfx/browser_ui_forms.c \
 	userland/bin/capygfx/browser_app_runtime.c \
 	userland/bin/capygfx/browser_app_modules.c \
+	userland/bin/capygfx/browser_app_sandbox_idb.c \
 	userland/bin/capygfx/browser_app_rt_storage.c \
+	userland/bin/capygfx/browser_ime_clipboard.c \
+	userland/bin/capygfx/browser_media.c \
+	userland/bin/capygfx/browser_media_audio.c \
+	userland/bin/capygfx/browser_media_stream.c \
+	userland/bin/capygfx/browser_media_mse.c \
+	userland/bin/capygfx/browser_svg.c \
+	userland/bin/capybrowse/browser_iframe_sandbox.c \
+	userland/bin/capybrowse/browser_indexeddb.c \
 	userland/bin/capybrowse/browser_render_pixel.c \
 	userland/bin/capybrowse/browser_resources.c \
 	userland/bin/capybrowse/browser_navigation.c \
+	userland/bin/capybrowse/browser_image.c \
+	userland/bin/capybrowse/browser_video.c \
+	$(CAPYCODECS_IMAGE_SRCS) \
+	$(TINF_IMAGE_SRCS) \
+	$(CAPYCODECS_VIDEO_SRCS) \
+	$(CAPYCODECS_AAC_SRCS) \
+	$(CAPYCODECS_EXT_AUDIO_SRCS) \
 	src/gui/core/font8x8_data.c \
 	$(CAPYBROWSER_DIR)/src/url/url_parse.c \
 	$(CAPYBROWSER_DIR)/src/url/url_normalize.c \
@@ -4030,14 +4174,17 @@ TEST_BROWSER_E2E_CORE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/text/html_tokenizer.c \
 	$(CAPYBROWSER_DIR)/src/html/dom.c \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
+	$(CAPYBROWSER_DIR)/src/html/html_parse_stream.c \
 	$(CAPYBROWSER_DIR)/src/css/css_parse.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style.c \
+	$(CAPYBROWSER_DIR)/src/css/css_style_at.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style_apply.c \
 	$(CAPYBROWSER_DIR)/src/css/css_style_match.c \
 	$(CAPYBROWSER_DIR)/src/css/cascade.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout_px.c \
 	$(CAPYBROWSER_DIR)/src/layout/layout_px_inline.c \
+	$(CAPYBROWSER_DIR)/src/layout/layout_px_extra.c \
 	$(CAPYBROWSER_DIR)/src/displaylist/display_list.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_lexer.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js_bridge.c \
@@ -4053,6 +4200,7 @@ TEST_BROWSER_E2E_CORE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_regex.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_extra.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_stdlib_es.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_dom_call.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_webapi.c \
@@ -4060,13 +4208,20 @@ TEST_BROWSER_E2E_CORE_SRCS := \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_ce_shadow.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_worker.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_mod_run.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_edit.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_lexer.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_emit.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_stmt.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_ext.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_bc_run.c \
+	$(CAPYBROWSER_DIR)/src/js/capy_js2_tokbuf.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_eval_fn.c \
 	$(CAPYBROWSER_DIR)/src/js/capy_js2_stmt.c \
 	$(CAPYBROWSER_DIR)/src/page/page_render.c
 TEST_BROWSER_E2E_NET_SRCS := \
 	userland/bin/capybrowse/browser_fetch.c \
+	userland/bin/capybrowse/browser_fetch_cors.c \
 	userland/bin/capybrowse/page_budget.c \
 	userland/bin/capybrowse/browser_history.c \
 	userland/bin/capybrowse/browser_downloads.c \
@@ -4089,7 +4244,7 @@ $(TEST_BROWSER_E2E_BIN): $(TEST_BROWSER_E2E_CORE_SRCS) $(TEST_BROWSER_E2E_NET_SR
 	@mkdir -p $(BUILD)/tests/browser_e2e_objs
 	@for f in $(TEST_BROWSER_E2E_CORE_SRCS); do \
 		base=$$(basename "$$f" .c); \
-		$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) -Iuserland/bin/capygfx $(CAPYBROWSER_GFX_RENAME) -c "$$f" -o "$(BUILD)/tests/browser_e2e_objs/core_$${base}.o" || exit 1; \
+		$(HOST_CC) $(HOST_CFLAGS) $(TEST_PIPELINE_INCLUDES) $(CAPYCODECS_IMAGE_CFLAGS) $(CAPYCODECS_VIDEO_CFLAGS) $(CAPYCODECS_AAC_CFLAGS) $(CAPYCODECS_EXT_AUDIO_CFLAGS) -Iuserland/bin/capygfx $(CAPYBROWSER_GFX_RENAME) -c "$$f" -o "$(BUILD)/tests/browser_e2e_objs/core_$${base}.o" || exit 1; \
 	done
 	@for f in $(TEST_BROWSER_E2E_NET_SRCS); do \
 		base=$$(basename "$$f" .c); \
@@ -5932,7 +6087,7 @@ test-wifi:
 	@mkdir -p $(BUILD)/tests
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror $(WIFI_TEST_FLAGS) tests/net/test_wifi_crypto.c src/net/wifi/wpa_crypto.c src/net/wifi/wifi_ccmp.c src/net/wifi/wpa3_sae.c src/net/wifi/wpa_supplicant.c src/net/wifi/wifi_80211.c $(WIFI_TEST_BEARSSL) -o $(BUILD)/tests/wifi_crypto_tests
 	$(BUILD)/tests/wifi_crypto_tests
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror $(WIFI_TEST_FLAGS) tests/net/test_wifi_wpa_stack.c src/net/wifi/wpa_crypto.c src/net/wifi/wifi_ccmp.c src/net/wifi/wpa3_sae.c src/net/wifi/wpa_supplicant.c src/net/wifi/wifi_80211.c src/net/wifi/wifi_core.c src/drivers/net/rtl8821ce.c src/net/core/stack_services.c src/net/core/dhcp_options.c src/net/core/stack_utils.c src/net/services/dns.c $(WIFI_TEST_BEARSSL) -o $(BUILD)/tests/wifi_wpa_stack_tests
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror $(WIFI_TEST_FLAGS) tests/net/test_wifi_wpa_stack.c src/net/wifi/wpa_crypto.c src/net/wifi/wifi_ccmp.c src/net/wifi/wpa3_sae.c src/net/wifi/wpa_supplicant.c src/net/wifi/wifi_80211.c src/net/wifi/wifi_core.c src/drivers/net/rtl8821ce.c src/net/core/stack_services.c src/net/core/ipv6_addr.c src/net/core/dhcp_options.c src/net/core/stack_utils.c src/net/services/dns.c $(WIFI_TEST_BEARSSL) -o $(BUILD)/tests/wifi_wpa_stack_tests
 	$(BUILD)/tests/wifi_wpa_stack_tests
 
 test: test-acpi-power test-wifi
@@ -6322,6 +6477,7 @@ TEST_P11_SRCS := \
 	tests/stubs/stub_kmem.c \
 	tests/stubs/stub_vmm.c \
 	src/kernel/shm_ipc.c \
+	src/kernel/shm_ipc_ctrl.c \
 	src/kernel/futex.c \
 	src/kernel/syscall_vfs_ext.c \
 	src/kernel/container.c \
@@ -6352,6 +6508,7 @@ TEST_P12_SRCS := \
 	src/kernel/syscall_poll.c \
 	src/net/core/ipv6_addr.c \
 	src/kernel/shm_ipc.c \
+	src/kernel/shm_ipc_ctrl.c \
 	src/kernel/futex.c \
 	src/kernel/syscall_vfs_ext.c \
 	src/kernel/container.c \
@@ -6380,6 +6537,7 @@ TEST_P13_SRCS := \
 	userland/bin/capybrowse/browser_resources.c \
 	$(CAPYBROWSER_DIR)/src/html/dom.c \
 	$(CAPYBROWSER_DIR)/src/html/html_parse.c \
+	$(CAPYBROWSER_DIR)/src/html/html_parse_stream.c \
 	$(CAPYBROWSER_DIR)/src/text/html_tokenizer.c \
 	$(CAPYBROWSER_DIR)/src/text/html_entities.c \
 	$(CAPYBROWSER_DIR)/src/url/url_parse.c \
@@ -6418,7 +6576,8 @@ $(TEST_P14_BIN): $(TEST_P14_SRCS) | $(BUILD)
 TEST_P16_BIN := $(BUILD)/tests/p16_storage_isolation_tests
 TEST_P16_SRCS := \
 	tests/userland/test_p16_storage_isolation.c \
-	userland/bin/capygfx/browser_app_rt_storage.c
+	userland/bin/capygfx/browser_app_rt_storage.c \
+	userland/bin/capybrowse/browser_indexeddb.c
 
 .PHONY: test-p16-storage-isolation
 test-p16-storage-isolation: $(TEST_P16_BIN)
@@ -6575,3 +6734,187 @@ $(TEST_P17_IME_BIN): $(TEST_P17_IME_SRCS) | $(BUILD)
 	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/bin/capygfx \
 		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
 		-fsanitize=address,undefined -o $@ $(TEST_P17_IME_SRCS)
+
+TEST_P16_IPC_BIN := $(BUILD)/tests/p16_ipc_origin_ctrl_tests
+TEST_P16_IPC_SRCS := \
+	tests/kernel/test_p16_ipc_origin_ctrl.c \
+	src/kernel/shm_ipc_ctrl.c
+
+.PHONY: test-p16-ipc-origin-ctrl
+test-p16-ipc-origin-ctrl: $(TEST_P16_IPC_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P16_IPC_BIN): $(TEST_P16_IPC_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iinclude \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P16_IPC_SRCS)
+
+TEST_P18_GPU_BIN := $(BUILD)/tests/p18_gpu_surface_slots_tests
+TEST_P18_GPU_SRCS := \
+	tests/kernel/test_p18_gpu_surface_slots.c \
+	src/drivers/gpu/virtio_gpu.c \
+	src/drivers/gpu/vmware_svga.c \
+	src/audio/audio_stream_client.c \
+	src/audio/audio_stream_syscall.c
+
+.PHONY: test-p18-gpu-surface-slots
+test-p18-gpu-surface-slots: $(TEST_P18_GPU_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P18_GPU_BIN): $(TEST_P18_GPU_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iinclude \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P18_GPU_SRCS)
+
+TEST_P12B_BIN := $(BUILD)/tests/p12b_tcp32_ipv6_quotas_tests
+TEST_P12B_SRCS := \
+	tests/net/test_p12b_tcp32_ipv6_quotas.c \
+	src/net/protocols/tcp.c \
+	src/net/services/socket.c \
+	src/net/protocols/stack_ipv6.c \
+	src/net/core/ipv6_addr.c \
+	src/net/core/stack_services.c \
+	src/net/core/dhcp_options.c \
+	src/net/services/dns.c
+
+.PHONY: test-p12b-tcp32-ipv6-quotas
+test-p12b-tcp32-ipv6-quotas: $(TEST_P12B_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P12B_BIN): $(TEST_P12B_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iinclude -Isrc \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P12B_SRCS)
+
+TEST_P13_ALPN_BIN := $(BUILD)/tests/p13_alpn_h2_fallback_tests
+TEST_P13_ALPN_SRCS := \
+	tests/userland/test_p13_alpn_h2_fallback.c \
+	userland/lib/capylibc-net/capy_net_http_client.c \
+	userland/lib/capylibc-net/capy_net_http_transport.c \
+	userland/lib/capylibc-net/capy_net_http_pool.c \
+	userland/lib/capylibc-net/capy_net_http_chunked.c \
+	userland/lib/capylibc-net/capy_net_http_request.c \
+	userland/lib/capylibc-net/capy_net_http.c \
+	userland/lib/capylibc-net/capy_net_http2.c \
+	userland/lib/capylibc-net/capy_net_http2_client.c \
+	userland/lib/capylibc-net/capy_net_http2_huffman.c \
+	userland/lib/capylibc-net/capy_net_url.c \
+	$(TINF_ALL_SRCS)
+
+.PHONY: test-p13-alpn-h2-fallback
+test-p13-alpn-h2-fallback: $(TEST_P13_ALPN_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P13_ALPN_BIN): $(TEST_P13_ALPN_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/lib/capylibc-net -Ithird_party/tinf \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P13_ALPN_SRCS)
+
+TEST_P13_H2S_BIN := $(BUILD)/tests/p13_h2_rfc9113_stress_tests
+TEST_P13_H2S_SRCS := \
+	tests/userland/test_p13_h2_rfc9113_stress.c \
+	userland/lib/capylibc-net/capy_net_http_client.c \
+	userland/lib/capylibc-net/capy_net_http_transport.c \
+	userland/lib/capylibc-net/capy_net_http_pool.c \
+	userland/lib/capylibc-net/capy_net_http_chunked.c \
+	userland/lib/capylibc-net/capy_net_http_request.c \
+	userland/lib/capylibc-net/capy_net_http.c \
+	userland/lib/capylibc-net/capy_net_http2.c \
+	userland/lib/capylibc-net/capy_net_http2_client.c \
+	userland/lib/capylibc-net/capy_net_http2_huffman.c \
+	userland/lib/capylibc-net/capy_net_url.c \
+	$(TINF_ALL_SRCS)
+
+.PHONY: test-p13-h2-rfc9113-stress
+test-p13-h2-rfc9113-stress: $(TEST_P13_H2S_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P13_H2S_BIN): $(TEST_P13_H2S_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/lib/capylibc-net -Ithird_party/tinf \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P13_H2S_SRCS)
+
+TEST_P14_SCRATCH_BIN := $(BUILD)/tests/p14_fetch_scratch_oauth_cors_tests
+TEST_P14_SCRATCH_SRCS := \
+	tests/userland/test_p14_fetch_scratch_oauth_cors.c \
+	userland/bin/capybrowse/browser_fetch.c \
+	userland/bin/capybrowse/browser_fetch_cors.c \
+	userland/bin/capybrowse/browser_downloads.c \
+	userland/bin/capybrowse/browser_oauth_pkce.c \
+	userland/lib/capylibc-net/capy_net_url.c \
+	userland/lib/capylibc-net/capy_net_error.c \
+	src/net/services/http/http_session.c \
+	src/net/services/http/http_cache.c \
+	src/net/services/http/http_cookies.c \
+	src/net/services/http/http_fetch_policy.c \
+	src/net/services/http/http_hsts.c \
+	src/net/services/http/http_privacy.c \
+	src/net/services/http/http_csp.c \
+	third_party/bearssl/src/hash/sha2small.c \
+	third_party/bearssl/src/codec/enc32be.c \
+	third_party/bearssl/src/codec/dec32be.c
+
+.PHONY: test-p14-fetch-scratch-oauth-cors
+test-p14-fetch-scratch-oauth-cors: $(TEST_P14_SCRATCH_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P14_SCRATCH_BIN): $(TEST_P14_SCRATCH_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -pthread -DCAPYOS_HTTP_CLIENT_EX \
+		-Iuserland/bin/capybrowse -I$(BEARSSL_DIR)/inc -I$(BEARSSL_DIR)/src \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P14_SCRATCH_SRCS)
+
+TEST_P13_BROTLI_BIN := $(BUILD)/tests/p13_brotli_and_pool_tests
+TEST_P13_BROTLI_SRCS := \
+	tests/userland/test_p13_brotli_and_pool.c \
+	userland/lib/capylibc-net/capy_brotli_tables.c \
+	userland/lib/capylibc-net/capy_brotli_huff.c \
+	userland/lib/capylibc-net/capy_brotli.c \
+	third_party/brotli/rfc7932_dict.c \
+	userland/lib/capylibc-net/capy_net_http_client.c \
+	userland/lib/capylibc-net/capy_net_http_transport.c \
+	userland/lib/capylibc-net/capy_net_http_pool.c \
+	userland/lib/capylibc-net/capy_net_http_chunked.c \
+	userland/lib/capylibc-net/capy_net_http_request.c \
+	userland/lib/capylibc-net/capy_net_http.c \
+	userland/lib/capylibc-net/capy_net_http2.c \
+	userland/lib/capylibc-net/capy_net_http2_client.c \
+	userland/lib/capylibc-net/capy_net_http2_huffman.c \
+	userland/lib/capylibc-net/capy_net_url.c \
+	userland/lib/capylibc-net/capy_net_error.c \
+	$(TINF_ALL_SRCS)
+
+.PHONY: test-p13-brotli-and-pool
+test-p13-brotli-and-pool: $(TEST_P13_BROTLI_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P13_BROTLI_BIN): $(TEST_P13_BROTLI_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -Iuserland/lib/capylibc-net -Ithird_party/tinf -Ithird_party/brotli \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P13_BROTLI_SRCS) -lbrotlienc -lbrotlicommon
+
+TEST_P13_TLS13_BIN := $(BUILD)/tests/p13_tls13_loopback_tests
+TEST_P13_TLS13_SRCS := \
+	tests/userland/test_p13_tls13_loopback.c \
+	userland/lib/capylibc-tls/capy_tls13_kdf.c \
+	userland/lib/capylibc-tls/capy_tls13_rec.c \
+	userland/lib/capylibc-tls/capy_tls13_hs.c \
+	$(BEARSSL_SRCS)
+
+.PHONY: test-p13-tls13-loopback
+test-p13-tls13-loopback: $(TEST_P13_TLS13_BIN)
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $<
+
+$(TEST_P13_TLS13_BIN): $(TEST_P13_TLS13_SRCS) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) -pthread -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_LE_UNALIGNED=0 -DBR_BE_UNALIGNED=0 \
+		-Iuserland/lib/capylibc-tls -I$(BEARSSL_DIR)/inc -I$(BEARSSL_DIR)/src \
+		-O1 -g -fno-omit-frame-pointer -fno-pie -no-pie \
+		-fsanitize=address,undefined -o $@ $(TEST_P13_TLS13_SRCS) -lssl -lcrypto

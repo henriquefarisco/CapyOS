@@ -19,6 +19,9 @@ extern const uint8_t capyos_cursors_pack_end[] COMP2_WEAK_ASSET;
 extern const uint8_t capyos_font_noto_pack_start[] COMP2_WEAK_ASSET;
 extern const uint8_t capyos_font_noto_pack_end[] COMP2_WEAK_ASSET;
 
+uint8_t comp2_corner_coverage(int32_t lx, int32_t ly, int32_t w, int32_t h,
+                              int32_t r);
+
 int comp2_surface_clip(const struct gui_surface *dst,
                        const struct gui_rect *clip,
                        const struct gui_rect *rect, struct gui_rect *out);

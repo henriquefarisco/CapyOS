@@ -116,6 +116,16 @@ int net_stack_dns_resolve(const char *hostname, uint32_t timeout_ms,
   return -1;
 }
 
+int net_stack_dns_resolve_aaaa(const char *hostname, uint32_t timeout_ms,
+                               uint8_t out_ip6[16], uint32_t *out_ttl) {
+  (void)hostname; (void)timeout_ms; (void)out_ip6; (void)out_ttl;
+  return -1;
+}
+
+void net_stack_set_yield_hook(void (*hook)(void)) {
+  (void)hook;
+}
+
 /* === Fake socket family (linked, never called from this test) === */
 
 #include "net/socket.h"

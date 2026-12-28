@@ -10,6 +10,8 @@
 
 #include <capylibc/capy_gfx.h>
 
+#include "browser_app_modules.h"
+#include "browser_app_sandbox_idb.h"
 #include "browser_downloads.h"
 #include "browser_fetch.h"
 #include "browser_history.h"
@@ -64,6 +66,7 @@ struct browser_app_state {
   struct browser_form_state forms;
   struct capy_ime_state ime;
   struct capy_clipboard_gate clipboard;
+  struct capy_file_pick_state file_pick;
   uint8_t *document;
   char *css;
   size_t css_len;
@@ -79,6 +82,7 @@ struct browser_app_state {
   int compatibility_mode;
   int menu_open;
   int menu_hover;
+  int scrollbar_hover;
   unsigned int soft_redirects;
   int pending_post;
   char pending_post_body[BROWSER_FORM_POST_MAX];
@@ -104,6 +108,9 @@ int browser_app_do_navigation(enum capygfx_toolbar_action action,
 int browser_app_scroll_by(int32_t delta);
 
 /* browser_app_input.c */
+void browser_app_parse_css(uint32_t page_width, uint32_t page_height);
+int browser_app_sample_animations(uint32_t page_width, uint32_t page_height,
+                                  uint64_t now_ms);
 void browser_app_rebuild_dl_px(uint32_t page_width, uint32_t page_height);
 int browser_app_handle_event(const struct capy_gfx_event *event, int window,
                              uint32_t *pixels, uint32_t *width_io,

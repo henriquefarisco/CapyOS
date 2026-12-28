@@ -132,8 +132,18 @@ struct capy_sockaddr_in {
 };
 
 #define CAPY_AF_INET     2
+#define CAPY_AF_INET6    10
 #define CAPY_SOCK_STREAM 1
 #define CAPY_SOCK_DGRAM  2
+#define CAPY_DNS_FLAG_AAAA 1
+
+struct capy_sockaddr_in6 {
+  uint16_t sin6_family;
+  uint16_t sin6_port;
+  uint32_t sin6_flowinfo;
+  uint8_t  sin6_addr[16];
+  uint32_t sin6_scope_id;
+};
 
 int  capy_socket(int domain, int type, int protocol);
 int  capy_bind(int fd, const struct capy_sockaddr_in *addr,
@@ -158,6 +168,9 @@ long capy_recv(int fd, void *buf, size_t len, int flags);
  * miss to an active DNS query in this iteration -- the cache is
  * seeded by DHCP discovery + (future) libcapy-net DNS client. */
 int capy_dns_resolve(const char *name, uint32_t *out_ip, int flags);
+static inline int capy_dns_resolve6(const char *name, uint8_t out_ip6[16]) {
+  return capy_dns_resolve(name, (uint32_t *)(void *)out_ip6, CAPY_DNS_FLAG_AAAA);
+}
 
 /* Etapa 5 / Slice 5.1: fill `buf` with up to 256 bytes of CSPRNG
  * entropy from the kernel (backed by the audited in-tree csprng).
@@ -217,6 +230,28 @@ int capy_rename(const char *oldpath, const char *newpath);
 long capy_getcwd(char *buf, size_t size);
 int capy_chdir(const char *path);
 int capy_ioctl(int fd, unsigned long req, void *arg);
+struct capy_audio_stream_req;
+int64_t capy_audio_stream(const struct capy_audio_stream_req *req);
+
+/* Etapa 16B: P10 (threads/futex/TLS), P11 (SHM/IPC), P12 (poll) syscalls 58..68. */
+struct capy_ipc_msg_hdr;
+struct capy_pollfd;
+int64_t capy_futex(uint32_t *uaddr, uint32_t op, uint32_t val, uint64_t timeout_us);
+int64_t capy_thread_create(uint64_t entry_rip, uint64_t user_rsp, uint64_t arg,
+                           uint64_t tls_base, uint32_t flags, uint64_t guard_va);
+void capy_thread_exit(int code) __attribute__((noreturn));
+int64_t capy_thread_join(uint32_t tid, int *out_code);
+int64_t capy_set_tls(uint64_t base);
+int64_t capy_shm_create(uint64_t size, uint32_t flags, struct capy_gen_handle *out);
+int64_t capy_shm_map(uint32_t id, uint32_t generation, uint32_t perms, uint64_t *out_va);
+int64_t capy_shm_unmap(uint32_t id, uint32_t generation, uint64_t va);
+int64_t capy_ipc_send(uint32_t ch_id, uint32_t ch_gen, const struct capy_ipc_msg_hdr *msg);
+int64_t capy_ipc_recv(uint32_t ch_id, uint32_t ch_gen, struct capy_ipc_msg_hdr *out);
+int64_t capy_poll(struct capy_pollfd *fds, size_t nfds, int32_t timeout_ms);
+struct capy_shm_ctl_req;
+struct capy_ipc_ctl_req;
+int64_t capy_shm_ctl(const struct capy_shm_ctl_req *req);
+int64_t capy_ipc_ctl(const struct capy_ipc_ctl_req *req);
 
 #ifdef __cplusplus
 }

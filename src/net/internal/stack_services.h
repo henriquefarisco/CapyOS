@@ -37,7 +37,9 @@ struct net_dns_state {
   uint8_t response_failed;
   uint8_t response_is_negative;
   uint16_t query_id;
+  uint16_t query_type;
   uint32_t answer_ip;
+  uint8_t answer_ip6[16];
   uint32_t answer_ttl;
   uint32_t answer_negative_ttl;
 };
@@ -62,5 +64,9 @@ int net_dns_send_query(struct net_dns_state *state,
                        const struct net_ipv4_config *ipv4,
                        const char *hostname,
                        net_service_send_ipv4_fn send_ipv4);
+int net_dns_send_query_type(struct net_dns_state *state,
+                            const struct net_ipv4_config *ipv4,
+                            const char *hostname, uint16_t qtype,
+                            net_service_send_ipv4_fn send_ipv4);
 
 #endif /* NET_STACK_SERVICES_H */

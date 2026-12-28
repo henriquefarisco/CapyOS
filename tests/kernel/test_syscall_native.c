@@ -64,7 +64,7 @@ static int fake_audio_pcm_play(uint32_t app_id, const uint8_t *wav_data,
 
 static int fake_query_caps(struct capy_caps_info_abi *out) {
   out->caps_lo = CAPY_CAP_VFS_STAT_LSEEK | CAPY_CAP_CONTAINER_V1 |
-                 CAPY_CAP_CLOCK_MONO_US;
+                 CAPY_CAP_CLOCK_MONO_US | CAPY_CAP_AUDIO_STREAM_PCM;
   out->caps_hi = 0ULL;
   out->max_user_low = 0x04000000ULL;
   return 0;
@@ -169,7 +169,13 @@ int test_syscall_native_run(void) {
     f.rdi = (uint64_t)(uintptr_t)&caps;
     if (sys_query_caps(&f) != 0 || caps.syscall_count != SYSCALL_COUNT ||
         !capy_has_cap(&caps, CAPY_CAP_CONTAINER_V1) ||
+        !capy_has_cap(&caps, CAPY_CAP_AUDIO_STREAM_PCM) ||
         capy_has_cap(&caps, CAPY_CAP_MPROTECT_WX) ||
+        capy_has_cap(&caps, CAPY_CAP_THREADS_FUTEX) ||
+        capy_has_cap(&caps, CAPY_CAP_SHM_IPC) ||
+        capy_has_cap(&caps, CAPY_CAP_NET_POLL_IPV6) ||
+        capy_has_cap(&caps, CAPY_CAP_GFX_CLIPBOARD_IME) ||
+        capy_has_cap(&caps, CAPY_CAP_GFX_SHARED_SURFACE) ||
         caps.max_user_low != 0x04000000ULL) {
       printf("  FAIL: query_caps valid call failed\n");
       failures++;
