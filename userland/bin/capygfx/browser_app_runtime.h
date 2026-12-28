@@ -92,4 +92,21 @@ int browser_rt_resolve_canvas(void *ctx, size_t dom_node,
 /* Returns 1 if the current page has any active timers, rAF, or canvases. */
 int browser_rt_is_active(void);
 
+/* P17b-3: Focus/edit inline contentEditable nodes directly through CapyJS 2.0. */
+void browser_rt_edit_focus(size_t dom_node);
+int browser_rt_edit_insert_utf8(struct capy_page *page, const char *page_url,
+                                uint32_t page_width, const char *utf8,
+                                size_t len, char *out_redirect,
+                                size_t out_redirect_cap);
+size_t browser_rt_edit_get_text(char *out, size_t out_cap);
+
+/* P15b-2g: Consumer hooks for dynamic import() and cooperative slice ticks. */
+int browser_rt_dynamic_import(const char *specifier, char *out_err,
+                              size_t out_err_cap);
+int browser_rt_step_scheduler(uint32_t budget_ms, uint64_t now_ms);
+
+/* P16b-3: Private-mode storage hooks (implemented in browser_app_rt_storage.c). */
+void browser_rt_storage_set_private_mode(int enabled);
+void browser_rt_storage_clear_private(void);
+
 #endif /* CAPYOS_CAPYGFX_BROWSER_APP_RUNTIME_H */

@@ -94,8 +94,9 @@ void comp_window_button_rect(const struct gui_window *win, int index,
     int32_t btn_size = 24;
     int32_t btn_y = win->frame.y - (int32_t)title_h +
                     ((int32_t)title_h - btn_size) / 2;
-    int32_t btn_x = win->frame.x + (int32_t)win->frame.width - 12 -
-                    (index + 1) * btn_size - index * 8;
+    /* Leave the top-left grip free. Logical indices are close, max, min. */
+    int32_t slot = index == 0 ? 0 : (index == 2 ? 1 : 2);
+    int32_t btn_x = win->frame.x + 16 + slot * btn_size;
     if (out_x) *out_x = btn_x;
     if (out_y) *out_y = btn_y;
     if (out_size) *out_size = btn_size;

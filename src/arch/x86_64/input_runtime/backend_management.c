@@ -251,6 +251,8 @@ void x64_input_runtime_init(struct x64_input_runtime *runtime,
   runtime->capslock_active = 0;
   runtime->super_active = 0;
   runtime->super_used = 0;
+  runtime->keypad_navigation = 0; /* Keep the numeric keypad active at boot. */
+  runtime->pause_remaining = 0;
   runtime->ps2_extended_prefix = 0;
   runtime->hyperv_extended_prefix = 0;
   runtime->dead_accent = 0;

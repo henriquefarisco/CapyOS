@@ -871,6 +871,23 @@ int test_process_destroy_run(void) {
     test_fd_free_idempotent_on_pipe();
     test_kill_releases_all_fd_slots();
 
+    /* 10-cycle spawn/kill/reap: zero residual process slots. */
+    TEST("10-cycle create/kill/reap returns to exact baseline");
+    reset_world();
+    {
+        size_t base = process_count();
+        int ok = 1;
+        for (int cyc = 0; cyc < 10 && ok; ++cyc) {
+            struct process *p = process_create("capybrowser", 0, 0);
+            if (!p) { ok = 0; break; }
+            p->state = PROC_STATE_RUNNING;
+            if (process_kill(p->pid, 9) != 0) { ok = 0; break; }
+            (void)process_reap_orphans();
+            if (process_count() != base) ok = 0;
+        }
+        if (ok) PASS(); else FAIL("residual process slot");
+    }
+
     printf("  -> %d/%d passed\n", tests_passed, tests_run);
     return tests_run - tests_passed;
 }

@@ -13,6 +13,11 @@
 #include "dom.h"
 #include "layout_px.h"
 
+typedef int (*capyos_browser_iframe_resolver)(
+    void *ctx, size_t dom_node, const char **out_text, size_t *out_len,
+    uint32_t *out_bg, uint32_t *out_fg, const char **out_origin,
+    int *out_loaded);
+
 struct browser_render_px_opts {
   capyos_browser_image_resolver resolve_image;
   void *image_ctx;
@@ -20,13 +25,18 @@ struct browser_render_px_opts {
   void *video_ctx;
   capyos_browser_canvas_resolver resolve_canvas;
   void *canvas_ctx;
+  capyos_browser_iframe_resolver resolve_iframe;
+  void *iframe_ctx;
   size_t focused_input_dom_node;
   const char *focused_input_text;
   size_t focused_input_len;
   size_t focused_input_cursor;
+  size_t focused_sel_start;
+  size_t focused_sel_end;
   int video_muted;
   uint32_t video_elapsed_sec;
   uint32_t video_duration_sec;
+  int scrollbar_hovered;
 };
 
 int browser_render_px(const struct capy_dom_doc *dom,

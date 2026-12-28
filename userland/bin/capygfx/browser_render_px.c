@@ -101,6 +101,95 @@ struct rpx_clip {
   int32_t x0, y0, x1, y1;
 };
 
+static char rpx_lower(char c) {
+  return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+}
+
+static int rpx_eq_ci(const char *a, const char *b) {
+  size_t i = 0u;
+  if (!a || !b) return 0;
+  while (a[i] && b[i]) {
+    if (rpx_lower(a[i]) != rpx_lower(b[i])) return 0;
+    i++;
+  }
+  return a[i] == b[i];
+}
+
+static uint8_t rpx_eff_opacity(const struct capy_dl_px_node *nd) {
+  uint32_t op = nd->opacity;
+  if (nd->has_filter && nd->filter_opacity_pct < 100u)
+    op = (op * (uint32_t)nd->filter_opacity_pct) / 100u;
+  return op > 255u ? 255u : (uint8_t)op;
+}
+
+static uint32_t rpx_filter_color(uint32_t argb, const struct capy_dl_px_node *nd) {
+  uint32_t a, r, g, b;
+  if (!nd->has_filter) return argb;
+  a = (argb >> 24) & 0xFFu;
+  r = (argb >> 16) & 0xFFu;
+  g = (argb >> 8) & 0xFFu;
+  b = argb & 0xFFu;
+  if (nd->filter_grayscale_pct > 0u) {
+    uint32_t pct = nd->filter_grayscale_pct > 100u ? 100u : nd->filter_grayscale_pct;
+    uint32_t lum = (r * 299u + g * 587u + b * 114u) / 1000u;
+    r = (r * (100u - pct) + lum * pct) / 100u;
+    g = (g * (100u - pct) + lum * pct) / 100u;
+    b = (b * (100u - pct) + lum * pct) / 100u;
+  }
+  if (nd->filter_brightness_pct != 100u && nd->filter_brightness_pct > 0u) {
+    uint32_t br = nd->filter_brightness_pct;
+    r = (r * br) / 100u; if (r > 255u) r = 255u;
+    g = (g * br) / 100u; if (g > 255u) g = 255u;
+    b = (b * br) / 100u; if (b > 255u) b = 255u;
+  }
+  return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
+static int rpx_find_ancestor_rect(const struct capy_dom_doc *dom,
+                                  const struct capy_dl_px *dl,
+                                  const struct capy_dl_px_node *nd,
+                                  int32_t scroll_y, int want_pre,
+                                  int32_t *bx0, int32_t *by0,
+                                  int32_t *bx1, int32_t *by1) {
+  size_t anc[16];
+  size_t n_anc = 0u, cur, i, k, best_k = 16u;
+  int found_pre = 0;
+  const struct capy_dl_px_node *best = NULL;
+  if (!dom || !dl || !nd || nd->dom_node == CAPY_DOM_NONE ||
+      nd->dom_node >= dom->node_count)
+    return 0;
+  cur = nd->dom_node;
+  while (cur != CAPY_DOM_NONE && cur < dom->node_count && n_anc < 16u) {
+    if (dom->nodes[cur].type == CAPY_DOM_ELEMENT &&
+        rpx_eq_ci(dom->nodes[cur].name, "pre"))
+      found_pre = 1;
+    anc[n_anc++] = cur;
+    cur = dom->nodes[cur].parent;
+  }
+  if (want_pre && !found_pre) return 0;
+  for (i = dl->node_count; i > 0u; --i) {
+    const struct capy_dl_px_node *c = &dl->nodes[i - 1u];
+    if (c == nd || c->kind != CAPY_DL_PX_RECT || c->w <= 0 || c->h <= 0 ||
+        c->dom_node == CAPY_DOM_NONE)
+      continue;
+    for (k = 0u; k < n_anc && k < best_k; ++k) {
+      if (c->dom_node == anc[k]) {
+        best = c;
+        best_k = k;
+        break;
+      }
+    }
+    if (best_k == 0u) break;
+  }
+  if (!best) return 0;
+  *bx0 = best->x + (best->has_transform ? best->tx_px : 0);
+  *by0 = (best->is_fixed ? best->y : (best->y - scroll_y)) +
+         (best->has_transform ? best->ty_px : 0);
+  *bx1 = *bx0 + best->w;
+  *by1 = *by0 + best->h;
+  return 1;
+}
+
 static void rpx_fill_rrect(uint32_t *out, uint32_t ow, uint32_t oh,
                            const struct rpx_clip *cl,
                            int32_t x, int32_t y, int32_t w, int32_t h,
@@ -330,11 +419,13 @@ static void rpx_draw_node(const struct capy_dom_doc *dom,
                           const struct capy_dl_px_node *nd, uint32_t *out,
                           uint32_t out_w, uint32_t out_h, int32_t scroll_y,
                           const struct browser_render_px_opts *opts) {
-  int32_t x = nd->x;
-  int32_t y = nd->is_fixed ? nd->y : (nd->y - scroll_y);
+  int32_t x = nd->x + (nd->has_transform ? nd->tx_px : 0);
+  int32_t y = (nd->is_fixed ? nd->y : (nd->y - scroll_y)) +
+              (nd->has_transform ? nd->ty_px : 0);
+  uint8_t eff_op = rpx_eff_opacity(nd);
   struct rpx_clip cl = {0, 0, (int32_t)out_w, (int32_t)out_h};
   if (nd->is_sticky && !nd->is_fixed && y < nd->sticky_top) y = nd->sticky_top;
-  if (y + nd->h < -40 || y > (int32_t)out_h + 40) return;
+  if (y + nd->h < -40 || y > (int32_t)out_h + 40 || eff_op == 0u) return;
   if (nd->has_clip) {
     int32_t cl_y = nd->is_fixed ? nd->clip_y : (nd->clip_y - scroll_y);
     if (nd->clip_x > cl.x0) cl.x0 = nd->clip_x;
@@ -345,70 +436,94 @@ static void rpx_draw_node(const struct capy_dom_doc *dom,
   }
   switch (nd->kind) {
   case CAPY_DL_PX_RECT:
-    if (nd->has_shadow) {
-      rpx_draw_shadow(out, out_w, out_h, &cl, x, y, nd->w, nd->h, nd->radius,
-                      nd->shadow_x, nd->shadow_y, nd->shadow_blur,
-                      nd->shadow_color);
+    if (nd->has_shadow) rpx_draw_shadow(out, out_w, out_h, &cl, x, y, nd->w, nd->h, nd->radius, nd->shadow_x, nd->shadow_y, nd->shadow_blur, rpx_filter_color(nd->shadow_color, nd));
+    if (nd->has_gradient) rpx_fill_gradient(out, out_w, out_h, &cl, x, y, nd->w, nd->h, nd->radius, rpx_filter_color(nd->grad_c0, nd), rpx_filter_color(nd->grad_c1, nd), rpx_filter_color(nd->grad_c2, nd), nd->grad_stops, nd->grad_angle_deg, eff_op);
+    else if (((nd->color >> 24) & 0xFFu) > 0u) rpx_fill_rrect(out, out_w, out_h, &cl, x, y, nd->w, nd->h, nd->radius, rpx_filter_color(nd->color, nd), eff_op);
+    if (opts && opts->resolve_image && nd->bg_image_len > 0u &&
+        nd->bg_image_off <= dl->string_len && nd->bg_image_len <= dl->string_len - nd->bg_image_off) {
+      const uint32_t *ipx = NULL; uint32_t iw = 0u, ih = 0u;
+      if (opts->resolve_image(opts->image_ctx, dl->strings + nd->bg_image_off, nd->bg_image_len, &ipx, &iw, &ih) == 1 && ipx && iw > 0u && ih > 0u)
+        rpx_blit_bg_clipped(out, out_w, out_h, x, y, nd->w, nd->h, nd->radius, ipx, iw, ih, nd->bg_image_size, eff_op, cl.x0, cl.y0, cl.x1, cl.y1);
     }
-    if (nd->has_gradient) {
-      rpx_fill_gradient(out, out_w, out_h, &cl, x, y, nd->w, nd->h, nd->radius,
-                        nd->grad_c0, nd->grad_c1, nd->grad_c2, nd->grad_stops,
-                        nd->grad_angle_deg, nd->opacity);
-    } else if (((nd->color >> 24) & 0xFFu) > 0u) {
-      rpx_fill_rrect(out, out_w, out_h, &cl, x, y, nd->w, nd->h, nd->radius,
-                     nd->color, nd->opacity);
-    }
-    if (opts && opts->resolve_image && nd->bg_image_len > 0u) {
-      const uint32_t *ipx = NULL;
-      uint32_t iw = 0u, ih = 0u;
-      if (opts->resolve_image(opts->image_ctx, dl->strings + nd->bg_image_off,
-                              nd->bg_image_len, &ipx, &iw, &ih) == 1 &&
-          ipx && iw > 0u && ih > 0u) {
-        rpx_blit_bg_clipped(out, out_w, out_h, x, y, nd->w, nd->h, nd->radius,
-                            ipx, iw, ih, nd->bg_image_size, nd->opacity,
-                            cl.x0, cl.y0, cl.x1, cl.y1);
-      }
-    }
-      if (nd->border_w[0] > 0 && nd->border_w[0] == nd->border_w[1] &&
-          nd->border_w[0] == nd->border_w[2] && nd->border_w[0] == nd->border_w[3]) {
-        rpx_stroke_rrect(out, out_w, out_h, &cl, x, y, nd->w, nd->h, nd->radius,
-                         nd->border_w[0], nd->border_color, nd->opacity);
+    {
+      uint32_t bc = rpx_filter_color(nd->border_color, nd);
+      if (nd->border_w[0] > 0 && nd->border_w[0] == nd->border_w[1] && nd->border_w[0] == nd->border_w[2] && nd->border_w[0] == nd->border_w[3]) {
+        rpx_stroke_rrect(out, out_w, out_h, &cl, x, y, nd->w, nd->h, nd->radius, nd->border_w[0], bc, eff_op);
       } else {
-        if (nd->border_w[0] > 0)
-          rpx_fill_rrect(out, out_w, out_h, &cl, x, y, nd->w, nd->border_w[0], 0,
-                         nd->border_color, nd->opacity);
-        if (nd->border_w[2] > 0)
-          rpx_fill_rrect(out, out_w, out_h, &cl, x, y + nd->h - nd->border_w[2],
-                         nd->w, nd->border_w[2], 0, nd->border_color, nd->opacity);
-        if (nd->border_w[3] > 0)
-          rpx_fill_rrect(out, out_w, out_h, &cl, x, y, nd->border_w[3], nd->h, 0,
-                         nd->border_color, nd->opacity);
-        if (nd->border_w[1] > 0)
-          rpx_fill_rrect(out, out_w, out_h, &cl, x + nd->w - nd->border_w[1], y,
-                         nd->border_w[1], nd->h, 0, nd->border_color, nd->opacity);
+        if (nd->border_w[0] > 0) rpx_fill_rrect(out, out_w, out_h, &cl, x, y, nd->w, nd->border_w[0], 0, bc, eff_op);
+        if (nd->border_w[2] > 0) rpx_fill_rrect(out, out_w, out_h, &cl, x, y + nd->h - nd->border_w[2], nd->w, nd->border_w[2], 0, bc, eff_op);
+        if (nd->border_w[3] > 0) rpx_fill_rrect(out, out_w, out_h, &cl, x, y, nd->border_w[3], nd->h, 0, bc, eff_op);
+        if (nd->border_w[1] > 0) rpx_fill_rrect(out, out_w, out_h, &cl, x + nd->w - nd->border_w[1], y, nd->border_w[1], nd->h, 0, bc, eff_op);
       }
-      break;
+    }
+    if (opts && opts->resolve_iframe && nd->dom_node != CAPY_DOM_NONE && nd->w > 8 && nd->h > 8) {
+      const char *ftxt = NULL, *forig = NULL; size_t flen = 0u;
+      uint32_t fbg = 0xFFECFDF5u, ffg = 0xFF065F46u; int floaded = 0;
+      if (opts->resolve_iframe(opts->iframe_ctx, nd->dom_node, &ftxt, &flen, &fbg, &ffg, &forig, &floaded) == 1) {
+        struct rpx_clip icl = {x + 2, y + 2, x + nd->w - 2, y + nd->h - 2};
+        if (icl.x0 < cl.x0) icl.x0 = cl.x0;
+        if (icl.y0 < cl.y0) icl.y0 = cl.y0;
+        if (icl.x1 > cl.x1) icl.x1 = cl.x1;
+        if (icl.y1 > cl.y1) icl.y1 = cl.y1;
+        if (icl.x1 > icl.x0 && icl.y1 > icl.y0) {
+          rpx_fill_rrect(out, out_w, out_h, &icl, x + 2, y + 2, nd->w - 4, nd->h - 4, nd->radius > 2 ? nd->radius - 2 : 0, fbg, eff_op);
+          if (ftxt && flen > 0u) browser_font_draw_clipped(out, out_w, out_h, x + 8, y + 8, icl.x0, icl.y0, icl.x1 - 4, icl.y1, ftxt, flen, 12u, 0, ffg, eff_op, 0);
+        }
+        (void)forig; (void)floaded;
+      }
+    }
+    break;
 
     case CAPY_DL_PX_TEXT:
       if (nd->text_len > 0u) {
+        int32_t bx0, by0, bx1, by1;
+        struct rpx_clip tcl = cl;
+        uint32_t tc = rpx_filter_color(nd->color, nd);
         const char *ts = dl->strings + nd->text_off;
-        int32_t adv = browser_font_draw_styled(
-            out, out_w, out_h, x, y, cl.x0, cl.y0, cl.x1, cl.y1, ts,
-            nd->text_len, (nd->font_size ? nd->font_size : 14u) * 64u,
-            nd->font_bold, nd->font_italic, nd->color, nd->opacity, 0, NULL);
-        if (nd->underline && adv > 0) {
-          int32_t uy = y + (int32_t)browser_font_ascent(nd->font_size) + 2;
-          rpx_fill_rrect(out, out_w, out_h, &cl, x, uy, adv, 1, 0,
-                         0xFF000000u | (nd->color & 0x00FFFFFFu), nd->opacity);
+        if (rpx_find_ancestor_rect(dom, dl, nd, scroll_y, 1,
+                                   &bx0, &by0, &bx1, &by1)) {
+          if (bx0 + 4 > tcl.x0) tcl.x0 = bx0 + 4;
+          if (by0 + 2 > tcl.y0) tcl.y0 = by0 + 2;
+          if (bx1 - 4 < tcl.x1) tcl.x1 = bx1 - 4;
+          if (by1 - 2 < tcl.y1) tcl.y1 = by1 - 2;
+          if (tcl.x1 <= tcl.x0 || tcl.y1 <= tcl.y0) break;
+        }
+        {
+          int32_t adv = browser_font_draw_styled(
+              out, out_w, out_h, x, y, tcl.x0, tcl.y0, tcl.x1, tcl.y1, ts,
+              nd->text_len, (nd->font_size ? nd->font_size : 14u) * 64u,
+              nd->font_bold, nd->font_italic, tc, eff_op, 0, NULL);
+          if (nd->underline && adv > 0) {
+            int32_t uy = y + (int32_t)browser_font_ascent(nd->font_size) + 2;
+            rpx_fill_rrect(out, out_w, out_h, &tcl, x, uy, adv, 1, 0,
+                           0xFF000000u | (tc & 0x00FFFFFFu), eff_op);
+          }
         }
       }
       break;
 
     case CAPY_DL_PX_SVG:
       if (dom && nd->dom_node != CAPY_DOM_NONE) {
+        int32_t bx0, by0, bx1, by1, dw = nd->w, dh = nd->h;
+        struct rpx_clip scl = cl;
+        if (rpx_find_ancestor_rect(dom, dl, nd, scroll_y, 0,
+                                   &bx0, &by0, &bx1, &by1)) {
+          if (bx0 + 1 > scl.x0) scl.x0 = bx0 + 1;
+          if (by0 + 1 > scl.y0) scl.y0 = by0 + 1;
+          if (bx1 - 1 < scl.x1) scl.x1 = bx1 - 1;
+          if (by1 - 1 < scl.y1) scl.y1 = by1 - 1;
+          if (dw > 0 && x >= bx0 && x < bx1 - 4 && x + dw > bx1 - 4) {
+            int32_t avail_w = bx1 - x - 4;
+            if (avail_w >= 8) {
+              dh = (int32_t)(((int64_t)dh * avail_w) / dw);
+              if (dh < 1) dh = 1;
+              dw = avail_w;
+            }
+          }
+        }
         (void)browser_svg_draw_dom_node_clipped(dom, nd->dom_node, out, out_w,
-                                                out_h, x, y, nd->w, nd->h,
-                                                cl.x0, cl.y0, cl.x1, cl.y1);
+                                                out_h, x, y, dw, dh,
+                                                scl.x0, scl.y0, scl.x1, scl.y1);
       }
       break;
 
@@ -553,9 +668,35 @@ static void rpx_draw_node(const struct capy_dom_doc *dom,
         int32_t ty = y + (nd->h - (int32_t)browser_font_line_height(nd->font_size)) / 2;
         int32_t tx1 = x + nd->w - 8;
         if (tx1 > cl.x1) tx1 = cl.x1;
+        if (focused && opts->focused_input_text &&
+            opts->focused_sel_end > opts->focused_sel_start &&
+            opts->focused_sel_end <= opts->focused_input_len) {
+          int32_t sx0 = x + 10 +
+                        (int32_t)browser_font_measure(opts->focused_input_text,
+                                                      opts->focused_sel_start,
+                                                      nd->font_size, 0);
+          int32_t sx1 = x + 10 +
+                        (int32_t)browser_font_measure(opts->focused_input_text,
+                                                      opts->focused_sel_end,
+                                                      nd->font_size, 0);
+          if (sx1 > tx1) sx1 = tx1;
+          if (sx1 > sx0)
+            rpx_fill_rrect(out, out_w, out_h, &cl, sx0, y + 6, sx1 - sx0,
+                           nd->h - 12, 2, 0xFFBFDBFEu, 200u);
+        }
         browser_font_draw_clipped(out, out_w, out_h, x + 10, ty, cl.x0, cl.y0,
                                   tx1, cl.y1, txt, tlen, nd->font_size, 0, tc,
                                   255u, is_pw);
+      }
+      if ((nd->media_flags & (CAPY_DL_INPUT_CHECKBOX | CAPY_DL_INPUT_RADIO)) &&
+          (nd->media_flags & CAPY_DL_INPUT_CHECKED)) {
+        int32_t sz = (nd->h < nd->w ? nd->h : nd->w) - 8;
+        if (sz > 4) {
+          rpx_fill_rrect(out, out_w, out_h, &cl, x + (nd->w - sz) / 2,
+                         y + (nd->h - sz) / 2, sz, sz,
+                         (nd->media_flags & CAPY_DL_INPUT_RADIO) ? sz / 2 : 2,
+                         0xFF0F766Eu, 255u);
+        }
       }
       if (focused) {
         int32_t cx = x + 10;
@@ -627,13 +768,9 @@ static void rpx_draw_node(const struct capy_dom_doc *dom,
     }
 
     case CAPY_DL_PX_HR:
-      rpx_fill_rrect(out, out_w, out_h, &cl, x, y, nd->w, nd->h > 0 ? nd->h : 1, 0,
-                     nd->color ? nd->color : 0xFFCBD5E1u, 255u);
+      rpx_fill_rrect(out, out_w, out_h, &cl, x, y, nd->w, nd->h > 0 ? nd->h : 1, 0, nd->color ? nd->color : 0xFFCBD5E1u, 255u);
       break;
-
-    case CAPY_DL_PX_LINK:
-    default:
-      break;
+    default: break;
   }
 }
 
@@ -688,6 +825,19 @@ int browser_render_px(const struct capy_dom_doc *dom,
           rpx_draw_node(dom, dl, &dl->nodes[i], out, out_w, out_h, scroll_y, opts);
       prev_z = next_z;
     }
+  }
+  /* Thin macOS/Windows overlay scrollbar (track + rounded translucent thumb). */
+  if (dl->content_height > (int32_t)out_h && out_w >= 20u && out_h >= 40u) {
+    int32_t sb_w = 6, sb_x = (int32_t)out_w - 10, track_h = (int32_t)out_h - 8;
+    int32_t max_sy = dl->content_height - (int32_t)out_h;
+    int32_t th = (int32_t)(((int64_t)track_h * (int64_t)out_h) / dl->content_height);
+    int32_t sy_c = scroll_y < 0 ? 0 : (scroll_y > max_sy ? max_sy : scroll_y), ty;
+    int hov = (opts && opts->scrollbar_hovered);
+    if (th < 28) th = 28;
+    if (th > track_h) th = track_h;
+    ty = 4 + (max_sy > 0 ? (int32_t)(((int64_t)(track_h - th) * sy_c) / max_sy) : 0);
+    rpx_fill_rrect(out, out_w, out_h, &full_cl, sb_x, 4, sb_w, track_h, 3, 0xFF94A3B8u, hov ? 52u : 22u);
+    rpx_fill_rrect(out, out_w, out_h, &full_cl, sb_x, ty, sb_w, th, 3, hov ? 0xFF475569u : 0xFF64748Bu, hov ? 168u : 104u);
   }
   return 0;
 }

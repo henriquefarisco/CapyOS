@@ -28,6 +28,9 @@
 #define MEDIA_VIDEO_CHUNK_BYTES (4u * 1024u * 1024u)
 #define MEDIA_AUDIO_BYTES_MAX (8u * 1024u * 1024u)
 #define MEDIA_WAV_BYTES_MAX (8u * 1024u * 1024u)
+#define MEDIA_PCM_RING_FRAMES 16384u /* ~341 ms @ 48 kHz stereo S16LE (64 KiB) */
+#define MEDIA_RANGE_MAX_RETRIES 3u
+#define MEDIA_ETAG_MAX 96u
 #define MEDIA_CSS_URL_MAX 24u
 #define CAPY_BROWSER_AUDIO_APP_ID 0x42524F57u
 
@@ -35,7 +38,13 @@
 struct media_video_slot {
   char url[BROWSER_NAVIGATION_URL_MAX];
   char audio_url[BROWSER_NAVIGATION_URL_MAX];
-  uint8_t *raw_bytes; /* lazy 4 MiB capy_mmap/malloc */
+  char etag[MEDIA_ETAG_MAX];
+  int etag_strong;
+  uint32_t range_retries;
+  uint32_t range_resumes;
+  uint32_t range_restarts;
+  uint32_t range_errors;
+  uint8_t *raw_bytes; /* lazy 32 MiB capy_mmap/malloc */
   size_t len;
   size_t total_size;
   size_t next_offset;
@@ -44,10 +53,29 @@ struct media_video_slot {
   int is_mse;
   uint8_t *audio_raw; /* lazy 8 MiB capy_mmap/malloc */
   size_t audio_len;
-  uint8_t *wav_buf;   /* lazy 2 MiB capy_mmap/malloc */
+  uint8_t *wav_buf;   /* lazy 8 MiB capy_mmap/malloc */
   size_t wav_len;
-  int audio_state;    /* 0 empty, 1 decoded WAV ready, -1 failed */
-  int state;          /* 0 empty, 1 ready, -1 failed/miss */
+  /* Continuous PCM ring buffer (no 2 MiB / 11 s monolithic cap). */
+  int16_t *pcm_ring;  /* lazy MEDIA_PCM_RING_FRAMES * 2 int16 */
+  uint32_t pcm_head;
+  uint32_t pcm_tail;
+  uint32_t pcm_buffered;
+  uint32_t pcm_sample_rate;
+  uint32_t pcm_channels;
+  uint32_t pcm_read_offset; /* byte cursor inside decoded PCM stream */
+  uint64_t pcm_frames_written;
+  uint64_t pcm_frames_consumed;
+  uint64_t pcm_underruns;
+  uint64_t pcm_overruns;
+  uint64_t play_origin_ms;
+  uint64_t audio_clock_ms;
+  uint64_t video_clock_ms;
+  int64_t last_av_drift_ms;
+  uint64_t frames_presented;
+  uint64_t frames_dropped;
+  uint32_t seek_keyframe;
+  int audio_state;    /* 0 empty, 1 decoded WAV/PCM ready, -1 failed */
+  int state;          /* 0 empty, 1 ready, -1 failed/miss, -2 quota */
   uint32_t fps_num;
   uint32_t fps_den;
   uint32_t frame_count;

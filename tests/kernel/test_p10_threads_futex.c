@@ -143,6 +143,99 @@ int main(void) {
   if (futex_validate_thread_args(0x00401000ULL, 2048u, 0u) == 0) f++;
   if (futex_validate_thread_args(0x00401000ULL, 0x00500000ULL, 0xFFFF800000000000ULL) == 0) f++;
 
+  /* 6. P10b: guard page validator rejects overlap, unaligned, and kernel VAs. */
+  if (futex_validate_guard_page(0x00500000ULL, 0u) != 0) f++;
+  if (futex_validate_guard_page(0x00500000ULL, 0x004FE000ULL) != 0) f++;
+  if (futex_validate_guard_page(0x00500000ULL, 0x004FF000ULL) == 0) f++; /* overlaps [rsp-16,rsp) */
+  if (futex_validate_guard_page(0x00500000ULL, 0x004FE100ULL) == 0) f++; /* unaligned */
+  if (futex_validate_guard_page(0x00500000ULL, 0xFFFF800000000000ULL) == 0) f++;
+
+  /* 7. P10b: detached exit-record table survives zombie reap, blocks double-join,
+   *    cleans detached threads and process-exit orphans without leaks. */
+  {
+    int exited = 0, code = 0;
+    futex_thread_rec_reset();
+    if (futex_thread_rec_register(50u, 51u, 0u) != 0) f++;
+    if (futex_thread_rec_register(50u, 52u, 1u) != 0) f++; /* detached */
+    if (futex_thread_rec_register(50u, 53u, 0u) != 0) f++;
+    if (futex_thread_rec_count() != 3u) f++;
+    /* Detached thread clears itself immediately on exit; join refused. */
+    futex_thread_rec_mark_exit(50u, 52u, 7);
+    if (futex_thread_rec_join_begin(50u, 52u, &exited, &code) == 0) f++;
+    if (futex_thread_rec_count() != 2u) f++;
+    /* Joinable thread records exit_code even after task slot would be reaped. */
+    futex_thread_rec_mark_exit(50u, 51u, 99);
+    if (futex_thread_rec_join_begin(50u, 51u, &exited, &code) != 0 ||
+        !exited || code != 99) f++;
+    /* Double-join refused while joining. */
+    if (futex_thread_rec_join_begin(50u, 51u, &exited, &code) == 0) f++;
+    futex_thread_rec_join_finish(50u, 51u);
+    if (futex_thread_rec_join_begin(50u, 51u, &exited, &code) != CAPY_ERR_STALE) f++;
+    /* Process exit cleans remaining thread records & waiters. */
+    if (futex_wait_prepare(0x9000ULL, 0u, 0u, 53u, 0u) < 0) f++;
+    futex_thread_rec_on_process_exit(50u);
+    if (futex_thread_rec_count() != 0u || futex_waiter_count() != 0u) f++;
+  }
+
+  /* 8. Batched futex_wake (>16 waiters) drains all waiters without stranding. */
+  {
+    uint64_t bkey = 0xCAFE0000ULL;
+    int slots[20];
+    uint32_t tids[16];
+    uint32_t total_woken = 0u;
+    uint32_t remaining = 20u;
+    for (uint32_t i = 0u; i < 20u; ++i) {
+      slots[i] = futex_wait_prepare(bkey, 0u, 0u, 500u + i, 0u);
+      if (slots[i] < 0) f++;
+    }
+    while (remaining > 0u) {
+      uint32_t batch = (remaining > 16u) ? 16u : remaining;
+      uint32_t n = futex_wake(bkey, batch, tids, 16u);
+      if (n == 0u) break;
+      total_woken += n;
+      remaining -= n;
+      if (n < batch) break;
+    }
+    if (total_woken != 20u) f++;
+    for (uint32_t i = 0u; i < 20u; ++i) {
+      if (slots[i] >= 0 && futex_check_waiter(slots[i], 1000u) != 1) f++;
+    }
+    if (futex_waiter_count() != 0u) f++;
+  }
+
+  /* 9. Wave 16: multi-waiter futex timeout/wake stress (64 waiters across 4 keys). */
+  {
+    enum { STRESS_N = 64 };
+    int slots[STRESS_N];
+    uint32_t tids[16];
+    uint32_t woken_total = 0u;
+    uint32_t timed_total = 0u;
+    for (uint32_t i = 0u; i < STRESS_N; ++i) {
+      uint64_t k = 0xBEEF0000ULL + (uint64_t)(i & 3u) * 8u;
+      /* Even indices get a short deadline (250 us); odd get longer (5000 us). */
+      uint64_t dl = (i & 1u) ? 5000u : 250u;
+      slots[i] = futex_wait_prepare(k, 0u, 0u, 1000u + i, dl);
+      if (slots[i] < 0) f++;
+    }
+    if (futex_waiter_count() != STRESS_N) f++;
+    /* Wake 8 per key in batches; remaining waiters must expire cleanly at t=5000. */
+    for (uint32_t k_idx = 0u; k_idx < 4u; ++k_idx) {
+      uint64_t k = 0xBEEF0000ULL + (uint64_t)k_idx * 8u;
+      uint32_t n = futex_wake(k, 8u, tids, 16u);
+      woken_total += n;
+    }
+    for (uint32_t i = 0u; i < STRESS_N; ++i) {
+      if (slots[i] >= 0) {
+        int rc = futex_check_waiter(slots[i], 5000u);
+        if (rc == 1) { /* accounted in woken_total */ }
+        else if (rc == CAPY_ERR_TIMEDOUT) timed_total++;
+        else f++;
+      }
+    }
+    if (woken_total != 32u || timed_total != 32u) f++;
+    if (futex_waiter_count() != 0u) f++;
+  }
+
   printf("[test_p10_threads_futex] failures=%d\n", f);
   return f ? 1 : 0;
 }

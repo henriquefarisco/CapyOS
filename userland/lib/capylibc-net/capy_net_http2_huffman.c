@@ -91,11 +91,14 @@ static int huff_is_valid_eos_prefix(int node, int bits_since_sym) {
   }
 }
 
-int capy_hpack_huffman_decode(const uint8_t *in, size_t in_len,
-                              char *out, size_t out_cap, size_t *out_len) {
+int capy_hpack_huffman_decode_ex(const uint8_t *in, size_t in_len,
+                                 char *out, size_t out_cap,
+                                 size_t *out_len, size_t *out_full_len,
+                                 int *out_truncated) {
   int node = 0;
   int bits_pending = 0;
-  size_t pos = 0u, i;
+  int trunc = 0;
+  size_t pos = 0u, full_len = 0u, i;
   if (!out || out_cap == 0u || (in_len > 0u && !in)) return -1;
   for (i = 0u; i < in_len; ++i) {
     uint8_t byte = in[i];
@@ -108,8 +111,12 @@ int capy_hpack_huffman_decode(const uint8_t *in, size_t in_len,
         int sym = -(int)nxt - 1;
         if (sym == 256) return -1; /* EOS forbidden in payload */
         if (sym < 0x20 && sym != '\t') return -1; /* reject CTL */
-        if (pos + 1u >= out_cap) return -1;
-        out[pos++] = (char)sym;
+        full_len++;
+        if (pos + 1u < out_cap) {
+          out[pos++] = (char)sym;
+        } else {
+          trunc = 1;
+        }
         node = 0;
         bits_pending = 0;
       } else {
@@ -121,5 +128,23 @@ int capy_hpack_huffman_decode(const uint8_t *in, size_t in_len,
     return -1;
   out[pos] = '\0';
   if (out_len) *out_len = pos;
+  if (out_full_len) *out_full_len = full_len;
+  if (out_truncated) *out_truncated = trunc;
   return 0;
+}
+
+int capy_hpack_huffman_decode_trunc(const uint8_t *in, size_t in_len,
+                                    char *out, size_t out_cap,
+                                    size_t *out_len, int *out_truncated) {
+  return capy_hpack_huffman_decode_ex(in, in_len, out, out_cap, out_len, NULL,
+                                      out_truncated);
+}
+
+int capy_hpack_huffman_decode(const uint8_t *in, size_t in_len,
+                              char *out, size_t out_cap, size_t *out_len) {
+  int trunc = 0;
+  if (capy_hpack_huffman_decode_trunc(in, in_len, out, out_cap, out_len,
+                                      &trunc) != 0)
+    return -1;
+  return trunc ? -1 : 0;
 }

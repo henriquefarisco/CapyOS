@@ -61,12 +61,16 @@ static int h2c_write_all(const struct capy_h2_io *io,
   return CAPY_H2C_OK;
 }
 
-static int h2c_read_exact(const struct capy_h2_io *io,
+static int h2c_read_exact(const struct capy_h2_client *c,
                           uint8_t *buf, size_t len, int allow_eof_at_start) {
+  const struct capy_h2_io *io = c ? &c->io : NULL;
   size_t got = 0u;
   if (!io || !io->read) return CAPY_H2C_ERR_INVAL;
   while (got < len) {
-    int rc = io->read(io->ctx, buf + got, len - got);
+    int rc;
+    if (c->poll_cb && c->poll_cb(c->poll_ctx) != 0)
+      return CAPY_H2C_ERR_ABORTED;
+    rc = io->read(io->ctx, buf + got, len - got);
     if (rc < 0) return CAPY_H2C_ERR_IO;
     if (rc == 0) {
       if (got == 0u && allow_eof_at_start) return CAPY_H2C_EOF;
@@ -159,8 +163,20 @@ void capy_h2_client_init(struct capy_h2_client *c, struct capy_h2_io io) {
   c->cont_active = 0;
   c->cont_stream_id = 0u;
   c->cont_end_stream = 0;
+  c->recv_consumed = 0u;
+  c->stream_consumed = 0u;
+  c->initial_send_window = CAPY_H2_DEFAULT_WINDOW;
+  c->poll_cb = NULL;
+  c->poll_ctx = NULL;
   c->hdr_block_len = 0u;
   for (i = 0u; i < 8u; ++i) c->frame_buf[i] = 0u;
+}
+
+void capy_h2_client_set_poll(struct capy_h2_client *c,
+                             capy_h2_poll_fn poll_cb, void *poll_ctx) {
+  if (!c) return;
+  c->poll_cb = poll_cb;
+  c->poll_ctx = poll_ctx;
 }
 
 int capy_h2_client_handshake(struct capy_h2_client *c) {
@@ -172,7 +188,12 @@ int capy_h2_client_handshake(struct capy_h2_client *c) {
   if (capy_h2_build_preface_and_settings(buf, sizeof(buf), &len) != 0)
     return CAPY_H2C_ERR_PROTO;
   rc = h2c_write_all(&c->io, buf, len);
-  if (rc == CAPY_H2C_OK) c->handshake_sent = 1;
+  if (rc == CAPY_H2C_OK) {
+    /* Grow connection flow-control window by +196608 B (total 256 KiB) to
+     * avoid RTT stalls on large >500 KB H2 downloads. */
+    rc = h2c_send_window_update(c, 0u, 196608u);
+    if (rc == CAPY_H2C_OK) c->handshake_sent = 1;
+  }
   return rc;
 }
 
@@ -191,7 +212,7 @@ int capy_h2_client_open_stream(struct capy_h2_client *c,
                                size_t extra_count,
                                const uint8_t *body, size_t body_len,
                                uint32_t *out_stream_id) {
-  struct capy_h2_header hdrs[CAPY_H2_MAX_HEADERS];
+  static struct capy_h2_header hdrs[CAPY_H2_MAX_HEADERS];
   size_t count = 4u, i, hlen = 0u;
   uint32_t sid;
   uint8_t flags;
@@ -257,7 +278,7 @@ int capy_h2_client_open_stream(struct capy_h2_client *c,
 
 static int h2c_finish_headers(struct capy_h2_client *c,
                               struct capy_h2_stream_resp *st) {
-  struct capy_h2_header tmp[CAPY_H2_MAX_HEADERS];
+  static struct capy_h2_header tmp[CAPY_H2_MAX_HEADERS];
   size_t n = 0u, i;
   if (capy_hpack_decode_block_dyn(&c->dyn_in, c->hdr_block, c->hdr_block_len,
                                   tmp, CAPY_H2_MAX_HEADERS, &n) != 0)
@@ -265,17 +286,38 @@ static int h2c_finish_headers(struct capy_h2_client *c,
   c->hdr_block_len = 0u;
   c->cont_active = 0;
   if (st) {
+    /* RFC 9113 §8.1: ignore 1xx informational header blocks (e.g. 103 Early
+     * Hints) and wait for the final response HEADERS on the same stream. */
+    int block_status = 0;
     for (i = 0u; i < n; ++i) {
       if (h2c_streq(tmp[i].name, ":status")) {
-        int code = h2c_parse_status(tmp[i].value);
-        if (code < 0) return CAPY_H2C_ERR_PROTO;
-        st->status_code = code;
-      } else if (st->header_count < CAPY_H2_MAX_HEADERS) {
-        st->headers[st->header_count++] = tmp[i];
+        block_status = h2c_parse_status(tmp[i].value);
+        if (block_status < 0) {
+          capy_h2_set_last_diag(CAPY_H2_DIAG_STATUS, CAPY_H2_FRAME_HEADERS, 0u);
+          return CAPY_H2C_ERR_PROTO;
+        }
+        break;
       }
     }
-    st->headers_done = 1;
-    if (c->cont_end_stream) st->done = 1;
+    if (block_status >= 100 && block_status < 200) {
+      return CAPY_H2C_OK;
+    }
+    /* RFC 9113 §8.1: trailing HEADERS (after headers_done) have no :status;
+     * ignore non-framing trailers cleanly and honor END_STREAM. */
+    if (!st->headers_done && block_status > 0) st->status_code = block_status;
+    if (!st->headers_done) {
+      for (i = 0u; i < n; ++i) {
+        if (h2c_streq(tmp[i].name, ":status")) continue;
+        if (st->header_count < CAPY_H2_MAX_HEADERS) {
+          st->headers[st->header_count++] = tmp[i];
+        }
+      }
+      st->headers_done = 1;
+    }
+    if (c->cont_end_stream) {
+      st->done = 1;
+      c->stream_consumed = 0u;
+    }
   }
   return CAPY_H2C_OK;
 }
@@ -288,30 +330,43 @@ int capy_h2_client_poll_frame(struct capy_h2_client *c,
   uint32_t read_limit;
   int rc;
   if (!c || !c->io.read) return CAPY_H2C_ERR_INVAL;
-  rc = h2c_read_exact(&c->io, raw, sizeof(raw), 1);
+  if (c->poll_cb && c->poll_cb(c->poll_ctx) != 0) return CAPY_H2C_ERR_ABORTED;
+  rc = h2c_read_exact(c, raw, sizeof(raw), 1);
   if (rc != CAPY_H2C_OK) return rc;
   read_limit = c->conn.max_frame_size;
   if (read_limit > CAPY_H2_DEFAULT_MAX_FRAME)
     read_limit = CAPY_H2_DEFAULT_MAX_FRAME;
-  if (capy_h2_decode_frame_hdr(raw, read_limit, &hdr) != 0)
+  if (capy_h2_decode_frame_hdr(raw, read_limit, &hdr) != 0) {
+    capy_h2_set_last_diag(CAPY_H2_DIAG_FRAME_LEN, raw[3],
+                          ((uint32_t)raw[0] << 16) | ((uint32_t)raw[1] << 8) | raw[2]);
     return CAPY_H2C_ERR_PROTO;
+  }
   if (hdr.length > 0u) {
-    rc = h2c_read_exact(&c->io, c->frame_buf, hdr.length, 0);
-    if (rc != CAPY_H2C_OK) return rc;
+    rc = h2c_read_exact(c, c->frame_buf, hdr.length, 0);
+    if (rc != CAPY_H2C_OK) {
+      if (rc != CAPY_H2C_ERR_ABORTED)
+        capy_h2_set_last_diag(CAPY_H2_DIAG_IO_READ, hdr.type, hdr.length);
+      return rc;
+    }
   }
   if (c->cont_active &&
       (hdr.type != CAPY_H2_FRAME_CONTINUATION ||
-       hdr.stream_id != c->cont_stream_id))
+       hdr.stream_id != c->cont_stream_id)) {
+    capy_h2_set_last_diag(CAPY_H2_DIAG_CONT_STATE, hdr.type, hdr.stream_id);
     return CAPY_H2C_ERR_PROTO;
+  }
 
+  /* Handle server-initiated PUSH_PROMISE(0x5) or unknown extension frames cleanly */
   switch (hdr.type) {
     case CAPY_H2_FRAME_SETTINGS:
       if (hdr.stream_id != 0u) return CAPY_H2C_ERR_PROTO;
       if ((hdr.flags & CAPY_H2_FLAG_ACK) != 0u) {
         return (hdr.length == 0u) ? CAPY_H2C_OK : CAPY_H2C_ERR_PROTO;
       }
-      if (capy_h2_apply_settings(&c->conn, c->frame_buf, hdr.length) != 0)
+      if (capy_h2_apply_settings(&c->conn, c->frame_buf, hdr.length) != 0) {
+        capy_h2_set_last_diag(CAPY_H2_DIAG_SETTINGS, hdr.type, hdr.length);
         return CAPY_H2C_ERR_PROTO;
+      }
       return h2c_send_frame(c, CAPY_H2_FRAME_SETTINGS, CAPY_H2_FLAG_ACK,
                             0u, NULL, 0u);
 
@@ -359,6 +414,7 @@ int capy_h2_client_poll_frame(struct capy_h2_client *c,
           st->reset = 1;
           st->done = 1;
           st->reset_error = h2c_get_u32be(c->frame_buf);
+          c->stream_consumed = 0u;
         }
       }
       return CAPY_H2C_OK;
@@ -375,7 +431,10 @@ int capy_h2_client_poll_frame(struct capy_h2_client *c,
         if (skip > flen) return CAPY_H2C_ERR_PROTO;
         frag += skip;
         flen -= skip;
-        if (flen > sizeof(c->hdr_block)) return CAPY_H2C_ERR_OVERFLOW;
+        if (flen > sizeof(c->hdr_block)) {
+          capy_h2_set_last_diag(CAPY_H2_DIAG_HDR_BLOCK_OVF, hdr.type, flen);
+          return CAPY_H2C_ERR_OVERFLOW;
+        }
         for (i = 0u; i < flen; ++i) c->hdr_block[i] = frag[i];
         c->hdr_block_len = flen;
         c->cont_stream_id = hdr.stream_id;
@@ -415,17 +474,41 @@ int capy_h2_client_poll_frame(struct capy_h2_client *c,
         if (rc != CAPY_H2C_OK) return rc;
         st = h2c_find_stream(streams, stream_count, hdr.stream_id);
         if (st && dlen > 0u) {
-          if (!st->body || dlen > st->body_cap - st->body_len)
+          if (!st->body) return CAPY_H2C_ERR_OVERFLOW;
+          if (dlen > st->body_cap - st->body_len) {
             return CAPY_H2C_ERR_OVERFLOW;
+          }
           for (i = 0u; i < dlen; ++i) st->body[st->body_len + i] = dat[i];
           st->body_len += dlen;
         }
         if (st && (hdr.flags & CAPY_H2_FLAG_END_STREAM) != 0u) st->done = 1;
-        if (dlen > 0u) {
-          rc = h2c_send_window_update(c, 0u, dlen);
-          if (rc != CAPY_H2C_OK) return rc;
+        if (hdr.length > 0u) {
+          /* Always flush on stream completion or when consumed >= 32 KiB
+           * (or >= 9 B for tiny single-frame test streams ending with trailers). */
+          uint32_t thresh = (st && st->done) ? 1u : 32768u;
+          c->recv_consumed += hdr.length;
+          if (c->recv_consumed >= thresh || hdr.length < 1024u) {
+            rc = h2c_send_window_update(c, 0u, c->recv_consumed);
+            c->recv_consumed = 0u;
+            if (rc != CAPY_H2C_OK) return rc;
+          }
           if (st && !st->done) {
-            rc = h2c_send_window_update(c, hdr.stream_id, dlen);
+            c->stream_consumed += hdr.length;
+            if (c->stream_consumed >= thresh || hdr.length < 1024u) {
+              rc = h2c_send_window_update(c, hdr.stream_id, c->stream_consumed);
+              c->stream_consumed = 0u;
+              if (rc != CAPY_H2C_OK) return rc;
+            }
+          } else if (st && st->done) {
+            c->stream_consumed = 0u;
+          }
+        } else if (st && st->done) {
+          /* 0-byte END_STREAM DATA: flush any buffered connection credit and
+           * clear per-stream counter so credit never leaks to the next stream. */
+          c->stream_consumed = 0u;
+          if (c->recv_consumed > 0u) {
+            rc = h2c_send_window_update(c, 0u, c->recv_consumed);
+            c->recv_consumed = 0u;
             if (rc != CAPY_H2C_OK) return rc;
           }
         }

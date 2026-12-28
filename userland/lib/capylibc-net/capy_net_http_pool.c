@@ -11,9 +11,13 @@
 #include "capylibc-tls/capy_tls.h"
 #include "capylibc/capylibc.h"
 
-#define HTTP_POOL_MAX_CONNS   8u
-#define HTTP_POOL_IDLE_MS     10000u
-#define HTTP_POOL_HOST_CAP    256u
+#define HTTP_POOL_MAX_CONNS      8u
+#define HTTP_POOL_MAX_PER_ORIGIN 4u
+#define HTTP_POOL_IDLE_MS        10000u
+#define HTTP_POOL_HOST_CAP       256u
+
+extern void capy_http_h2_release_conn(struct capy_tls_context *tls)
+    __attribute__((weak));
 
 struct http_pool_slot {
   uint8_t used;
@@ -66,14 +70,24 @@ static int hp_host_eq(const char *a, const char *b) {
 void capy_http_conn_close(struct capy_http_client_conn *conn) {
   if (!conn) return;
   if (conn->tls) {
+    if (capy_http_h2_release_conn) capy_http_h2_release_conn(conn->tls);
     (void)capy_tls_close(conn->tls);
     capy_tls_free(conn->tls);
     conn->tls = NULL;
   }
+  conn->is_h2 = 0u;
   if (conn->fd >= 0) {
     (void)capy_close(conn->fd);
     conn->fd = -1;
   }
+}
+
+size_t capy_http_pool_count(void) {
+  size_t i, n = 0u;
+  for (i = 0u; i < HTTP_POOL_MAX_CONNS; ++i) {
+    if (g_pool[i].used) n++;
+  }
+  return n;
 }
 
 void capy_http_pool_close_all(void) {
@@ -94,6 +108,7 @@ int capy_http_pool_take(int is_https, const char *host, uint16_t port,
   if (!host || !host[0] || port == 0u || !out) return 0;
   out->fd = -1;
   out->tls = NULL;
+  out->is_h2 = 0u;
 
   /* Expire stale entries first and pick the most recently used match. */
   for (i = 0u; i < HTTP_POOL_MAX_CONNS; ++i) {
@@ -115,6 +130,7 @@ int capy_http_pool_take(int is_https, const char *host, uint16_t port,
   g_pool[best].used = 0u;
   g_pool[best].conn.fd = -1;
   g_pool[best].conn.tls = NULL;
+  g_pool[best].conn.is_h2 = 0u;
   g_pool[best].host[0] = '\0';
   return (out->fd >= 0) ? 1 : 0;
 }
@@ -123,6 +139,9 @@ void capy_http_pool_put(int is_https, const char *host, uint16_t port,
                         uint64_t now_ms, struct capy_http_client_conn *conn) {
   size_t i;
   size_t victim = 0u;
+  size_t origin_victim = 0u;
+  size_t origin_count = 0u;
+  int have_origin_victim = 0;
   int free_idx = -1;
   char norm[HTTP_POOL_HOST_CAP];
   if (!conn || conn->fd < 0) return;
@@ -132,12 +151,23 @@ void capy_http_pool_put(int is_https, const char *host, uint16_t port,
   }
   for (i = 0u; i < HTTP_POOL_MAX_CONNS; ++i) {
     if (!g_pool[i].used) {
-      free_idx = (int)i;
-      break;
+      if (free_idx < 0) free_idx = (int)i;
+      continue;
+    }
+    if ((int)g_pool[i].is_https == (is_https ? 1 : 0) &&
+        g_pool[i].port == port && hp_host_eq(g_pool[i].host, norm)) {
+      origin_count++;
+      if (!have_origin_victim || g_pool[i].seq < g_pool[origin_victim].seq) {
+        origin_victim = i;
+        have_origin_victim = 1;
+      }
     }
     if (g_pool[i].seq < g_pool[victim].seq) victim = i;
   }
-  if (free_idx < 0) {
+  if (origin_count >= HTTP_POOL_MAX_PER_ORIGIN && have_origin_victim) {
+    capy_http_conn_close(&g_pool[origin_victim].conn);
+    free_idx = (int)origin_victim;
+  } else if (free_idx < 0) {
     capy_http_conn_close(&g_pool[victim].conn);
     free_idx = (int)victim;
   }
@@ -150,6 +180,7 @@ void capy_http_pool_put(int is_https, const char *host, uint16_t port,
   g_pool[free_idx].conn = *conn;
   conn->fd = -1;
   conn->tls = NULL;
+  conn->is_h2 = 0u;
 }
 
 static int hp_header_has_token(const char *val, size_t len, const char *tok) {

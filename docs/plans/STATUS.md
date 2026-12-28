@@ -1,11 +1,15 @@
 # CapyOS — Status executivo
 
+**Release `0.16.2+20261228` (2026-12-28):** entrega troca dinâmica de papel de parede (`Igarapé`, `Vazante`, `Buriti` e imagem personalizada PNG/JPEG/BMP do VFS com validação fail-closed), menu de contexto **Águas do Brasil** ampliado (`248 px`, sem truncamento), encerramento limpo de aplicativos ring-3 (validado por teste de 10 ciclos em `test_process_destroy.c` e regressão ao vivo QEMU com 3 ciclos × 10 aplicativos, `dock diff = 0.0`, `faults = 0` e apenas T0/T1 em Contêineres) e consolida as rodadas **Wave 1–16b** da Etapa 16B (`CapyBrowser v0.8.3`, `CapyCodecs v0.2.3`, `CapyUI v0.29.1-alpha`).
+[Notas 0.16.2+20261228](../releases/capyos-0.16.2+20261228.md) |
+[Etapa 16B](etapa-16b-execucao.md).
+
 **Release publicada `0.16.0+20261213` (2026-12-13):** conclui a **Etapa 14** e consolida a **Etapa 13** do instalador paralelo: downloads HTTPS com 4 workers, SHA-256 incremental e retomada via HTTP Range no primeiro boot; SMP x86-64 real (`MADT`/`LAPIC`/`IOAPIC`/IPIs) com filas por CPU e execução Ring-3 nos APs; 4 tiers QoS (`CORE_CRITICAL`, `DESKTOP_INTERACTIVE`, `APP_CONTAINER`, `BACKGROUND_WORKER`) com reserva física obrigatória no PMM para Core (`Tier 0`) e Desktop (`Tier 1`); isolamento por aplicativo em containers `capy-container-v1` com cotas de RAM/CPU/FDs/janelas, `capy_mmap`/`capy_munmap`/`capy_brk`/`capy_kill`, OOM seletivo, watchdog de heartbeat e **Forçar Encerramento** (`Ctrl+Alt+Esc` ou aba **Containers** no Gerenciador de Tarefas do `CapyUI v2.29.0`) com recuperação integral de recursos em `< 2 ms`. Validado em host (`make test` com ASan/UBSan + `test-container-quotas` + `test-smp-scheduler`), QEMU/KVM e **VMware Workstation 26.0.1**.
 [Notas 0.16.0+20261213](../releases/capyos-0.16.0+20261213.md) |
 [Aceite Etapa 14 (Containers & Anti-Travamento)](../operations/etapa14-containers-antifreeze-20261213.md) |
 [Master Plan 1.0 Autônomo](active/capyos-master-plan.md).
 
-**Data:** 2026-12-21 | **Versao alvo:** `0.16.0+20261213` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop moderno (autonomo, estilo macOS via CapyUI, com navegador web 1.0 completo)
+**Data:** 2026-12-28 | **Versao alvo:** `0.16.2+20261228` | **Plataforma oficial:** VMware + UEFI + E1000 | **Publico alvo:** usuario desktop moderno (autonomo, estilo macOS via CapyUI, com navegador web 1.0 completo)
 
 > **Fonte de verdade:** [`active/capyos-master-plan.md`](active/capyos-master-plan.md).
 > **Implementação finalizada (alpha.93):**
@@ -33,6 +37,9 @@
   2. **Autonomia total até 1.0:** `/home/henrique/src/firefox-ref` é usado exclusivamente como referência técnica externa e oráculo de testes; zero acoplamento em runtime com Linux, macOS ou Windows.
   3. **Remoção de tetos artificiais de tamanho e memória:** substituição do embedding monolítico (`capyos64.bin <= 8 MiB`, `efiboot.img 16 MiB`, `0x04000000` user-AS, tetos `8 MiB` OTA/`capypkg`/HTTP) por entrega em disco no `CapyFS v3` cifrado (`/system/bin/capybrowser.elf`, `/system/share/fonts/noto_sans.bin`), carga ELF em streaming (`O(1)` kheap), lazy PD splitting até `0x10000000`, arenas `capy_mmap` sob demanda e staging streaming sem limite monolítico (escala limpa até GiB em disco mantendo boot/RAM rápidos).
   4. **Escopo produtivo 1.0 completo:** tree builder HTML5, CSS3 completo (Flexbox, Grid, posicionamento, variáveis, `@media`, `@font-face`), `CapyJS 2.0` ES6+/TS-compat + DOM/Observers/Web APIs, streaming progressivo/fMP4/WebM (`H.264/VP8/VP9/AAC/Opus/Vorbis` + ring-buffer PCM contínuo), BearSSL TLS + RFC 6265 cookies + CORS + OAuth2 persistente, edição rica estilo Office online (`contentEditable`, `Range`/`Selection`, clipboard, UTF-8/IME, Canvas 2D, SVG) e isolamento `capy-container-v1` por aba/origem.
+
+- **Etapa 16C (Planejada e bloqueante pré-1.0 — 2026-12-27): Desacoplamento Total, Autonomia de Repositórios, Limpeza de Legados & Reconciliação Pré-1.0.**
+  Adicionada entre a Etapa 16B e a Etapa 17 em [`active/capyos-master-plan.md`](active/capyos-master-plan.md) (§19C) para assegurar **CapyOS 1.0** sem código legado ativo, tombstones (`src/apps/`, `src/gui/{desktop,window}/`), legado 32-bit (`src/core/{kernel,kcon}.c`), quarentenas Linux/musl ou sujeira estrutural, com **8/8 repositórios** desacoplados e autônomos para desenvolvimento e validação isolados (encerramento do acoplamento interino `CapyUI`↔kernel, propriedade/conformidade da VM `CapyLang`, alinhamento `CapyBenchmark`/SDK, `first_boot` fail-closed assinado, streaming unificado sem teto `8 MiB`, VP9/FLAC/Opus/CRC PNG, `User-Agent`/clipboard, CI SHA-pinned e reconciliação integral de docs/versões/contexto `AGENTS.md`).
 
 - **Etapa 16 concluída e validada localmente em host, QEMU/KVM e VMware Workstation (2026-12-15).**
   Entrega do ecossistema nativo autônomo (`CapyLang v0.2.0` / `capy-lang-host v1` em containers `Tier 2` com `Snake` e `Asteroids`, `CapyBenchmark v0.0.13` com coletor nativo, **SDK Nativo v1** `sdk-capyos-v1` com `SYSCALL_COUNT = 55`, e maximização de hardware em NVMe multi-queue, AHCI NCQ, cache/read-ahead `CapyFS v3`, TCP WSCALE + zero-copy e cache de sessão BearSSL). [Evidência Etapa 16](../operations/etapa16-native-ecosystem-sdk-perf-20261215.md).

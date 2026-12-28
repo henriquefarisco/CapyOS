@@ -17,6 +17,7 @@ extern uint32_t socket_poll_events(int fd) __attribute__((weak));
 extern uint64_t x64_timebase_now_us(void) __attribute__((weak));
 extern void net_stack_delay_us(uint64_t us) __attribute__((weak));
 extern int net_stack_poll(void) __attribute__((weak));
+extern void task_yield(void) __attribute__((weak));
 
 static poll_socket_events_fn g_sock_events_fn = NULL;
 static poll_now_us_fn g_now_us_fn = NULL;
@@ -41,6 +42,7 @@ static void poll_backoff_sleep(uint64_t us) {
     g_sleep_us_fn(us);
     return;
   }
+  if (task_yield) task_yield();
   if (net_stack_delay_us) {
     net_stack_delay_us(us);
   }

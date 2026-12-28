@@ -72,6 +72,73 @@ static int url_request_target_char_safe(const char *p) {
          !url_pct_encoded_nul_at(p);
 }
 
+static int url_hex_val(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+  if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+  return -1;
+}
+
+static int url_ipv4_tail_ok(const char *s, size_t len) {
+  size_t pos = 0u;
+  for (int oct = 0; oct < 4; ++oct) {
+    uint32_t v = 0u;
+    int digits = 0;
+    while (pos < len && s[pos] >= '0' && s[pos] <= '9') {
+      v = v * 10u + (uint32_t)(s[pos++] - '0');
+      if (v > 255u) return 0;
+      digits++;
+    }
+    if (digits == 0) return 0;
+    if (oct < 3 && (pos >= len || s[pos++] != '.')) return 0;
+  }
+  return pos == len;
+}
+
+/* Strict RFC 4291 validator for bracketed IPv6 literal host contents. */
+static int url_ipv6_inner_safe(const char *s, size_t len) {
+  size_t pos = 0u;
+  int head_n = 0, tail_n = 0, seen_dc = 0;
+  if (len == 0u || len > 45u) return 0;
+  if (s[0] == ':') {
+    if (len < 2u || s[1] != ':') return 0;
+    seen_dc = 1;
+    pos = 2u;
+  }
+  while (pos < len) {
+    size_t seg = pos, digits = 0u;
+    int has_dot = 0;
+    for (size_t q = seg; q < len && s[q] != ':'; ++q) {
+      if (s[q] == '.') { has_dot = 1; break; }
+    }
+    if (has_dot) {
+      if (!url_ipv4_tail_ok(s + seg, len - seg)) return 0;
+      if (seen_dc) tail_n += 2;
+      else head_n += 2;
+      pos = len;
+      break;
+    }
+    while (pos < len && s[pos] != ':') {
+      if (url_hex_val(s[pos++]) < 0 || ++digits > 4u) return 0;
+    }
+    if (digits == 0u) return 0;
+    if (seen_dc) tail_n++;
+    else head_n++;
+    if (pos < len) {
+      pos++;
+      if (pos < len && s[pos] == ':') {
+        if (seen_dc) return 0;
+        seen_dc = 1;
+        pos++;
+        if (pos < len && s[pos] == ':') return 0;
+      } else if (pos == len) {
+        return 0;
+      }
+    }
+  }
+  return seen_dc ? (head_n + tail_n < 8) : (head_n == 8);
+}
+
 static int url_host_char_safe(char c) {
   return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
          (c >= '0' && c <= '9') || c == '.' || c == '-';
@@ -123,24 +190,50 @@ int capy_url_parse(const char *url, struct capy_url_parts *out) {
   }
 
   /* The host segment runs until the first ':' (port), '/' (path),
-   * '?' (query) or end-of-string. Unsupported authority bytes fail;
-   * empty host fails. */
+   * '?' (query) or end-of-string. Bracketed IPv6 literals ([::1]) are
+   * validated strictly per RFC 4291 and preserved with brackets in out->host. */
   const char *host_start = p;
-  while (*p && *p != ':' && *p != '/' && *p != '?' && *p != '#') {
-    if (url_is_raw_ctl_or_space(*p) || !url_host_char_safe(*p)) {
+  if (*p == '[') {
+    p++;
+    const char *inner = p;
+    while (*p && *p != ']') {
+      if (url_is_raw_ctl_or_space(*p)) {
+        capy_net_internal_set_error(CAPY_NET_EPARSE);
+        return -1;
+      }
+      p++;
+    }
+    if (*p != ']' || !url_ipv6_inner_safe(inner, (size_t)(p - inner))) {
       capy_net_internal_set_error(CAPY_NET_EPARSE);
       return -1;
     }
     p++;
-  }
-  size_t host_len = (size_t)(p - host_start);
-  if (host_len == 0 || !url_host_labels_safe(host_start, host_len)) {
-    capy_net_internal_set_error(CAPY_NET_EPARSE);
-    return -1;
-  }
-  if (url_copy(out->host, sizeof(out->host), host_start, host_len) != 0) {
-    capy_net_internal_set_error(CAPY_NET_EBUF);
-    return -1;
+    if (*p && *p != ':' && *p != '/' && *p != '?' && *p != '#') {
+      capy_net_internal_set_error(CAPY_NET_EPARSE);
+      return -1;
+    }
+    if (url_copy(out->host, sizeof(out->host), host_start,
+                 (size_t)(p - host_start)) != 0) {
+      capy_net_internal_set_error(CAPY_NET_EBUF);
+      return -1;
+    }
+  } else {
+    while (*p && *p != ':' && *p != '/' && *p != '?' && *p != '#') {
+      if (url_is_raw_ctl_or_space(*p) || !url_host_char_safe(*p)) {
+        capy_net_internal_set_error(CAPY_NET_EPARSE);
+        return -1;
+      }
+      p++;
+    }
+    size_t host_len = (size_t)(p - host_start);
+    if (host_len == 0 || !url_host_labels_safe(host_start, host_len)) {
+      capy_net_internal_set_error(CAPY_NET_EPARSE);
+      return -1;
+    }
+    if (url_copy(out->host, sizeof(out->host), host_start, host_len) != 0) {
+      capy_net_internal_set_error(CAPY_NET_EBUF);
+      return -1;
+    }
   }
 
   if (*p == ':') {

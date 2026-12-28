@@ -116,6 +116,20 @@ static void test_syscall_numbers(void) {
         { "SYS_AUDIO_PCM_PLAY == 55", SYS_AUDIO_PCM_PLAY, 55 },
         { "SYS_QUERY_CAPS == 56", SYS_QUERY_CAPS, 56 },
         { "SYS_MPROTECT == 57", SYS_MPROTECT, 57 },
+        { "SYS_FUTEX == 58", SYS_FUTEX, 58 },
+        { "SYS_THREAD_CREATE == 59", SYS_THREAD_CREATE, 59 },
+        { "SYS_THREAD_EXIT == 60", SYS_THREAD_EXIT, 60 },
+        { "SYS_THREAD_JOIN == 61", SYS_THREAD_JOIN, 61 },
+        { "SYS_SET_TLS == 62", SYS_SET_TLS, 62 },
+        { "SYS_SHM_CREATE == 63", SYS_SHM_CREATE, 63 },
+        { "SYS_SHM_MAP == 64", SYS_SHM_MAP, 64 },
+        { "SYS_SHM_UNMAP == 65", SYS_SHM_UNMAP, 65 },
+        { "SYS_IPC_SEND == 66", SYS_IPC_SEND, 66 },
+        { "SYS_IPC_RECV == 67", SYS_IPC_RECV, 67 },
+        { "SYS_POLL == 68", SYS_POLL, 68 },
+        { "SYS_AUDIO_STREAM == 69", SYS_AUDIO_STREAM, 69 },
+        { "SYS_SHM_CTL == 70", SYS_SHM_CTL, 70 },
+        { "SYS_IPC_CTL == 71", SYS_IPC_CTL, 71 },
     };
 
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
@@ -124,8 +138,8 @@ static void test_syscall_numbers(void) {
         else FAIL("syscall number drift");
     }
 
-    TEST("SYSCALL_COUNT == 69");
-    if (SYSCALL_COUNT == 69) PASS();
+    TEST("SYSCALL_COUNT == 72");
+    if (SYSCALL_COUNT == 72) PASS();
     else FAIL("syscall table size drift");
 }
 

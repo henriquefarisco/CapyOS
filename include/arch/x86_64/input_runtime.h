@@ -64,6 +64,8 @@ struct x64_input_runtime {
   int capslock_active;
   int super_active;
   int super_used;
+  int keypad_navigation;
+  uint8_t pause_remaining;
   int ps2_extended_prefix;
   int hyperv_extended_prefix;
   char dead_accent;

@@ -152,29 +152,44 @@ static void fill_rect(struct gui_surface *surface, const struct gui_rect *clip,
   }
 }
 
+#define TERMINAL_MONO_RENDERER
+#include "internal/terminal_mono.h"
+
+static uint32_t mono_blend(uint32_t bg, uint32_t fg, uint32_t coverage) {
+  uint32_t a = coverage * 17u;
+  uint32_t b = 255u - a;
+  uint32_t rb = ((bg & 0xff00ffu) * b + (fg & 0xff00ffu) * a + 0x800080u);
+  uint32_t g = (bg & 0xff00u) * b + (fg & 0xff00u) * a + 0x8000u;
+  return (((rb + ((rb >> 8) & 0xff00ffu)) >> 8) & 0xff00ffu) |
+         (((g + ((g >> 8) & 0xff00u)) >> 8) & 0xff00u);
+}
+
 static void draw_char_clipped(struct gui_surface *surface,
                               const struct font *font,
                               const struct gui_rect *clip, int32_t x,
-                              int32_t y, char c, uint32_t color) {
+                              int32_t y, char c, uint32_t color, int mono) {
   if (!surface || !font || !font->data || !clip) return;
   uint32_t idx = (uint32_t)(uint8_t)c;
-  if (idx < font->first_char || idx > font->last_char) return;
+  if (mono && idx < 32u) return;
+  if (!mono && (idx < font->first_char || idx > font->last_char)) return;
   uint32_t glyph_offset = (idx - font->first_char) * font->bytes_per_glyph;
   uint32_t glyph_cols = font->glyph_width > 8u ? 8u : font->glyph_width;
-  const uint8_t *glyph = font->data + glyph_offset;
+  const uint8_t *glyph = mono ? NULL : font->data + glyph_offset;
   for (uint32_t row = 0u; row < font->glyph_height; ++row) {
     int32_t py = y + (int32_t)row;
     if (py < clip->y || py >= rect_end_clamped(clip->y, clip->height)) continue;
     if (py < 0 || (uint32_t)py >= surface->height) continue;
-    uint8_t bits = glyph[row];
+    uint32_t bits = mono ? terminal_mono[idx - 32u][row] : glyph[row];
     uint32_t *line = (uint32_t *)((uint8_t *)surface->pixels +
                                   (uint32_t)py * surface->pitch);
     for (uint32_t col = 0u; col < glyph_cols; ++col) {
       int32_t px = x + (int32_t)col;
-      if (!(bits & (uint8_t)(0x80u >> col))) continue;
+      uint32_t alpha = mono ? ((bits >> (col * 4)) & 15u)
+                            : ((bits & (0x80u >> col)) ? 15u : 0u);
+      if (!alpha) continue;
       if (px < clip->x || px >= rect_end_clamped(clip->x, clip->width)) continue;
       if (px < 0 || (uint32_t)px >= surface->width) continue;
-      line[px] = color & 0x00FFFFFFu;
+      line[px] = alpha == 15u ? color & 0x00FFFFFFu : mono_blend(line[px], color, alpha);
     }
   }
 }
@@ -202,7 +217,9 @@ static int draw_text_span(struct gui_surface *surface, const struct font *font,
     return CAPYUI_DISPLAY_ADAPTER_ERR_TEXT_RANGE;
   }
 
-  if ((font_id > 0u || font_size > 0u) && comp2_font_available()) {
+  int mono = font_id == TERMINAL_MONO_ID && font->glyph_width == 8u &&
+             font->glyph_height == 16u;
+  if (!mono && (font_id > 0u || font_size > 0u) && comp2_font_available()) {
     char buf[256];
     uint16_t n = len < (uint16_t)(sizeof(buf) - 1u)
                      ? len
@@ -219,7 +236,7 @@ static int draw_text_span(struct gui_surface *surface, const struct font *font,
     int64_t cx = (int64_t)x + (int64_t)i * (int64_t)font->glyph_width;
     if (cx < (int64_t)INT32_MIN || cx > (int64_t)INT32_MAX) continue;
     draw_char_clipped(surface, font, clip, (int32_t)cx, y,
-                      text_pool[(uint32_t)offset + i], color);
+                      text_pool[(uint32_t)offset + i], color, mono);
   }
   return CAPYUI_DISPLAY_ADAPTER_OK;
 }

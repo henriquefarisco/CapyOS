@@ -87,8 +87,29 @@ int net_stack_receive_frame(const uint8_t *frame, size_t len);
 int net_stack_poll(void);
 int net_stack_send_ipv4(uint8_t protocol, uint32_t dst_ip,
                         const uint8_t *payload, size_t payload_len);
+struct net_ipv6_status {
+  uint8_t ready;
+  uint8_t has_global;
+  uint8_t has_router;
+  uint8_t link_local[16];
+  uint8_t global[16];
+  uint8_t router_ip[16];
+  uint8_t router_mac[6];
+  uint32_t ndp_entries;
+};
+
 int net_stack_send_ipv6(uint8_t next_hdr, const uint8_t dst_ip[16],
                         const uint8_t *payload, size_t payload_len);
+int net_stack_ipv6_status(struct net_ipv6_status *out);
+int net_stack_ipv6_solicit_router(void);
+int net_stack_ipv6_ping(const uint8_t dst_ip[16], uint32_t timeout_ms,
+                        uint32_t *rtt_ms);
+int net_stack_dns_resolve_aaaa(const char *hostname, uint32_t timeout_ms,
+                               uint8_t out_ip6[16], uint32_t *out_ttl);
+int net_stack_dns_resolve_dualstack(const char *hostname, uint32_t timeout_ms,
+                                    int prefer_v6, int *out_family,
+                                    uint8_t out_ip6[16], uint32_t *out_ip4,
+                                    uint32_t *out_ttl);
 int net_stack_ping(uint32_t dst_ip, uint32_t timeout_ms, uint32_t *rtt_ms,
                    uint32_t *reply_ip);
 int net_stack_protocol_selftest(void);

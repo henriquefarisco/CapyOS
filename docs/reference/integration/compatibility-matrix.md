@@ -1,5 +1,7 @@
 # Cross-repo compatibility matrix
 
+**Release 0.16.2+20261228 (2026-12-28 — Papel de parede, regressão de encerramento e consolidação Wave 1–16b):** atualiza os pins coordenados para `CapyUI v0.29.1-alpha` (mantendo a tag histórica `v2.29.0` imutável e compatibilidade retroativa das ABIs `capy-ui-widget v2.22` e `capy-ui-desktop-session v1`), `CapyBrowser v0.8.3` (`0.8.3-alpha`) e `CapyCodecs v0.2.3` (`0.2.3-alpha`), preservando `CapyAI v0.3.1`, `CapyAgent v0.1.0`, `CapyLang v0.2.0`, `CapyBenchmark v0.0.13` e `capyos-base-v3-r2`. Inclui troca dinâmica de papel de parede (presets e imagem PNG/JPEG/BMP do VFS), largura `248 px` no menu de contexto **Águas do Brasil**, colheita imediata de processos órfãos ao fechar aplicativos ring-3, streaming PCM `CAPY_CAP_AUDIO_STREAM_PCM` (bit `13`), `SYS_SHM_CTL`/`SYS_IPC_CTL`, DNS `AAAA`, protótipos built-in ECMA-262, DevTools (`Console`/`Errors`/`Network`), VP9 Perfis 0–3, WebP animado e AV1 Fase 1–2 (`0 B` no kernel).
+
 **Release 0.16.1+20261221 (2026-12-21 — Renumeração alpha e estabilização):** atualiza os pins coordenados para `CapyUI v0.29.0-alpha` (mantendo a tag histórica `v2.29.0` imutável e compatibilidade retroativa das ABIs `capy-ui-widget v2.22` e `capy-ui-desktop-session v1`), `CapyBrowser v0.8.2` (`0.8.2-alpha`) e `CapyCodecs v0.2.2` (`0.2.2-alpha`), preservando `CapyAI v0.3.1`, `CapyAgent v0.1.0`, `CapyLang v0.2.0`, `CapyBenchmark v0.0.13` e `capyos-base-v3-r2`.
 
 **Checkpoint de estabilização pré-commit (2026-12-21 — 7 correções validadas):** mantém as ABIs (`capyos-base v3`, `capy-ui-widget v2.22`, `capy-ui-desktop-session v1`, `capy-browser-core v1`, `capy-js-dom-bridge v1`, `capy-codec-*`, `capy-ai-core v0`). Correções aplicadas e verificadas em host (`CapyUI validate` + `lint-desktop-session`, `CapyOS test` + `layout-audit --strict` + `version-audit` + `all64` + `iso-uefi`), QEMU 2 GiB/4 vCPUs/UEFI/E1000/HDA e boot descartável VMware 2 GiB/4 vCPUs/UEFI/E1000 (`boot_ok=True`, `7.59s`, `fault lines=0`; `shutdown-off` S5 ao vivo validado no QEMU com `rc=0`, VMware S5 interativo pendente de input na UI): (1) fallback automático do `CapyAI` para o planner nativo `capy-ai-core` quando `capyai_fg_infer()` falha; (2) serialização `g_poll_busy`/`g_dhcp_busy`, fallback `siaddr`, `net-mode dhcp` `6000 ms`, drenagem periódica RX (`E1000`) e GC de conexões `FIN_WAIT_1/2`/`CLOSING`/`LAST_ACK`/`TIME_WAIT` em `tcp_timer_tick()`; (3) `acpi_shutdown()`/`acpi_reboot()` com `cli`, `smp_halt_other_cpus()`, parsing `_S5_` (`SLP_TYPa`+`SLP_TYPb`), espera S5 e skip de portas `0x604`/`0xB004` em VMware; (4) menu de contexto **Águas do Brasil** (`204 px`, `r=12`, ícones vetoriais, `Noto Sans`); (5) buffer IRQ dedicado de áudio, fast-path `g_active_astreams`, redução de snapshots em IRQ e `quantum_ticks=4` para `audio-pump` (`hda.wav` `352341` frames / `48 kHz` / `peak=13301` com múltiplos apps); (6) preservação de pixels em `compositor_resize_window()` e reflow sem re-parse/re-fetch em `CAPY_GFX_EV_RESIZE`; (7) Dock com `DOCK_GAP=12`, `DOCK_DIVIDER_GAP=16`, `radius=140` e hover contínuo via `dock_hover_slot_at()`. Artefatos locais: `capyos64.bin` (`00f2fb01...`), `CAPYBRW.ELF` (`d25928b8...`, `LOAD RW` fim `0x014eed10 < 0x04000000`), `CapyOS-Installer-UEFI.iso` (`c404ffac...`, `37251` setores).
@@ -128,9 +130,9 @@ atualizador. A 0.11.1 reduz somente as copias musicais para Vorbis q0;
 taxa/duracao/estereo, WAVs originais e PCM do boot sao preservados. Nenhuma
 politica de tamanho, assinatura ou confianca foi relaxada.
 
-**Status:** autoritativo; **revisao atual:** 2026-12-21, CapyOS
-`0.16.1+20261221` (stable pré-1.0, Etapas 14–16 entregues e Etapa 16B ativa), com
-`CapyAgent 0.1.0`, `CapyUI 0.29.0-alpha`, `CapyBrowser 0.8.2`, `CapyCodecs 0.2.2`,
+**Status:** autoritativo; **revisao atual:** 2026-12-28, CapyOS
+`0.16.2+20261228` (stable pré-1.0, Etapas 14–16 entregues e Etapa 16B ativa), com
+`CapyAgent 0.1.0`, `CapyUI 0.29.1-alpha`, `CapyBrowser 0.8.3`, `CapyCodecs 0.2.3`,
 `CapyAI 0.3.1`, `CapyLang 0.2.0`, `CapyBenchmark 0.0.13` e `capyos-base-v3-r2`.
 **Sincronização:** acompanha a versão do CapyOS core em `VERSION.yaml` e `tools/scripts/release_siblings.env`.
 
@@ -284,11 +286,11 @@ política de instalação modular.
 
 | Repositório | Versão atual local | ABI declarada | Versão mínima compatível com CapyOS core | Versão máxima testada |
 |---|---|---|---|---|
-| `CapyOS` | `0.16.1+20261221` | `capyos-base` v3 + `capyos-package-apply` v1 + `capy-compositor-v2` + `sdk-capyos-v1` | — (autoritativo) | — |
+| `CapyOS` | `0.16.2+20261228` | `capyos-base` v3 + `capyos-package-apply` v1 + `capy-compositor-v2` + `sdk-capyos-v1` | — (autoritativo) | — |
 | `CapyAgent` | `0.1.0` | `capy-agent-component-index` v2; resolver publish-time SemVer/ABI/known-good e signer KAT externo | `0.1.0` | `0.1.0` |
-| `CapyBrowser` | `0.8.2` | `capy-browser-core` v1 (URL/HTML/CSS/layout/DL/forms/download/session + `CAPY_DL_VIDEO`) + `capy-js-dom-bridge` v1 (`CapyJS`); trilha aditiva v2+ 1.0 sem lógica site-specific | `0.8.2` | `0.8.2` |
-| `CapyCodecs` | `0.2.2` | `capy-codec-image` v2 (BMP/PNG/JPEG/QOI/ICO/GIF) + `capy-codec-audio` v1 (WAV/OGG-Vorbis) + `capy-codec-video` v1 (Y4M/MJPEG/AVI-MJPEG/GIF anim); trilha streaming fMP4/WebM 1.0 | `0.2.2` | `0.2.2` |
-| `CapyUI` | `0.29.0-alpha` | `capy-ui-widget` v2.22 + `capy-ui-desktop-session` v1 (`Águas do Brasil`, `Tier 1` Force-Quit/Containers) | `0.29.0-alpha` | `0.29.0-alpha` |
+| `CapyBrowser` | `0.8.3` | `capy-browser-core` v1 (URL/HTML5/CSS3/layout/DL/forms/download/session + `CAPY_DL_VIDEO` + DevTools) + `capy-js-dom-bridge` v1 (`CapyJS 2.0`); build desktop portátil sem lógica site-specific | `0.8.3` | `0.8.3` |
+| `CapyCodecs` | `0.2.3` | `capy-codec-image` v2 (BMP/PNG/JPEG/QOI/ICO/GIF/WebP anim) + `capy-codec-audio` v1 (WAV/OGG-Vorbis/FLAC/WebM-Vorbis) + `capy-codec-video` v1 (Y4M/MJPEG/AVI-MJPEG/GIF anim/fMP4/VP9 Perfis 0–3/AV1 Fase 1–2) | `0.2.3` | `0.2.3` |
+| `CapyUI` | `0.29.1-alpha` | `capy-ui-widget` v2.22 + `capy-ui-desktop-session` v1 (`Águas do Brasil`, papel de parede dinâmico, `Tier 1` Force-Quit/Containers e colheita limpa de apps) | `0.29.1-alpha` | `0.29.1-alpha` |
 | `CapyAI` | `0.3.1` | `capy-ai-core` artifact v0; FunctionGemma `selector-full-v2`, `TaskPlan v1` e pacote `org.capyos.ai.assistant` | `0.3.1` | `0.3.1` |
 | `CapyLang` | `0.2.0` | `capy-lang-host` v1 (VM C11 freestanding em container `Tier 2`, BLAKE3-128, 19 imports sandboxed e `--abi-version 1`) | `0.2.0` | `0.2.0` |
 | `CapyBenchmark` | `0.0.13` | `capy-benchmark-report` v1 com coletor nativo `capy_benchmark_collector` e baselines 1.0 | `0.0.13` | `0.0.13` |
@@ -318,7 +320,7 @@ instaláveis devem declarar `required_abis` por nome.
 | `capy-browser-core` | CapyBrowser | v1 + trilha aditiva v2+ (`0.8.0+`) | core portátil sem código site-specific (URL, HTML-to-text, HTML/CSS/layout/DL + `CAPY_DL_VIDEO`); v2+ adiciona HTML5 tree builder, CSS3 Flexbox/Grid/Vars, arenas `capy_mmap` e hooks de origem/clipboard/IME/MediaSource |
 | `capy-js-dom-bridge` | CapyBrowser | v1 (`0.7.0+`) | execução JS sandboxed sem syscalls diretas (`capy_page_render_with_js`, capability bitmask, budgets); evolução ES6+/TS-compat (`CapyJS 2.0`) e Web APIs produtivas na Etapa 16B |
 | `capy-ui-widget` | CapyUI | v2.22 (display-list schema v7; v1.x LTS preservado no sister) | Etapa 4/15 consome `CapyUI/src/widget/capy_display_list.h` via adapter CapyOS-side + compositor `capy-compositor-v2` |
-| `capy-ui-desktop-session` | CapyUI | v1 (`0.29.0-alpha`) | aceita via capypkg `org.capyos.ui.desktop-session`; `Águas do Brasil`, `Tier 1` Containers/Force-Quit e redirecionamento de input/clipboard/IME para janelas ring-3 |
+| `capy-ui-desktop-session` | CapyUI | v1 (`0.29.1-alpha`) | aceita via capypkg `org.capyos.ui.desktop-session`; `Águas do Brasil`, troca de papel de parede, `Tier 1` Containers/Force-Quit, colheita limpa de órfãos e redirecionamento de input/clipboard/IME para janelas ring-3 |
 | `capy-ai-core` | CapyAI | artifact v0 (`0.3.1`) | core/modelo reproduzível `selector-full-v2` + `TaskPlan v1` com entrega paralela dos 149 chunks; pacote `org.capyos.ai.assistant` |
 | `capy-lang-host` | CapyLang + CapyOS | v1 (`0.2.0`) | VM C11 freestanding integrada na Etapa 16 em containers `Tier 2` com `Snake`/`Asteroids` |
 | `capy-benchmark-report` | CapyBenchmark | v1 (`0.0.13`) | integrado na Etapa 16–17 com coletor nativo `capy_benchmark_collector` e baselines 1.0 |

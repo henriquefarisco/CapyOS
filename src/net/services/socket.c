@@ -8,13 +8,36 @@
 
 #define SOCKET_EPHEMERAL_PORT_MIN 49152u
 #define SOCKET_EPHEMERAL_PORT_COUNT 16384u
+#define SOCKET_MAX_TIMEOUT_MS 15000u
 
 extern uint64_t x64_timebase_now_us(void) __attribute__((weak));
+extern void task_yield(void) __attribute__((weak));
+
+static uint32_t socket_clamp_timeout_ms(uint32_t timeout_ms) {
+  if (timeout_ms == 0u || timeout_ms > SOCKET_MAX_TIMEOUT_MS) {
+    return SOCKET_MAX_TIMEOUT_MS;
+  }
+  return timeout_ms;
+}
+
+static void socket_wait_step(uint64_t step_us) {
+  if (task_yield) task_yield();
+  net_stack_delay_us(step_us);
+}
 
 static struct socket socket_table[SOCKET_MAX];
 static uint32_t g_sock_refs[SOCKET_MAX];
 static struct socket_stats sock_stats;
+struct socket_owner_override {
+  uint8_t used;
+  uint32_t owner_id;
+  uint32_t quota;
+};
+
 static uint32_t g_owner_quota = SOCKET_MAX_PER_OWNER;
+static uint32_t g_origin_quota = SOCKET_MAX_PER_ORIGIN;
+static uint32_t g_free_ram_pct = 100u;
+static struct socket_owner_override g_owner_overrides[SOCKET_OWNER_OVERRIDE_MAX];
 static int socket_initialized = 1;
 static uint16_t socket_next_ephemeral_port;
 
@@ -69,8 +92,9 @@ static uint16_t socket_allocate_ephemeral_port(void) {
 
 static int socket_wait_for_tcp_state(int conn_id, uint8_t target_state,
                                      uint32_t timeout_ms) {
+  uint32_t eff_ms = socket_clamp_timeout_ms(timeout_ms);
   uint64_t start_us = x64_timebase_now_us ? x64_timebase_now_us() : 0ULL;
-  uint64_t timeout_us = (uint64_t)timeout_ms * 1000ULL;
+  uint64_t timeout_us = (uint64_t)eff_ms * 1000ULL;
   uint64_t elapsed_us = 0ULL;
   uint32_t next_retransmit_at = TCP_RTO_INIT_MS;
   uint32_t retransmit_count = 0;
@@ -91,8 +115,10 @@ static int socket_wait_for_tcp_state(int conn_id, uint8_t target_state,
         state == TCP_STATE_TIME_WAIT) {
       return -1;
     }
-    uint64_t now_us = x64_timebase_now_us ? x64_timebase_now_us() : elapsed_us;
-    elapsed_us = x64_timebase_now_us ? (now_us - start_us) : elapsed_us;
+    uint64_t now_us = x64_timebase_now_us ? x64_timebase_now_us() : 0ULL;
+    if (x64_timebase_now_us && now_us > start_us) {
+      elapsed_us = now_us - start_us;
+    }
     uint32_t elapsed_ms = (uint32_t)(elapsed_us / 1000ULL);
     if (state == TCP_STATE_SYN_SENT && elapsed_ms >= next_retransmit_at &&
         retransmit_count < TCP_MAX_RETRIES) {
@@ -100,10 +126,10 @@ static int socket_wait_for_tcp_state(int conn_id, uint8_t target_state,
       retransmit_count++;
       next_retransmit_at = elapsed_ms + (TCP_RTO_INIT_MS << retransmit_count);
     }
-    if (elapsed_us > timeout_us) break;
+    if (elapsed_us >= timeout_us) break;
     uint64_t step_us = socket_backoff_us(empty_polls++);
-    net_stack_delay_us(step_us);
-    if (!x64_timebase_now_us) elapsed_us += step_us;
+    socket_wait_step(step_us);
+    if (!x64_timebase_now_us || now_us <= start_us) elapsed_us += step_us;
   }
   return -1;
 }
@@ -112,7 +138,10 @@ void socket_system_init(void) {
   socket_memset(socket_table, 0, sizeof(socket_table));
   socket_memset(g_sock_refs, 0, sizeof(g_sock_refs));
   socket_memset(&sock_stats, 0, sizeof(sock_stats));
+  socket_memset(g_owner_overrides, 0, sizeof(g_owner_overrides));
   g_owner_quota = SOCKET_MAX_PER_OWNER;
+  g_origin_quota = SOCKET_MAX_PER_ORIGIN;
+  g_free_ram_pct = 100u;
   socket_next_ephemeral_port = 0u;
   socket_initialized = 1;
 }
@@ -134,6 +163,41 @@ uint32_t socket_count_owned(uint32_t owner_id) {
   return n;
 }
 
+uint32_t socket_count_origin(uint32_t origin_hash) {
+  uint32_t n = 0u;
+  if (origin_hash == 0u) return 0u;
+  for (int i = 0; i < SOCKET_MAX; ++i) {
+    if (socket_table[i].state != SOCK_STATE_UNUSED &&
+        socket_table[i].origin_hash == origin_hash) {
+      n++;
+    }
+  }
+  return n;
+}
+
+uint32_t socket_origin_hash(const char *scheme, const char *host, uint16_t port) {
+  uint32_t h = 2166136261u;
+  const char *p;
+  if (!host || !host[0]) return 0u;
+  for (p = (scheme ? scheme : ""); *p; ++p) {
+    unsigned char c = (unsigned char)*p;
+    if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32u);
+    h ^= c;
+    h *= 16777619u;
+  }
+  h ^= (uint32_t)':'; h *= 16777619u;
+  for (p = host; *p; ++p) {
+    unsigned char c = (unsigned char)*p;
+    if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32u);
+    h ^= c;
+    h *= 16777619u;
+  }
+  h ^= (uint32_t)':'; h *= 16777619u;
+  h ^= (uint32_t)(port & 0xFFu); h *= 16777619u;
+  h ^= (uint32_t)((port >> 8) & 0xFFu); h *= 16777619u;
+  return h == 0u ? 1u : h;
+}
+
 void socket_set_owner_quota(uint32_t max_per_owner) {
   if (max_per_owner == 0u || max_per_owner > (uint32_t)(SOCKET_MAX - SOCKET_SYSTEM_RESERVE)) {
     g_owner_quota = SOCKET_MAX_PER_OWNER;
@@ -142,18 +206,101 @@ void socket_set_owner_quota(uint32_t max_per_owner) {
   g_owner_quota = max_per_owner;
 }
 
-int socket_create_owned(int domain, int type, int protocol, uint32_t owner_id) {
+void socket_set_owner_quota_override(uint32_t owner_id, uint32_t max_sockets) {
+  size_t i;
+  int free_idx = -1;
+  uint32_t cap = (uint32_t)(SOCKET_MAX - SOCKET_SYSTEM_RESERVE);
+  if (owner_id == 0u) return;
+  for (i = 0u; i < SOCKET_OWNER_OVERRIDE_MAX; ++i) {
+    if (g_owner_overrides[i].used && g_owner_overrides[i].owner_id == owner_id) {
+      if (max_sockets == 0u) {
+        g_owner_overrides[i].used = 0u;
+        g_owner_overrides[i].owner_id = 0u;
+        g_owner_overrides[i].quota = 0u;
+      } else {
+        g_owner_overrides[i].quota = max_sockets > cap ? cap : max_sockets;
+      }
+      return;
+    }
+    if (!g_owner_overrides[i].used && free_idx < 0) free_idx = (int)i;
+  }
+  if (max_sockets > 0u && free_idx >= 0) {
+    g_owner_overrides[free_idx].used = 1u;
+    g_owner_overrides[free_idx].owner_id = owner_id;
+    g_owner_overrides[free_idx].quota = max_sockets > cap ? cap : max_sockets;
+  }
+}
+
+void socket_set_origin_quota(uint32_t max_per_origin) {
+  uint32_t cap = (uint32_t)(SOCKET_MAX - SOCKET_SYSTEM_RESERVE);
+  if (max_per_origin == 0u || max_per_origin > cap) {
+    g_origin_quota = SOCKET_MAX_PER_ORIGIN;
+    return;
+  }
+  g_origin_quota = max_per_origin;
+}
+
+void socket_set_dynamic_pressure(uint32_t free_ram_pct) {
+  g_free_ram_pct = free_ram_pct > 100u ? 100u : free_ram_pct;
+}
+
+static uint32_t socket_apply_pressure(uint32_t base_quota) {
+  if (g_free_ram_pct < 10u) {
+    uint32_t q = base_quota / 4u;
+    return q < 2u ? 2u : q;
+  }
+  if (g_free_ram_pct < 25u) {
+    uint32_t q = base_quota / 2u;
+    return q < 2u ? 2u : q;
+  }
+  return base_quota;
+}
+
+uint32_t socket_effective_owner_quota(uint32_t owner_id) {
+  uint32_t base = g_owner_quota;
+  if (owner_id == 0u) return SOCKET_MAX;
+  for (size_t i = 0u; i < SOCKET_OWNER_OVERRIDE_MAX; ++i) {
+    if (g_owner_overrides[i].used && g_owner_overrides[i].owner_id == owner_id) {
+      base = g_owner_overrides[i].quota;
+      break;
+    }
+  }
+  return socket_apply_pressure(base);
+}
+
+uint32_t socket_effective_origin_quota(void) {
+  return socket_apply_pressure(g_origin_quota);
+}
+
+int socket_connect_set_origin(int fd, uint32_t origin_hash) {
+  struct socket *s = socket_get(fd);
+  if (!s) return -1;
+  if (origin_hash != 0u && s->origin_hash != origin_hash && s->owner_id != 0u) {
+    if (socket_count_origin(origin_hash) >= socket_effective_origin_quota())
+      return -1;
+  }
+  s->origin_hash = origin_hash;
+  return 0;
+}
+
+int socket_create_owned_origin(int domain, int type, int protocol,
+                               uint32_t owner_id, uint32_t origin_hash) {
   if (!socket_initialized) return -1;
   if (owner_id != 0u) {
-    uint32_t active = 0u, owned = 0u;
+    uint32_t active = 0u, owned = 0u, orig = 0u;
+    uint32_t eff_owner = socket_effective_owner_quota(owner_id);
+    uint32_t eff_origin = socket_effective_origin_quota();
     for (int i = 0; i < SOCKET_MAX; ++i) {
       if (socket_table[i].state != SOCK_STATE_UNUSED) {
         active++;
         if (socket_table[i].owner_id == owner_id) owned++;
+        if (origin_hash != 0u && socket_table[i].origin_hash == origin_hash)
+          orig++;
       }
     }
     if (active >= (uint32_t)SOCKET_MAX - SOCKET_SYSTEM_RESERVE) return -1;
-    if (owned >= g_owner_quota) return -1;
+    if (owned >= eff_owner) return -1;
+    if (origin_hash != 0u && orig >= eff_origin) return -1;
   }
   for (int i = 0; i < SOCKET_MAX; i++) {
     if (socket_table[i].state == SOCK_STATE_UNUSED) {
@@ -167,6 +314,7 @@ int socket_create_owned(int domain, int type, int protocol, uint32_t owner_id) {
       s->state = SOCK_STATE_CREATED;
       s->timeout_ms = 5000;
       s->owner_id = owner_id;
+      s->origin_hash = origin_hash;
       s->recv_buf = (uint8_t *)kmalloc(SOCKET_BUF_SIZE);
       s->send_buf = (uint8_t *)kmalloc(SOCKET_BUF_SIZE);
       s->recv_cap = s->recv_buf ? SOCKET_BUF_SIZE : 0;
@@ -177,6 +325,10 @@ int socket_create_owned(int domain, int type, int protocol, uint32_t owner_id) {
     }
   }
   return -1;
+}
+
+int socket_create_owned(int domain, int type, int protocol, uint32_t owner_id) {
+  return socket_create_owned_origin(domain, type, protocol, owner_id, 0u);
 }
 
 int socket_create(int domain, int type, int protocol) {
@@ -378,8 +530,9 @@ int socket_recv(int fd, void *buf, size_t len, int flags) {
       if (r > 0) sock_stats.bytes_received += (uint64_t)r;
       return r;
     }
+    uint32_t eff_ms = socket_clamp_timeout_ms(s->timeout_ms);
     uint64_t start_us = x64_timebase_now_us ? x64_timebase_now_us() : 0ULL;
-    uint64_t timeout_us = (uint64_t)s->timeout_ms * 1000ULL;
+    uint64_t timeout_us = (uint64_t)eff_ms * 1000ULL;
     uint64_t elapsed_us = 0ULL;
     uint64_t next_reack_us = 250000ULL;
     uint32_t empty_polls = 0u;
@@ -406,17 +559,18 @@ int socket_recv(int fd, void *buf, size_t len, int flags) {
         if (tcp_available(conn) > 0u) continue;
       }
       if (empty_polls == 0u) tcp_flush_acks();
-      if (x64_timebase_now_us) {
-        elapsed_us = x64_timebase_now_us() - start_us;
+      uint64_t now_us = x64_timebase_now_us ? x64_timebase_now_us() : 0ULL;
+      if (x64_timebase_now_us && now_us > start_us) {
+        elapsed_us = now_us - start_us;
       }
       if (state == TCP_STATE_ESTABLISHED && elapsed_us >= next_reack_us) {
         (void)tcp_send_window_ack(conn);
         next_reack_us = elapsed_us + 250000ULL;
       }
-      if (elapsed_us > timeout_us) break;
+      if (elapsed_us >= timeout_us) break;
       uint64_t step_us = socket_backoff_us(empty_polls++);
-      net_stack_delay_us(step_us);
-      if (!x64_timebase_now_us) elapsed_us += step_us;
+      socket_wait_step(step_us);
+      if (!x64_timebase_now_us || now_us <= start_us) elapsed_us += step_us;
     }
     s->error = -1;
     return -1;
@@ -497,7 +651,8 @@ int socket_setsockopt(int fd, int level, int optname, const void *optval,
   (void)level;
   if ((optname == SO_RCVTIMEO || optname == SO_SNDTIMEO) &&
       optlen >= sizeof(uint32_t)) {
-    s->timeout_ms = *(const uint32_t *)optval;
+    uint32_t req_ms = *(const uint32_t *)optval;
+    s->timeout_ms = req_ms > SOCKET_MAX_TIMEOUT_MS ? SOCKET_MAX_TIMEOUT_MS : req_ms;
     return 0;
   }
   return -1;
@@ -563,8 +718,9 @@ int socket_poll_ready(int fd, int events, uint32_t timeout_ms) {
   struct socket *s = socket_get(fd);
   if (!s) return -1;
   (void)events;
+  uint32_t eff_ms = timeout_ms > SOCKET_MAX_TIMEOUT_MS ? SOCKET_MAX_TIMEOUT_MS : timeout_ms;
   uint64_t start_us = x64_timebase_now_us ? x64_timebase_now_us() : 0ULL;
-  uint64_t timeout_us = (uint64_t)timeout_ms * 1000ULL;
+  uint64_t timeout_us = (uint64_t)eff_ms * 1000ULL;
   uint64_t elapsed_us = 0ULL;
   uint32_t empty_polls = 0u;
   for (;;) {
@@ -579,13 +735,14 @@ int socket_poll_ready(int fd, int events, uint32_t timeout_ms) {
     } else if (s->recv_len > 0) {
       return 1;
     }
-    if (x64_timebase_now_us) {
-      elapsed_us = x64_timebase_now_us() - start_us;
+    uint64_t now_us = x64_timebase_now_us ? x64_timebase_now_us() : 0ULL;
+    if (x64_timebase_now_us && now_us > start_us) {
+      elapsed_us = now_us - start_us;
     }
     if (elapsed_us >= timeout_us) break;
     uint64_t step_us = socket_backoff_us(empty_polls++);
-    net_stack_delay_us(step_us);
-    if (!x64_timebase_now_us) elapsed_us += step_us;
+    socket_wait_step(step_us);
+    if (!x64_timebase_now_us || now_us <= start_us) elapsed_us += step_us;
   }
   return 0;
 }

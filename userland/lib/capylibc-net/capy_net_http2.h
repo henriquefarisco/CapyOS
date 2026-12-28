@@ -20,7 +20,9 @@
 #define CAPY_H2_DYNAMIC_MAX_BYTES 4096u
 #define CAPY_H2_MAX_HEADERS       32u
 #define CAPY_H2_NAME_MAX          64u
-#define CAPY_H2_VAL_MAX           256u
+#define CAPY_H2_VAL_MAX           512u
+#define CAPY_H2_DYN_MAX_ENTRIES   64u
+#define CAPY_H2_SET_HEADER_TABLE  0x1u
 
 #define CAPY_H2_FRAME_DATA          0x0u
 #define CAPY_H2_FRAME_HEADERS       0x1u
@@ -37,7 +39,6 @@
 #define CAPY_H2_FLAG_END_HEADERS    0x04u
 #define CAPY_H2_FLAG_PADDED         0x08u
 
-#define CAPY_H2_SET_HEADER_TABLE    0x1u
 #define CAPY_H2_SET_ENABLE_PUSH     0x2u
 #define CAPY_H2_SET_MAX_STREAMS     0x3u
 #define CAPY_H2_SET_INITIAL_WIN     0x4u
@@ -67,6 +68,30 @@ struct capy_h2_conn_state {
 };
 
 void capy_h2_conn_init(struct capy_h2_conn_state *st);
+
+/* Diagnostic bitmask / last failure code for HTTP/2 client & transport. */
+enum capy_h2_diag_code {
+  CAPY_H2_DIAG_NONE = 0,
+  CAPY_H2_DIAG_IO_READ,
+  CAPY_H2_DIAG_IO_WRITE,
+  CAPY_H2_DIAG_FRAME_LEN,
+  CAPY_H2_DIAG_SETTINGS,
+  CAPY_H2_DIAG_CONT_STATE,
+  CAPY_H2_DIAG_HDR_BLOCK_OVF,
+  CAPY_H2_DIAG_HPACK_DECODE,
+  CAPY_H2_DIAG_HPACK_STR,
+  CAPY_H2_DIAG_HPACK_DYN_SZ,
+  CAPY_H2_DIAG_HPACK_IDX,
+  CAPY_H2_DIAG_STATUS,
+  CAPY_H2_DIAG_RST_STREAM,
+  CAPY_H2_DIAG_GOAWAY,
+  CAPY_H2_DIAG_FALLBACK_H1,
+  CAPY_H2_DIAG_PADDING,
+  CAPY_H2_DIAG_CL_MISMATCH
+};
+const char *capy_h2_diag_name(int code);
+void capy_h2_set_last_diag(int code, uint8_t frame_type, uint32_t detail);
+int capy_h2_last_diag(uint8_t *out_frame_type, uint32_t *out_detail);
 
 /* Encode/decode 9-byte HTTP/2 frame header. Decode rejects length > max_frame. */
 int capy_h2_encode_frame_hdr(const struct capy_h2_frame_hdr *h,
@@ -109,10 +134,12 @@ int capy_h2_build_preface_and_settings(uint8_t *out, size_t out_cap,
 int capy_hpack_encode_headers(const struct capy_h2_header *hdrs, size_t count,
                               uint8_t *out, size_t out_cap, size_t *out_len);
 
-#define CAPY_H2_DYN_MAX_ENTRIES 32u
+/* #define removed duplicate below */
 
 struct capy_hpack_dyn {
   struct capy_h2_header entries[CAPY_H2_DYN_MAX_ENTRIES];
+  uint16_t entry_bytes[CAPY_H2_DYN_MAX_ENTRIES]; /* true RFC 7541 §4.1 size */
+  uint8_t entry_trunc[CAPY_H2_DYN_MAX_ENTRIES];  /* 1 if name/val > storage cap */
   size_t count;
   size_t bytes;
   size_t max_bytes;

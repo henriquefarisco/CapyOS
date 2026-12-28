@@ -1,4 +1,5 @@
 #include "internal/input_runtime_internal.h"
+#include "drivers/input/keyboard_csi.h"
 
 static int emit_csi_tail(struct x64_input_runtime *runtime, const char *tail,
                          uint8_t len, char *out_char) {
@@ -96,7 +97,7 @@ static char translate_ctrl_combo(uint8_t sc) {
 static int handle_raw_scancode(struct x64_input_runtime *runtime, uint8_t sc,
                                int was_extended, int key_break,
                                char *out_char) {
-  if (sc == 0x2A || (!was_extended && sc == 0x36)) {
+  if (!was_extended && (sc == 0x2A || sc == 0x36)) {
     runtime->shift_active = key_break ? 0 : 1;
     return -1;
   }
@@ -123,6 +124,28 @@ static int handle_raw_scancode(struct x64_input_runtime *runtime, uint8_t sc,
   if (key_break) return -1;
   if (emit_force_quit_key(runtime, sc, was_extended, out_char)) return 1;
   if (emit_tty_fallback_key(runtime, sc, was_extended, out_char)) return 1;
+  if (!was_extended && sc == 0x45u) {
+    runtime->keypad_navigation ^= 1;
+    return -1;
+  }
+  if (!was_extended && ((sc >= 0x3Bu && sc <= 0x44u) ||
+                        sc == 0x57u || sc == 0x58u)) {
+    if (runtime->ctrl_active || runtime->alt_active || runtime->altgr_active ||
+        runtime->super_active || runtime->shift_active) return -1;
+    unsigned index = sc >= 0x57u ? sc - 0x57u + 10u : sc - 0x3Bu;
+    return emit_csi_tail(runtime, keyboard_function_tail(index), 4u, out_char);
+  }
+  if (was_extended && sc == 0x73u) { *out_char = '/'; return 1; }
+  if (!was_extended && sc == 0x37u) { *out_char = '*'; return 1; }
+  if (!was_extended && sc >= 0x47u && sc <= 0x53u) {
+    if (sc != 0x4Au && sc != 0x4Eu &&
+        (runtime->keypad_navigation != !!runtime->shift_active))
+      return emit_extended_escape(runtime, sc, out_char) ? 1 : -1;
+    *out_char = "789-456+1230."[sc - 0x47u];
+    if (sc == 0x53u && keyboard_current_layout() && keyboard_current_layout()[0] == 'b')
+      *out_char = ',';
+    return 1;
+  }
   if (!was_extended && sc == 0x01u) {
     *out_char = 0x1B;
     return 1;
@@ -202,6 +225,11 @@ int x64_input_poll_char(struct x64_input_runtime *runtime, char *out_char) {
             x64_input_note_backend(runtime, backend);
             return 1;
           }
+          if (efi_sc >= 0x0Bu && efi_sc <= 0x16u) {
+            x64_input_note_backend(runtime, backend);
+            return emit_csi_tail(runtime, keyboard_function_tail(efi_sc - 0x0Bu),
+                                 4u, out_char);
+          }
           if (efi_sc == 0x17u) {
             *out_char = 0x1B;
             x64_input_note_backend(runtime, backend);
@@ -242,6 +270,9 @@ int x64_input_poll_char(struct x64_input_runtime *runtime, char *out_char) {
     case X64_INPUT_BACKEND_PS2:
       if (runtime->has_ps2 && ps2_poll_scancode(&sc)) {
         int was_extended = 0;
+        /* Pause is E1 1D 45 E1 9D C5, not Ctrl + Num Lock. */
+        if (runtime->pause_remaining) { --runtime->pause_remaining; break; }
+        if (sc == 0xE1u) { runtime->pause_remaining = 5; break; }
         if (!decode_prefixed_scancode(&runtime->ps2_extended_prefix, sc, &sc,
                                       &key_break)) {
           break;

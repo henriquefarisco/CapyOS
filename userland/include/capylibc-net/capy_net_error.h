@@ -21,7 +21,8 @@ typedef enum {
   CAPY_NET_EBUF          = -7,
   CAPY_NET_EDNS          = -8,
   CAPY_NET_EHTTP         = -9,
-  CAPY_NET_EUNSUPPORTED  = -10
+  CAPY_NET_EUNSUPPORTED  = -10,
+  CAPY_NET_EABORTED      = -11
 } capy_net_err_t;
 
 capy_net_err_t capy_net_last_error(void);

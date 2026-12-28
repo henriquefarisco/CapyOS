@@ -2,6 +2,7 @@
 
 #include "net/dhcp_options.h"
 #include "net/dns.h"
+#include "net/ipv6_addr.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -262,19 +263,21 @@ int net_dhcp_send_message(struct net_dhcp_state *state,
                    sizeof(struct net_udp_hdr) + NET_DHCP_MIN_MESSAGE_SIZE);
 }
 
-int net_dns_send_query(struct net_dns_state *state,
-                       const struct net_ipv4_config *ipv4,
-                       const char *hostname,
-                       net_service_send_ipv4_fn send_ipv4) {
+int net_dns_send_query_type(struct net_dns_state *state,
+                            const struct net_ipv4_config *ipv4,
+                            const char *hostname, uint16_t qtype,
+                            net_service_send_ipv4_fn send_ipv4) {
   uint8_t udp_payload[sizeof(struct net_udp_hdr) + 300u];
   struct net_udp_hdr *udp = (struct net_udp_hdr *)udp_payload;
   uint8_t *dns_msg = udp_payload + sizeof(struct net_udp_hdr);
   size_t dns_len = 0;
   size_t name_len = 0;
 
-  if (!state || !ipv4 || !hostname || !send_ipv4 || ipv4->dns == 0u) {
+  if (!state || !ipv4 || !hostname || !send_ipv4 || ipv4->dns == 0u ||
+      (qtype != 0x0001u && qtype != NET_DNS_TYPE_AAAA)) {
     return -1;
   }
+  state->query_type = qtype;
 
   services_mem_zero(udp_payload, sizeof(udp_payload));
   dns_msg[0] = (uint8_t)((state->query_id >> 8) & 0xFFu);
@@ -291,8 +294,8 @@ int net_dns_send_query(struct net_dns_state *state,
     return -1;
   }
   dns_len = 12u + name_len;
-  dns_msg[dns_len++] = 0x00u;
-  dns_msg[dns_len++] = 0x01u;
+  dns_msg[dns_len++] = (uint8_t)((qtype >> 8) & 0xFFu);
+  dns_msg[dns_len++] = (uint8_t)(qtype & 0xFFu);
   dns_msg[dns_len++] = 0x00u;
   dns_msg[dns_len++] = 0x01u;
 
@@ -307,6 +310,13 @@ int net_dns_send_query(struct net_dns_state *state,
                    sizeof(struct net_udp_hdr) + dns_len);
 }
 
+int net_dns_send_query(struct net_dns_state *state,
+                       const struct net_ipv4_config *ipv4,
+                       const char *hostname,
+                       net_service_send_ipv4_fn send_ipv4) {
+  return net_dns_send_query_type(state, ipv4, hostname, 0x0001u, send_ipv4);
+}
+
 int net_dns_handle(struct net_dns_state *state, const uint8_t *payload,
                    size_t len) {
   if (!state || !payload || !state->waiting_reply || len < 12u) {
@@ -315,11 +325,21 @@ int net_dns_handle(struct net_dns_state *state, const uint8_t *payload,
   if (read_be16(payload) != state->query_id) {
     return 0;
   }
-  if (net_dns_parse_first_a(payload, len, state->query_id,
-                            &state->answer_ip, &state->answer_ttl) == 0) {
+  if (state->query_type == NET_DNS_TYPE_AAAA) {
+    struct capy_in6_addr a6;
+    if (net_dns_parse_first_aaaa(payload, len, state->query_id,
+                                 &a6, &state->answer_ttl) == 0) {
+      services_mem_copy(state->answer_ip6, a6.s6_addr, 16u);
+      state->response_ready = 1;
+      return 0;
+    }
+  } else if (net_dns_parse_first_a(payload, len, state->query_id,
+                                   &state->answer_ip, &state->answer_ttl) == 0) {
     state->response_ready = 1;
-  } else if (net_dns_parse_negative_ttl(payload, len, state->query_id,
-                                        &state->answer_negative_ttl) == 0) {
+    return 0;
+  }
+  if (net_dns_parse_negative_ttl(payload, len, state->query_id,
+                                 &state->answer_negative_ttl) == 0) {
     state->response_is_negative = 1;
     state->response_ready = 1;
   } else {

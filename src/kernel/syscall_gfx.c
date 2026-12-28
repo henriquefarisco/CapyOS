@@ -26,6 +26,7 @@
 #include "kernel/syscall.h"
 #include "kernel/container.h"
 #include "kernel/process.h"
+#include "memory/vmm.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -35,11 +36,20 @@
  * kept as a local define to avoid pulling the compositor header into the
  * host-testable handler TU. */
 #define GFX_MAX_HANDLES 32u
+#define GFX_USER_TOP_LIMIT 0x0000800000000000ULL
+
+static int gfx_user_ptr_ok(uint64_t addr, uint64_t bytes) {
+  if (addr == 0u || addr >= GFX_USER_TOP_LIMIT) return 0;
+  if (bytes > (GFX_USER_TOP_LIMIT - addr)) return 0;
+  return 1;
+}
 
 struct gfx_handle {
   int in_use;
   uint32_t owner_pid;
   int32_t backend_id;
+  uint32_t last_backend_w;
+  uint32_t last_backend_h;
   struct capy_surface_slot surf;
 };
 
@@ -85,16 +95,36 @@ static void gfx_surf_mark_dirty(struct capy_surface_slot *s, int started,
     } else {
       uint32_t x0 = s->damage_x < cx ? s->damage_x : cx;
       uint32_t y0 = s->damage_y < cy ? s->damage_y : cy;
-      uint32_t x1a = s->damage_x + s->damage_w, x1b = cx + cw;
-      uint32_t y1a = s->damage_y + s->damage_h, y1b = cy + ch;
-      uint32_t x1 = x1a > x1b ? x1a : x1b;
-      uint32_t y1 = y1a > y1b ? y1a : y1b;
+      uint64_t x1a = (uint64_t)s->damage_x + (uint64_t)s->damage_w;
+      uint64_t x1b = (uint64_t)cx + (uint64_t)cw;
+      uint64_t y1a = (uint64_t)s->damage_y + (uint64_t)s->damage_h;
+      uint64_t y1b = (uint64_t)cy + (uint64_t)ch;
+      uint64_t x1 = x1a > x1b ? x1a : x1b;
+      uint64_t y1 = y1a > y1b ? y1a : y1b;
+      if (x1 > s->width) x1 = s->width;
+      if (y1 > s->height) y1 = s->height;
       s->damage_x = x0; s->damage_y = y0;
-      s->damage_w = x1 - x0; s->damage_h = y1 - y0;
+      s->damage_w = (x1 > x0) ? (uint32_t)(x1 - x0) : 0u;
+      s->damage_h = (y1 > y0) ? (uint32_t)(y1 - y0) : 0u;
     }
     s->generation++;
     if (s->generation == 0u) s->generation = 1u;
   }
+}
+
+static int gfx_surf_sync_dims(struct gfx_handle *h) {
+  uint32_t bw = 0u, bh = 0u;
+  if (!h || !g_ops || !g_ops->surface_info) return 0;
+  if (g_ops->surface_info(h->backend_id, &bw, &bh) != 0) return -1;
+  if (bw == 0u || bh == 0u || bw > CAPY_GFX_MAX_DIM || bh > CAPY_GFX_MAX_DIM)
+    return -1;
+  if (h->last_backend_w != 0u && h->last_backend_h != 0u &&
+      (bw != h->last_backend_w || bh != h->last_backend_h)) {
+    if (capy_surf_resize_reset(&h->surf, bw, bh, bw * 4u) != 0) return -1;
+  }
+  h->last_backend_w = bw;
+  h->last_backend_h = bh;
+  return 0;
 }
 
 /* ---- handle table helpers ------------------------------------------------ */
@@ -105,6 +135,8 @@ void syscall_gfx_reset(void) {
     g_handles[i].in_use = 0;
     g_handles[i].owner_pid = 0u;
     g_handles[i].backend_id = 0;
+    g_handles[i].last_backend_w = 0u;
+    g_handles[i].last_backend_h = 0u;
     gfx_surf_zero(&g_handles[i].surf);
   }
 }
@@ -170,18 +202,38 @@ static void gfx_event_clear(struct capy_gfx_event *ev) {
 /* Copy/sanitize a user title into a bounded kernel buffer. NUL-terminated;
  * control bytes are replaced so a hostile title cannot inject terminal escapes
  * into kernel logs / the title bar. A NULL user title yields an empty string
- * (the backend then picks its default). */
-static void gfx_copy_title(const char *user_title, char *dst, size_t cap) {
+ * (the backend then picks its default). Validates non-NULL user pointers
+ * byte-by-byte so unmapped/non-canonical pages fail closed without crossing
+ * past the NUL terminator. */
+static int gfx_copy_title(const struct process *proc, const char *user_title,
+                          char *dst, size_t cap) {
   size_t i = 0u;
-  if (cap == 0u) return;
+  if (cap == 0u) return -1;
   if (user_title != NULL) {
+    uint64_t base = (uint64_t)(uintptr_t)user_title;
     for (i = 0u; i + 1u < cap; ++i) {
-      char c = user_title[i];
+      uint64_t addr = base + (uint64_t)i;
+      char c;
+      if (!gfx_user_ptr_ok(addr, 1u)) {
+        dst[0] = '\0';
+        return -1;
+      }
+#ifndef UNIT_TEST
+      if (!proc || !proc->address_space ||
+          !vmm_user_range_accessible(proc->address_space, addr, 1u, 0)) {
+        dst[0] = '\0';
+        return -1;
+      }
+#else
+      (void)proc;
+#endif
+      c = user_title[i];
       if (c == '\0') break;
       dst[i] = ((unsigned char)c < 0x20u || (unsigned char)c == 0x7Fu) ? '?' : c;
     }
   }
   dst[i] = '\0';
+  return 0;
 }
 
 /* ---- handlers ------------------------------------------------------------ */
@@ -214,13 +266,19 @@ int64_t sys_window_create(struct syscall_frame *f) {
   }
   if (i == GFX_MAX_HANDLES) return -1; /* table full */
 
-  gfx_copy_title(user_title, title, sizeof(title));
+  if (gfx_copy_title(proc, user_title, title, sizeof(title)) != 0) return -1;
   backend_id = g_ops->win_create(title, w, h, pid);
   if (backend_id <= 0) return -1; /* backend refused; slot untouched */
 
   g_handles[i].in_use = 1;
   g_handles[i].owner_pid = pid;
   g_handles[i].backend_id = backend_id;
+  g_handles[i].last_backend_w = 0u;
+  g_handles[i].last_backend_h = 0u;
+  if (g_ops->surface_info) {
+    (void)g_ops->surface_info(backend_id, &g_handles[i].last_backend_w,
+                              &g_handles[i].last_backend_h);
+  }
   gfx_surf_zero(&g_handles[i].surf);
   (void)capy_surf_resize_reset(&g_handles[i].surf, w, h, w * 4u);
   container_set_window_count(pid, owned + 1u);
@@ -251,6 +309,7 @@ int64_t sys_surface_fill(struct syscall_frame *f) {
     struct capy_surface_slot *s = &g_handles[idx].surf;
     int started = 0, rc;
     if (s->state == CAPY_SURF_DISPLAYING) return -1;
+    if (gfx_surf_sync_dims(&g_handles[idx]) != 0) return -1;
     if (s->state == CAPY_SURF_FREE) {
       if (capy_surf_begin_write(s, s->width, s->height, s->stride) != 0)
         return -1;
@@ -274,7 +333,7 @@ int64_t sys_surface_blit(struct syscall_frame *f) {
   uint32_t dx = (uint32_t)f->r8;
   uint32_t dy = (uint32_t)f->r9;
   uint32_t pid = gfx_current_pid();
-  uint64_t pixels;
+  uint64_t pixels, byte_len;
   int idx;
 
   if (pid == 0u) return -1;
@@ -286,11 +345,26 @@ int64_t sys_surface_blit(struct syscall_frame *f) {
   if (dx > CAPY_GFX_MAX_DIM || dy > CAPY_GFX_MAX_DIM) return -1;
   pixels = (uint64_t)sw * (uint64_t)sh;
   if (pixels > (uint64_t)CAPY_GFX_BLIT_MAX_PIXELS) return -1;
+  if (pixels > UINT64_MAX / (uint64_t)sizeof(uint32_t)) return -1;
+  byte_len = pixels * (uint64_t)sizeof(uint32_t);
+  if (!gfx_user_ptr_ok((uint64_t)(uintptr_t)src, byte_len)) return -1;
+#ifndef UNIT_TEST
+  {
+    struct process *proc = process_current();
+    if (!proc || !proc->address_space ||
+        !vmm_user_range_accessible(proc->address_space,
+                                   (uint64_t)(uintptr_t)src,
+                                   (size_t)byte_len, 0)) {
+      return -1;
+    }
+  }
+#endif
   if (g_ops == NULL || g_ops->surface_blit == NULL) return -1;
   {
     struct capy_surface_slot *s = &g_handles[idx].surf;
     int started = 0, rc;
     if (s->state == CAPY_SURF_DISPLAYING) return -1;
+    if (gfx_surf_sync_dims(&g_handles[idx]) != 0) return -1;
     if (s->state == CAPY_SURF_FREE) {
       if (capy_surf_begin_write(s, s->width, s->height, s->stride) != 0)
         return -1;
@@ -318,12 +392,32 @@ int64_t sys_window_poll_event(struct syscall_frame *f) {
   idx = gfx_resolve_owned(handle, pid);
   if (idx < 0) return -1;
   if (user_out == NULL) return -1;
+  if (!gfx_user_ptr_ok((uint64_t)(uintptr_t)user_out, (uint64_t)sizeof(*user_out))) {
+    return -1;
+  }
+#ifndef UNIT_TEST
+  {
+    struct process *proc = process_current();
+    if (!proc || !proc->address_space ||
+        !vmm_prepare_user_write((uint64_t)(uintptr_t)user_out,
+                                sizeof(*user_out))) {
+      return -1;
+    }
+  }
+#endif
   if (g_ops == NULL || g_ops->poll_event == NULL) return -1;
 
   container_record_heartbeat(pid, gfx_tick_now());
   gfx_event_clear(&ev);
   r = g_ops->poll_event(g_handles[idx].backend_id, &ev);
   if (r == 1) {
+    if (ev.kind == CAPY_GFX_EV_RESIZE && ev.x > 0 && ev.y > 0 &&
+        (uint32_t)ev.x <= CAPY_GFX_MAX_DIM &&
+        (uint32_t)ev.y <= CAPY_GFX_MAX_DIM &&
+        g_handles[idx].surf.state != CAPY_SURF_DISPLAYING) {
+      uint32_t nw = (uint32_t)ev.x, nh = (uint32_t)ev.y;
+      (void)capy_surf_resize_reset(&g_handles[idx].surf, nw, nh, nw * 4u);
+    }
     *user_out = ev; /* CR3 is the caller's; direct copy is sound */
     return 1;
   }
@@ -364,6 +458,7 @@ int64_t sys_window_destroy(struct syscall_frame *f) {
   if (pid == 0u) return -1;
   idx = gfx_resolve_owned(handle, pid);
   if (idx < 0) return -1;
+  if (g_handles[idx].surf.state == CAPY_SURF_DISPLAYING) return -1;
   if (g_ops != NULL && g_ops->win_destroy != NULL)
     g_ops->win_destroy(g_handles[idx].backend_id);
   g_handles[idx].in_use = 0;

@@ -36,7 +36,7 @@ struct system_settings {
      * editando /system/config.ini). Vazio (== '\0') reverte ao
      * default em runtime. */
     char browser_homepage[SYSTEM_BROWSER_HOMEPAGE_MAX];
-    char wallpaper[16];
+    char wallpaper[128];
     uint32_t accent_color;
     uint8_t reduce_transparency;
     uint8_t reduce_motion;

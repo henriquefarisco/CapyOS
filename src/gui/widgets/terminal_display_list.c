@@ -3,6 +3,7 @@
 
 #if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
 #include "capy_display_list.h"
+#include "internal/terminal_mono.h"
 #include "util/kstring.h"
 
 #define TERMINAL_DL_FRAME_COUNT 2u
@@ -97,7 +98,7 @@ static int terminal_dl_emit_text_span(struct capy_display_list *dl,
                                       uint32_t len,
                                       uint32_t color,
                                       uint32_t glyph_width,
-                                      uint32_t glyph_height) {
+                                      uint32_t glyph_height, int smooth) {
   struct capy_dl_cmd *cmd;
   uint16_t text_offset = 0u;
   uint16_t text_len = 0u;
@@ -113,7 +114,8 @@ static int terminal_dl_emit_text_span(struct capy_display_list *dl,
   cmd->color = color;
   cmd->text_offset = text_offset;
   cmd->text_len = text_len;
-  cmd->font_size = 16u;
+  if (smooth && glyph_width == 8u && glyph_height == 16u)
+    cmd->font_id = TERMINAL_MONO_ID;
   return 0;
 }
 
@@ -170,7 +172,7 @@ static int terminal_dl_emit_text_run(struct capy_display_list *dl,
                                     len,
                                     fg,
                                     glyph_width,
-                                    glyph_height);
+                                    glyph_height, term->window->glass_style != 0u);
 }
 
 static int terminal_emit_display_list(void *producer, struct capy_display_list *out) {

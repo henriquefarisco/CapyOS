@@ -33,6 +33,17 @@
 
 struct sockaddr_in;
 
+#define CAPY_AF_INET6      10
+#define CAPY_DNS_FLAG_AAAA 1
+
+struct capy_sockaddr_in6 {
+  uint16_t sin6_family;
+  uint16_t sin6_port;
+  uint32_t sin6_flowinfo;
+  uint8_t  sin6_addr[16];
+  uint32_t sin6_scope_id;
+};
+
 struct syscall_net_ops {
   int (*sock_create)(int domain, int type, int protocol);
   int (*sock_bind)(int kernel_fd, const struct sockaddr_in *addr);
@@ -48,6 +59,10 @@ struct syscall_net_ops {
    * NULL is permitted in the ops slot for tests that don't care
    * about resolution; in that case sys_dns_resolve returns -1. */
   int (*dns_resolve)(const char *name, uint32_t *out_ip);
+  /* Wave 16: optional trailing IPv6 hooks (NULL keeps AF_INET6 fail-closed). */
+  int (*sock_bind6)(int kernel_fd, const struct capy_sockaddr_in6 *addr);
+  int (*sock_connect6)(int kernel_fd, const struct capy_sockaddr_in6 *addr);
+  int (*dns_resolve6)(const char *name, uint8_t out_ip6[16]);
 };
 
 /* Install a vtable. Passing NULL clears the registration so a fresh

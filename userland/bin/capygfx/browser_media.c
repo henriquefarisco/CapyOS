@@ -1,11 +1,20 @@
 /* Production progressive rich-media cache (CSS, images, video/audio coord). */
 #include "browser_media_internal.h"
+#include "browser_media_mse.h"
 #include "browser_svg.h"
+#if defined(CAPYOS_HAVE_CAPYCODECS_FLAC) || \
+    defined(CAPYOS_HAVE_CAPYCODECS_WEBM_VORBIS)
+#include "browser_media_audio.h"
+#endif
+#ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
+#include "capy_video.h"
+#endif
 
 #if MEDIA_HOST_BUILD
 #include <stdlib.h>
 #else
 #include <capylibc/capylibc.h>
+#include <capylibc-net/capy_net_error.h>
 #endif
 
 #ifdef CAPYOS_HAVE_CAPYCODECS_IMAGE
@@ -169,7 +178,86 @@ int media_is_video_ct(const char *ct) {
 int media_is_audio_ct(const char *ct) {
   return media_type_is(ct, "audio/mp4") || media_type_is(ct, "audio/aac") ||
          media_type_is(ct, "audio/mpeg") || media_type_is(ct, "audio/x-m4a") ||
+         media_type_is(ct, "audio/flac") || media_type_is(ct, "audio/x-flac") ||
+         media_type_is(ct, "audio/webm") ||
          media_type_is(ct, "application/octet-stream");
+}
+
+#ifndef CAPYOS_HAVE_CAPYCODECS_VP9
+static int media_mime_mentions_vp9(const char *mime) {
+  size_t i = 0u;
+  if (!mime) return 0;
+  while (mime[i]) {
+    char c0 = media_lower(mime[i]);
+    if (c0 == 'v' && media_lower(mime[i + 1u]) == 'p') {
+      char c2 = mime[i + 2u];
+      if (c2 == '9' || (c2 == '0' && mime[i + 3u] == '9')) {
+        char prev = (i > 0u) ? mime[i - 1u] : ' ';
+        char next = mime[i + (c2 == '9' ? 3u : 4u)];
+        int pl = (prev == ' ' || prev == '\t' || prev == '"' || prev == ',' ||
+                  prev == '=' || prev == ';');
+        int nl = (next == '\0' || next == '"' || next == ',' || next == ';' ||
+                  next == '.' || next == ' ' || next == '\t');
+        if (pl && nl) return 1;
+      }
+    }
+    i++;
+  }
+  return 0;
+}
+#endif
+
+/* Honest capability advertisement: delegate to CapyCodecs single source of
+ * truth (`capy_video_can_play_mime_ex`) plus guarded FLAC/WebM Vorbis bridge. */
+const char *browser_media_can_play_type(const char *mime) {
+  if (!mime || !mime[0]) return "";
+#ifndef CAPYOS_HAVE_CAPYCODECS_VP9
+  if (media_mime_mentions_vp9(mime)) return "";
+#endif
+#if defined(CAPYOS_HAVE_CAPYCODECS_FLAC) || \
+    defined(CAPYOS_HAVE_CAPYCODECS_WEBM_VORBIS)
+  {
+    const char *ar = browser_media_audio_can_play_type(mime);
+    if (ar) return ar;
+  }
+#endif
+#ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
+  char norm[160];
+  const char *q = mime;
+  uint32_t extra_audio = 0u;
+  int rc;
+#if defined(CAPYOS_HAVE_CAPYCODECS_FLAC) || \
+    defined(CAPYOS_HAVE_CAPYCODECS_WEBM_VORBIS)
+  extra_audio = browser_media_extra_audio_mask();
+#elif defined(CAPYOS_HAVE_CAPYCODECS_AAC)
+  extra_audio |= CAPY_VIDEO_EXT_AUDIO_AAC_LC;
+#endif
+  if (media_type_is(mime, "video/h264") || media_type_is(mime, "audio/aac") ||
+      media_type_is(mime, "audio/x-m4a")) {
+    const char *semi = mime;
+    const char *pfx = media_type_is(mime, "video/h264") ? "video/mp4" : "audio/mp4";
+    size_t p = 0u, k;
+    while (*semi && *semi != ';') semi++;
+    for (k = 0u; pfx[k] && p + 1u < sizeof(norm); ++k) norm[p++] = pfx[k];
+    for (k = 0u; semi[k] && p + 1u < sizeof(norm); ++k) norm[p++] = semi[k];
+    norm[p] = '\0';
+    q = norm;
+  }
+  if (media_type_is(q, "audio/mp4") &&
+      !(extra_audio & CAPY_VIDEO_EXT_AUDIO_AAC_LC))
+    return "";
+  rc = capy_video_can_play_mime_ex(q, NULL, extra_audio);
+  if (rc == 2) return "probably";
+  if (rc == 1) return "maybe";
+  return "";
+#else
+  return "";
+#endif
+}
+
+int browser_media_is_type_supported(const char *mime) {
+  const char *r = browser_media_can_play_type(mime);
+  return (r[0] == 'p' && r[1] == 'r') ? 1 : 0; /* MSE requires verified "probably" */
 }
 
 uint32_t media_clamp_delay_ms(uint32_t ms) {
@@ -339,8 +427,18 @@ static int media_fetch_image_url(const struct browser_media_env *env,
       env->scratch_resp->status_code >= 300 || !media_is_image_ct(ct) ||
       env->scratch_resp->body_len == 0u ||
       env->scratch_resp->body_len > MEDIA_IMAGE_BYTES_MAX ||
-      !page_budget_add_bytes(env->budget, env->scratch_resp->body_len))
+      !page_budget_add_bytes(env->budget, env->scratch_resp->body_len)) {
+    {
+      int d_err = rc;
+#if !MEDIA_HOST_BUILD
+      if (rc < 0) d_err = (int)capy_net_last_error();
+#endif
+      browser_media_dbg_log("[sub-err] kind=img",
+                            rc >= 0 ? env->scratch_resp->status_code : -1,
+                            d_err, url);
+    }
     return 0;
+  }
   if (!slot->bytes || slot->cap < env->scratch_resp->body_len) {
     size_t need = env->scratch_resp->body_len;
 #if MEDIA_HOST_BUILD
@@ -381,6 +479,8 @@ static int media_fetch_image_url(const struct browser_media_env *env,
     if (capyos_image_decode(slot->bytes, slot->len, &probe) == 0) {
       slot->nat_w = probe.width;
       slot->nat_h = probe.height;
+    } else {
+      browser_media_dbg_log("[sub-err] kind=img-dec", 200, -1, url);
     }
   }
   slot->state = 1;
@@ -625,4 +725,113 @@ int browser_media_resolve_image(void *ctx, const char *src, size_t src_len,
   (void)height;
   return 0;
 #endif
+}
+
+#if !MEDIA_HOST_BUILD
+static size_t dbg_app_str(char *buf, size_t cap, size_t p, const char *s) {
+  size_t i = 0u;
+  while (s && s[i] && p + 1u < cap) buf[p++] = s[i++];
+  return p;
+}
+static size_t dbg_app_i32(char *buf, size_t cap, size_t p, int v) {
+  char num[16];
+  int n = 0;
+  unsigned int u;
+  if (v < 0) {
+    if (p + 1u < cap) buf[p++] = '-';
+    u = (unsigned int)(-(long)v);
+  } else {
+    u = (unsigned int)v;
+  }
+  if (u == 0u) num[n++] = '0';
+  else while (u > 0u && n < 15) { num[n++] = (char)('0' + (u % 10u)); u /= 10u; }
+  while (n > 0 && p + 1u < cap) buf[p++] = num[--n];
+  return p;
+}
+#endif
+
+void browser_media_dbg_log(const char *tag, int status, int err,
+                           const char *url) {
+#if !MEDIA_HOST_BUILD
+  char buf[192];
+  size_t p = 0u, i = 0u, max_u = 96u;
+  p = dbg_app_str(buf, sizeof(buf), p, tag ? tag : "[dbg]");
+  p = dbg_app_str(buf, sizeof(buf), p, " st=");
+  p = dbg_app_i32(buf, sizeof(buf), p, status);
+  p = dbg_app_str(buf, sizeof(buf), p, " err=");
+  p = dbg_app_i32(buf, sizeof(buf), p, err);
+  p = dbg_app_str(buf, sizeof(buf), p, " url=");
+  while (url && url[i] && url[i] != '?' && url[i] != '#' && i < max_u &&
+         p + 2u < sizeof(buf)) {
+    buf[p++] = url[i++];
+  }
+  if (p + 1u < sizeof(buf)) buf[p++] = '\n';
+  capy_write(1, buf, p);
+#else
+  (void)tag; (void)status; (void)err; (void)url;
+#endif
+}
+
+int browser_media_get_js_state(const char *url, int *ready_state,
+                               double *current_time, double *duration,
+                               int *video_width, int *video_height,
+                               int *error_code, double *buffered_start,
+                               double *buffered_end, int *has_buffered) {
+  if (ready_state) *ready_state = 0;
+  if (current_time) *current_time = 0.0;
+  if (duration) *duration = 0.0;
+  if (video_width) *video_width = 0;
+  if (video_height) *video_height = 0;
+  if (error_code) *error_code = 0;
+  if (buffered_start) *buffered_start = 0.0;
+  if (buffered_end) *buffered_end = 0.0;
+  if (has_buffered) *has_buffered = 0;
+#ifdef CAPYOS_HAVE_CAPYCODECS_VIDEO
+  if (!url || !url[0]) return 0;
+  for (size_t i = 0u; i < MEDIA_VIDEO_MAX; ++i) {
+    const struct media_video_slot *s = &g_media_videos[i];
+    if (s->url[0] == '\0' || !media_eq(s->url, url)) continue;
+    if (s->state < 0) {
+      if (error_code) *error_code = 4; /* MEDIA_ERR_SRC_NOT_SUPPORTED */
+      return 0;
+    }
+    if (s->state == 0) break;
+    if (ready_state) *ready_state = s->has_cur_frame ? 4 : 1;
+    if (current_time) *current_time = (double)s->video_clock_ms / 1000.0;
+    if (duration) *duration = (double)s->duration_sec;
+    if (video_width && s->has_cur_frame) *video_width = (int)s->cur_frame.width;
+    if (video_height && s->has_cur_frame) *video_height = (int)s->cur_frame.height;
+    if (has_buffered && s->len > 0u) {
+      double d = (double)s->duration_sec;
+      double end = (s->total_size > 0u && d > 0.0)
+                       ? ((double)s->len / (double)s->total_size) * d
+                       : d;
+      if (d > 0.0 && end > d) end = d;
+      *has_buffered = 1;
+      if (buffered_start) *buffered_start = 0.0;
+      if (buffered_end) *buffered_end = end;
+    }
+    return 1;
+  }
+  /* MSE fallback: reflect appended SourceBuffer range immediately on updateend. */
+  if (media_prefix_ci(url, "blob:capy-mse/")) {
+    const struct mse_media_source *ms = mse_source_lookup_url(url);
+    if (ms && !ms->revoked && ms->buffer_count > 0u) {
+      const struct mse_source_buffer *sb = &ms->buffers[0];
+      if (sb->used && sb->len > 0u) {
+        if (ready_state) *ready_state = (sb->buffered_end_s > sb->buffered_start_s) ? 2 : 1;
+        if (duration) *duration = sb->duration_sec;
+        if (sb->buffered_end_s > sb->buffered_start_s) {
+          if (has_buffered) *has_buffered = 1;
+          if (buffered_start) *buffered_start = sb->buffered_start_s;
+          if (buffered_end) *buffered_end = sb->buffered_end_s;
+        }
+        return 1;
+      }
+    }
+  }
+#else
+  (void)url;
+#endif
+  return 0;
 }

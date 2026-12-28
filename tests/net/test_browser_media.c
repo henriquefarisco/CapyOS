@@ -11,6 +11,12 @@
 #ifdef CAPYOS_HAVE_CAPYCODECS_AAC
 #include "aac_decode.h"
 #endif
+#ifdef CAPYOS_HAVE_CAPYCODECS_FLAC
+#include "flac_decode.h"
+#endif
+#ifdef CAPYOS_HAVE_CAPYCODECS_WEBM_VORBIS
+#include "webm_vorbis.h"
+#endif
 
 static int g_runs = 0;
 static int g_passes = 0;
@@ -184,6 +190,22 @@ int main(void) {
                                          aac_wav, sizeof(aac_wav),
                                          &aac_wav_len, 1u) != CAPY_AAC_OK,
           "AAC-LC decoder linked and fails closed on non-MP4 input");
+  }
+#endif
+#ifdef CAPYOS_HAVE_CAPYCODECS_FLAC
+  {
+    struct capy_audio_metadata fm;
+    CHECK(capy_flac_codec_supported() == 1 &&
+              capy_flac_query_memory(k_y4m_2f, sizeof(k_y4m_2f), NULL, &fm) != CAPY_AUDIO_OK,
+          "FLAC decoder linked and fails closed on non-FLAC input");
+  }
+#endif
+#ifdef CAPYOS_HAVE_CAPYCODECS_WEBM_VORBIS
+  {
+    struct capy_audio_metadata wm;
+    CHECK(capy_webm_vorbis_codec_supported() == 1 &&
+              capy_webm_vorbis_query_memory(k_y4m_2f, sizeof(k_y4m_2f), NULL, &wm) != CAPY_AUDIO_OK,
+          "WebM A_VORBIS decoder linked and fails closed on non-EBML input");
   }
 #endif
 

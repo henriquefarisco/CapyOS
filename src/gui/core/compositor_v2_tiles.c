@@ -748,9 +748,8 @@ static void blit_glass_body_stripe(const struct glass_body_job_args *job,
         comp2_copy_pixels_sse2(dline, sline, area->width);
       } else {
         for (uint32_t c = 0u; c < area->width; ++c) {
-          if (comp_window_pixel_inside(col_start + c, win_row, w, th, r_cr)) {
-            dline[c] = sline[c];
-          }
+          uint8_t cov = comp2_corner_coverage(col_start + c, win_row, w, th, r_cr);
+          dline[c] = comp2_blend_over_cov(dline[c], sline[c], 255u, cov);
         }
       }
       continue;
@@ -780,20 +779,13 @@ static void blit_glass_body_stripe(const struct glass_body_job_args *job,
       }
     } else {
       for (uint32_t c = 0u; c < area->width; ++c) {
-        if (!comp_window_pixel_inside(col_start + c, win_row, w, th, r_cr)) {
-          continue;
-        }
         uint32_t spx = sline[c] & 0x00FFFFFFu;
         if (has_primary && spx == prim) continue;
-        if (!job->is_dark) {
-          dline[c] = (spx == job->c_side)
-                         ? tiles_swar_blend(dline[c], spx, job->bg_alpha)
-                         : spx;
-        } else {
-          dline[c] = tiles_glass_dark_extra(spx)
-                         ? tiles_swar_blend(dline[c], spx, job->bg_alpha)
-                         : spx;
-        }
+        uint8_t cov = comp2_corner_coverage(col_start + c, win_row, w, th, r_cr);
+        if (!cov) continue;
+        if (job->is_dark ? tiles_glass_dark_extra(spx) : spx == job->c_side)
+          spx = tiles_swar_blend(dline[c], spx, job->bg_alpha);
+        dline[c] = cov == 255u ? spx : comp2_blend_over_cov(dline[c], spx, 255u, cov);
       }
     }
   }

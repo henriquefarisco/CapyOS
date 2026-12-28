@@ -31,6 +31,8 @@ int audio_engine_set_global_volume(uint16_t volume);
 int audio_engine_set_app_volume(uint32_t app_id, uint16_t volume);
 int audio_engine_get_status(struct audio_service_status *status);
 /* Per-application control over the mixed sources (see audio_service.h). */
+/* The stream remains owned and active while paused. */
+int audio_engine_set_paused(uint32_t app, uint64_t playback_id, int paused);
 int audio_engine_stop_app(uint32_t app_id);
 int audio_engine_get_app_status(uint32_t app_id,
                                 struct audio_service_status *status);
@@ -40,4 +42,5 @@ int audio_engine_get_app_levels(uint32_t app_id, uint16_t *left, uint16_t *right
 struct audio_output_status;
 int audio_engine_get_output_status(struct audio_output_status *status);
 int audio_engine_set_low_latency(int enabled);
+int audio_engine_ensure_astream_running(void);
 #endif

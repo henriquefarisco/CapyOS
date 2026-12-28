@@ -88,6 +88,44 @@ int browser_media_resolve_video(void *ctx, const char *src, size_t src_len,
 void browser_media_get_video_stats(int *muted, uint32_t *elapsed_sec,
                                    uint32_t *duration_sec);
 
+/* P19b-2: Continuous PCM audio sink callback, A/V metrics, and honest codec
+ * capability queries (reflecting ONLY verified compiled decoders). */
+struct browser_media_av_metrics {
+  uint64_t audio_clock_ms;
+  uint64_t video_clock_ms;
+  int64_t av_drift_ms;
+  uint64_t frames_presented;
+  uint64_t frames_dropped;
+  uint64_t underruns;
+  uint64_t overruns;
+  uint64_t pcm_frames_written;
+  uint64_t pcm_frames_consumed;
+  uint64_t pcm_bytes_total;
+  uint32_t seek_keyframe;
+  uint32_t range_resumes;
+  uint32_t range_restarts;
+  uint32_t range_errors;
+  int active;
+};
+
+typedef int (*browser_media_pcm_sink_fn)(const int16_t *pcm, uint32_t frames,
+                                         uint32_t sample_rate,
+                                         uint32_t channels, int muted,
+                                         int paused, void *ctx);
+
+void browser_media_set_pcm_sink(browser_media_pcm_sink_fn fn, void *ctx);
+void browser_media_get_av_metrics(struct browser_media_av_metrics *out);
+int browser_media_get_js_state(const char *url, int *ready_state,
+                               double *current_time, double *duration,
+                               int *video_width, int *video_height,
+                               int *error_code, double *buffered_start,
+                               double *buffered_end, int *has_buffered);
+/* Emit compact sanitized debugcon diagnostic (strips ?query and #fragment). */
+void browser_media_dbg_log(const char *tag, int status, int err,
+                           const char *url);
+const char *browser_media_can_play_type(const char *mime);
+int browser_media_is_type_supported(const char *mime);
+
 /* Advance playing video streams according to monotonic ms; returns 1 to redraw. */
 int browser_media_step_playback(uint64_t now_ms);
 

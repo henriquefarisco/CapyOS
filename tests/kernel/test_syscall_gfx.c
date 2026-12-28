@@ -630,6 +630,39 @@ static void test_surface_state_lifecycle(void) {
         "surface status rejects non-owner");
 }
 
+static void test_user_ptr_bounds_rejected(void) {
+  struct process *p;
+  struct syscall_frame f;
+  int64_t h;
+  const uint64_t kaddr = 0xFFFF800000001000ULL;
+  const uint64_t noncanon = 0x0000800000000000ULL;
+  reset_world();
+  p = process_create("gfx-ptr", 0, 0);
+  process_set_current(p);
+  h = make_window(FAKE_W, FAKE_H);
+  CHECK(h > 0, "ptr bounds fixture window created");
+
+  f = frame6(kaddr, 64, 32, 0, 0, 0);
+  CHECK(sys_window_create(&f) == -1, "create rejects kernel-half title ptr");
+  f = frame6(noncanon, 64, 32, 0, 0, 0);
+  CHECK(sys_window_create(&f) == -1, "create rejects non-canonical title ptr");
+  CHECK(g_fake.create_calls == 1, "bad title ptr never reaches backend");
+
+  f = frame6((uint64_t)h, kaddr, 2, 2, 0, 0);
+  CHECK(sys_surface_blit(&f) == -1, "blit rejects kernel-half src ptr");
+  f = frame6((uint64_t)h, noncanon - 4u, 2, 2, 0, 0);
+  CHECK(sys_surface_blit(&f) == -1, "blit rejects range crossing user top");
+  CHECK(g_fake.blit_calls == 0, "bad blit src ptr never reaches backend");
+
+  g_fake.poll_has_event = 1;
+  g_fake.poll_event.kind = CAPY_GFX_EV_KEY_DOWN;
+  f = frame6((uint64_t)h, kaddr, 0, 0, 0, 0);
+  CHECK(sys_window_poll_event(&f) == -1, "poll rejects kernel-half out ptr");
+  f = frame6((uint64_t)h, noncanon - 4u, 0, 0, 0, 0);
+  CHECK(sys_window_poll_event(&f) == -1, "poll rejects out range crossing top");
+  CHECK(g_fake.poll_calls == 0, "bad poll out ptr never dequeues event");
+}
+
 int test_syscall_gfx_run(void) {
   printf("[test_syscall_gfx]\n");
   tests_run = 0;
@@ -658,6 +691,7 @@ int test_syscall_gfx_run(void) {
   test_release_owner_zero_is_noop();
   test_focus_owner_isolated_and_lifecycle_safe();
   test_surface_state_lifecycle();
+  test_user_ptr_bounds_rejected();
 
   syscall_gfx_install_ops(NULL); /* leave a clean state for the next suite */
   printf("  %d/%d checks passed\n", tests_passed, tests_run);

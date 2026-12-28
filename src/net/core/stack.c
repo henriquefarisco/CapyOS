@@ -14,6 +14,7 @@
 #include "../internal/stack_services.h"
 #include "../internal/stack_selftest.h"
 #include "../internal/stack_utils.h"
+#include "net/ipv6_addr.h"
 #include "net/stack_ipv6.h"
 
 #include "core/system_init.h"
@@ -138,6 +139,8 @@ int net_stack_init(void) {
       g_net.ready =
           (uint8_t)(net_stack_driver_data_path_ready(&g_net.nic) ? 1 : 0);
       if (g_net.ready) {
+        ipv6_iface_init(&g_net.ipv6, g_net.ipv4.mac);
+        g_net.ipv6_ready = 1u;
         klog(KLOG_INFO, "[net] Driver runtime ready (immediate).");
       } else {
         klog(KLOG_INFO, "[net] Driver runtime deferred (NetVSC path).");
@@ -469,6 +472,45 @@ int net_stack_send_ipv6(uint8_t next_hdr, const uint8_t dst_ip[16],
   return arp_send_frame_cb(v6_out, (uint16_t)rlen);
 }
 
+int net_stack_ipv6_status(struct net_ipv6_status *out) {
+  if (!out || !g_net.initialized) return -1;
+  net_stack_mem_zero(out, sizeof(*out));
+  if (!g_net.ipv6_ready) return 0;
+  out->ready = 1u;
+  out->has_global = g_net.ipv6.has_global;
+  out->has_router = g_net.ipv6.has_router;
+  net_stack_mem_copy(out->link_local, g_net.ipv6.link_local, 16u);
+  net_stack_mem_copy(out->global, g_net.ipv6.global, 16u);
+  net_stack_mem_copy(out->router_ip, g_net.ipv6.router_ip, 16u);
+  net_stack_mem_copy(out->router_mac, g_net.ipv6.router_mac, 6u);
+  out->ndp_entries = ipv6_ndp_count(&g_net.ipv6);
+  return 0;
+}
+
+int net_stack_ipv6_solicit_router(void) {
+  static uint8_t rs_out[128];
+  int n;
+  if (!g_net.ready) return -1;
+  if (!g_net.ipv6_ready) {
+    ipv6_iface_init(&g_net.ipv6, g_net.ipv4.mac);
+    g_net.ipv6_ready = 1u;
+  }
+  n = ipv6_build_rs(&g_net.ipv6, rs_out, sizeof(rs_out));
+  return (n > 0) ? arp_send_frame_cb(rs_out, (uint16_t)n) : -1;
+}
+
+int net_stack_ipv6_ping(const uint8_t dst_ip[16], uint32_t timeout_ms,
+                        uint32_t *rtt_ms) {
+  if (!g_net.ready || !dst_ip || timeout_ms == 0u) return -1;
+  if (!g_net.ipv6_ready) {
+    ipv6_iface_init(&g_net.ipv6, g_net.ipv4.mac);
+    g_net.ipv6_ready = 1u;
+  }
+  return ipv6_ping_run(&g_net.ipv6, dst_ip, 0xCA60u, g_net.ident_seq++,
+                       timeout_ms, arp_send_frame_cb, arp_poll_cb,
+                       arp_delay_cb, rtt_ms);
+}
+
 static int net_stack_send_service_ipv4(uint8_t protocol, uint32_t src_ip,
                                        uint32_t dst_ip,
                                        const uint8_t *payload,
@@ -763,6 +805,69 @@ int net_stack_dns_resolve(const char *hostname, uint32_t timeout_ms,
 
   net_dns_reset(&g_net.dns);
   return -1;
+}
+
+int net_stack_dns_resolve_aaaa(const char *hostname, uint32_t timeout_ms,
+                               uint8_t out_ip6[16], uint32_t *out_ttl) {
+  if (!g_net.initialized || !g_net.ready || !hostname || !out_ip6 ||
+      timeout_ms < 100u || g_net.ipv4.addr == 0u || g_net.ipv4.dns == 0u)
+    return -1;
+  net_dns_reset(&g_net.dns);
+  g_net.dns.waiting_reply = 1u;
+  g_net.dns.query_id = (uint16_t)(0xCB00u ^ g_net.ident_seq ^ (uint16_t)g_net.age_ticks);
+  if (g_net.dns.query_id == 0u) g_net.dns.query_id = 0xCB51u;
+  if (net_dns_send_query_type(&g_net.dns, &g_net.ipv4, hostname,
+                              NET_DNS_TYPE_AAAA, net_stack_send_service_ipv4) != 0) {
+    net_dns_reset(&g_net.dns);
+    return -1;
+  }
+  for (uint32_t elapsed = 0u; elapsed <= timeout_ms; ++elapsed) {
+    (void)net_stack_poll();
+    if (g_net.dns.response_ready) {
+      if (g_net.dns.response_is_negative) { net_dns_reset(&g_net.dns); return -1; }
+      net_stack_mem_copy(out_ip6, g_net.dns.answer_ip6, 16u);
+      if (out_ttl) *out_ttl = g_net.dns.answer_ttl;
+      net_dns_reset(&g_net.dns);
+      return 0;
+    }
+    if (g_net.dns.response_failed) break;
+    net_stack_delay_approx_1ms();
+  }
+  net_dns_reset(&g_net.dns);
+  return -1;
+}
+
+int net_stack_dns_resolve_dualstack(const char *hostname, uint32_t timeout_ms,
+                                    int prefer_v6, int *out_family,
+                                    uint8_t out_ip6[16], uint32_t *out_ip4,
+                                    uint32_t *out_ttl) {
+  int has_v6 = 0, v6_route_ok = 0, has_v4 = 0, pick;
+  uint32_t ttl6 = 0u, ttl4 = 0u, ip4 = 0u;
+  uint8_t ip6[16];
+  if (!hostname || !out_family) return -1;
+  *out_family = 0;
+  if (prefer_v6 && out_ip6 && g_net.ipv6_ready) {
+    if (net_stack_dns_resolve_aaaa(hostname, timeout_ms, ip6, &ttl6) == 0) {
+      has_v6 = 1;
+      v6_route_ok = ipv6_route_ready(&g_net.ipv6, ip6);
+    }
+  }
+  if (!(has_v6 && v6_route_ok) && out_ip4) {
+    if (net_stack_dns_resolve(hostname, timeout_ms, &ip4, &ttl4, NULL) == 0)
+      has_v4 = 1;
+  }
+  pick = capy_dualstack_pick(has_v6, v6_route_ok, has_v4, has_v4);
+  if (pick == AF_INET6) {
+    net_stack_mem_copy(out_ip6, ip6, 16u);
+    if (out_ttl) *out_ttl = ttl6;
+  } else if (pick == 2) {
+    *out_ip4 = ip4;
+    if (out_ttl) *out_ttl = ttl4;
+  } else {
+    return -1;
+  }
+  *out_family = pick;
+  return 0;
 }
 
 int net_stack_driver_available(void) {

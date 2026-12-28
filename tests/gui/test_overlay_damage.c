@@ -734,7 +734,7 @@ static void test_context_menu_aguas_layout(void) {
   compositor_render();
   context_menu_handle_hover(20, 34);
   compositor_render();
-  int geom_ok = (popup && popup->frame.width == 204u && popup->corner_radius == 12u);
+  int geom_ok = (popup && popup->frame.width == 248u && popup->corner_radius == 12u);
   (void)context_menu_handle_click(20, 34);
   if (geom_ok && g_context_pick_called == 1 && g_context_pick_action == 1u) PASS();
   else FAIL("aguas geometry/click");

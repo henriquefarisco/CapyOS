@@ -27,6 +27,14 @@ void browser_ime_cancel(struct capy_ime_state *st) {
   browser_ime_init(st);
 }
 
+int browser_ime_has_preedit(const struct capy_ime_state *st) {
+  return (st && st->pending_dead != 0) ? 1 : 0;
+}
+
+const char *browser_ime_preedit(const struct capy_ime_state *st) {
+  return (st && st->pending_dead != 0) ? st->preedit : "";
+}
+
 static const char *ime_compose_pair(char dead, char ch) {
   switch (dead) {
     case '\'':
@@ -174,4 +182,149 @@ int browser_clip_read(const struct capy_clipboard_gate *cg, uint64_t now_ms,
   for (i = 0u; i <= cg->text_len; ++i) out[i] = cg->text[i];
   if (out_len) *out_len = cg->text_len;
   return 0;
+}
+
+int browser_clip_ingest_event_data(struct capy_clipboard_gate *cg,
+                                   uint64_t now_ms, const char *utf8,
+                                   size_t len) {
+  if (!cg || !cg->permission_granted) return -1;
+  return browser_clip_write(cg, now_ms, utf8, len);
+}
+
+static int fp_eq(const char *a, const char *b) {
+  size_t i = 0u;
+  if (!a || !b) return 0;
+  while (a[i] && b[i]) {
+    if (a[i] != b[i]) return 0;
+    i++;
+  }
+  return a[i] == b[i];
+}
+
+static int fp_has_traversal(const char *path) {
+  size_t i = 0u;
+  if (!path || !path[0]) return 1;
+  while (path[i]) {
+    unsigned char c = (unsigned char)path[i];
+    if (c < 0x20u || c == 0x7fu) return 1;
+    if (path[i] == '.' && path[i + 1u] == '.' &&
+        (i == 0u || path[i - 1u] == '/' || path[i - 1u] == '\\') &&
+        (path[i + 2u] == '\0' || path[i + 2u] == '/' || path[i + 2u] == '\\')) {
+      return 1;
+    }
+    i++;
+  }
+  return 0;
+}
+
+static int fp_extract_basename(const char *path, char *out, size_t cap) {
+  size_t len = 0u, start = 0u, i;
+  if (!path || !out || cap < 2u) return -1;
+  while (path[len]) {
+    if (path[len] == '/' || path[len] == '\\') start = len + 1u;
+    len++;
+  }
+  if (start >= len || (len - start) >= cap) return -1;
+  for (i = 0u; start + i < len; ++i) {
+    char ch = path[start + i];
+    if (ch == '\t' || ch == '\r' || ch == '\n' || ch == ';') return -1;
+    out[i] = ch;
+  }
+  out[len - start] = '\0';
+  return (out[0] != '\0') ? 0 : -1;
+}
+
+void browser_file_pick_init(struct capy_file_pick_state *fp) {
+  if (!fp) return;
+  fp->pending = 0;
+  fp->granted = 0;
+  fp->revoked = 0;
+  fp->generation = 0u;
+  fp->dom_node = (size_t)-1;
+  fp->origin[0] = '\0';
+  fp->path[0] = '\0';
+  fp->filename[0] = '\0';
+  fp->hook = NULL;
+  fp->hook_ctx = NULL;
+}
+
+void browser_file_pick_set_hook(struct capy_file_pick_state *fp,
+                                capy_file_pick_hook_fn hook, void *ctx) {
+  if (!fp) return;
+  fp->hook = hook;
+  fp->hook_ctx = ctx;
+}
+
+void browser_file_pick_revoke(struct capy_file_pick_state *fp) {
+  if (!fp) return;
+  fp->pending = 0;
+  fp->granted = 0;
+  fp->revoked = 1;
+  fp->generation++;
+  if (fp->generation == 0u) fp->generation = 1u;
+  fp->dom_node = (size_t)-1;
+  fp->origin[0] = '\0';
+  fp->path[0] = '\0';
+  fp->filename[0] = '\0';
+}
+
+int browser_file_pick_open(struct capy_file_pick_state *fp, size_t dom_node,
+                           const char *origin) {
+  char chosen[CAPY_FILE_PICK_PATH_MAX];
+  int hrc;
+  if (!fp || !origin || !origin[0] || fp_eq(origin, "null")) return -1;
+  browser_file_pick_revoke(fp);
+  fp->revoked = 0;
+  fp->pending = 1;
+  fp->dom_node = dom_node;
+  if (ime_copy(fp->origin, sizeof(fp->origin), origin) != 0) {
+    browser_file_pick_revoke(fp);
+    return -1;
+  }
+  if (fp->hook) {
+    chosen[0] = '\0';
+    hrc = fp->hook(fp->hook_ctx, fp->generation, fp->origin, dom_node,
+                   chosen, sizeof(chosen));
+    if (hrc == 1)
+      return browser_file_pick_complete(fp, fp->generation, 1, chosen);
+    if (hrc == 0)
+      return browser_file_pick_complete(fp, fp->generation, 0, NULL);
+  }
+  return 0; /* pending async CAPY_GFX_EV_FILE_PICK_RESULT */
+}
+
+int browser_file_pick_complete(struct capy_file_pick_state *fp,
+                               uint32_t generation, int accepted,
+                               const char *chosen_path) {
+  char base[CAPY_FILE_PICK_NAME_MAX];
+  if (!fp || !fp->pending || generation != fp->generation) return -1;
+  fp->pending = 0;
+  if (!accepted || !chosen_path || !chosen_path[0] ||
+      fp_has_traversal(chosen_path)) {
+    fp->granted = 0;
+    fp->revoked = 1;
+    fp->path[0] = '\0';
+    fp->filename[0] = '\0';
+    return 0;
+  }
+  if (ime_copy(fp->path, sizeof(fp->path), chosen_path) != 0 ||
+      fp_extract_basename(chosen_path, base, sizeof(base)) != 0 ||
+      ime_copy(fp->filename, sizeof(fp->filename), base) != 0) {
+    fp->granted = 0;
+    fp->revoked = 1;
+    fp->path[0] = '\0';
+    fp->filename[0] = '\0';
+    return -1;
+  }
+  fp->granted = 1;
+  fp->revoked = 0;
+  return 1;
+}
+
+const char *browser_file_pick_filename(const struct capy_file_pick_state *fp,
+                                       size_t dom_node, const char *origin) {
+  if (!fp || !fp->granted || fp->revoked || !fp->filename[0]) return NULL;
+  if (fp->dom_node != dom_node || !origin || !fp_eq(fp->origin, origin))
+    return NULL;
+  return fp->filename;
 }

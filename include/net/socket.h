@@ -25,6 +25,8 @@
 #define SOCKET_MAX 64
 #define SOCKET_SYSTEM_RESERVE 8u
 #define SOCKET_MAX_PER_OWNER 24u
+#define SOCKET_MAX_PER_ORIGIN 8u
+#define SOCKET_OWNER_OVERRIDE_MAX 16u
 #define SOCKET_BUF_SIZE 512
 
 #define MSG_DONTWAIT 0x40
@@ -77,6 +79,7 @@ struct socket {
   int error;
   int backlog;
   uint32_t owner_id;
+  uint32_t origin_hash;
   void *protocol_data;
 };
 
@@ -91,8 +94,18 @@ struct socket_stats {
 void socket_system_init(void);
 int socket_create(int domain, int type, int protocol);
 int socket_create_owned(int domain, int type, int protocol, uint32_t owner_id);
+int socket_create_owned_origin(int domain, int type, int protocol,
+                               uint32_t owner_id, uint32_t origin_hash);
+int socket_connect_set_origin(int fd, uint32_t origin_hash);
+uint32_t socket_origin_hash(const char *scheme, const char *host, uint16_t port);
 uint32_t socket_count_owned(uint32_t owner_id);
+uint32_t socket_count_origin(uint32_t origin_hash);
 void socket_set_owner_quota(uint32_t max_per_owner);
+void socket_set_owner_quota_override(uint32_t owner_id, uint32_t max_sockets);
+void socket_set_origin_quota(uint32_t max_per_origin);
+void socket_set_dynamic_pressure(uint32_t free_ram_pct);
+uint32_t socket_effective_owner_quota(uint32_t owner_id);
+uint32_t socket_effective_origin_quota(void);
 int socket_bind(int fd, const struct sockaddr_in *addr);
 int socket_listen(int fd, int backlog);
 int socket_accept(int fd, struct sockaddr_in *addr);

@@ -3,9 +3,11 @@
 #define TTF_CACHE_SLOTS 64u
 #define TTF_MAX_DIM     64u
 #define TTF_MAX_PTS     384u
-#define TTF_MAX_EDGES   512u
+#define TTF_MAX_EDGES   1024u
 #define TTF_MAX_ENDS    48u
 #define TTF_MAX_SUBPX   4
+#define TTF_COMP_DEPTH  4u
+#define TTF_COMP_MAX    16u
 
 static struct capy_ttf_face g_faces[CAPY_FONT_MAX_FACES];
 
@@ -31,6 +33,12 @@ struct ttf_edge {
   int32_t x0, y0, x1, y1;
 };
 
+struct ttf_comp_ref {
+  uint16_t gid;
+  int32_t tx, ty;   /* font units */
+  int32_t a, b, c, d; /* F2Dot14 (16384 = 1.0) */
+};
+
 /* Kept in BSS so ring-3 stack usage stays well under 64 KiB. */
 static struct ttf_glyph_cache_entry g_cache[TTF_CACHE_SLOTS];
 static uint32_t g_cache_next = 0u;
@@ -39,6 +47,7 @@ static uint8_t g_flags[TTF_MAX_PTS];
 static uint16_t g_ends[TTF_MAX_ENDS];
 static struct ttf_edge g_edges[TTF_MAX_EDGES];
 static int16_t g_hits[64];
+static struct ttf_comp_ref g_comps[TTF_COMP_DEPTH][TTF_COMP_MAX];
 
 static uint16_t rd_u16(const uint8_t *p) {
   return ((uint16_t)p[0] << 8) | (uint16_t)p[1];
@@ -378,10 +387,24 @@ static void flatten_quad(int32_t x0, int32_t y0, int32_t cx, int32_t cy,
   }
 }
 
-static int decode_simple_glyph(const struct capy_ttf_face *face, uint16_t gid,
-                               uint32_t size_q6, uint32_t *edge_cnt,
-                               int32_t *min_x, int32_t *min_y,
-                               int32_t *max_x, int32_t *max_y) {
+static void ttf_xform_pt(const struct ttf_comp_ref *xf, int32_t ix, int32_t iy,
+                         uint32_t size_q6, uint16_t upem,
+                         int32_t *ox, int32_t *oy) {
+  int32_t rx = ix, ry = iy;
+  if (xf) {
+    rx = (int32_t)(((int64_t)xf->a * ix + (int64_t)xf->c * iy) >> 14) + xf->tx;
+    ry = (int32_t)(((int64_t)xf->b * ix + (int64_t)xf->d * iy) >> 14) + xf->ty;
+  }
+  *ox = scale_units_q6(rx, size_q6, upem);
+  *oy = scale_units_q6(ry, size_q6, upem);
+}
+
+static int decode_simple_glyph_xf(const struct capy_ttf_face *face, uint16_t gid,
+                                  uint32_t size_q6,
+                                  const struct ttf_comp_ref *xf,
+                                  uint32_t *edge_cnt,
+                                  int32_t *min_x, int32_t *min_y,
+                                  int32_t *max_x, int32_t *max_y) {
   uint32_t goff = 0u, glen = 0u;
   const uint8_t *g;
   int16_t n_cont;
@@ -429,7 +452,7 @@ static int decode_simple_glyph(const struct capy_ttf_face *face, uint16_t gid,
       cur += rd_s16(g + pos);
       pos += 2u;
     }
-    g_pts[i].x = scale_units_q6(cur, size_q6, face->units_per_em);
+    g_pts[i].x = cur;
     g_pts[i].on_curve = (uint8_t)(fl & 0x01u);
   }
   cur = 0;
@@ -445,16 +468,19 @@ static int decode_simple_glyph(const struct capy_ttf_face *face, uint16_t gid,
       cur += rd_s16(g + pos);
       pos += 2u;
     }
-    g_pts[i].y = scale_units_q6(cur, size_q6, face->units_per_em);
+    g_pts[i].y = cur;
   }
 
-  *min_x = 1 << 20; *min_y = 1 << 20;
-  *max_x = -(1 << 20); *max_y = -(1 << 20);
   for (i = 0u; i < n_pts; ++i) {
-    if (g_pts[i].x < *min_x) *min_x = g_pts[i].x;
-    if (g_pts[i].x > *max_x) *max_x = g_pts[i].x;
-    if (g_pts[i].y < *min_y) *min_y = g_pts[i].y;
-    if (g_pts[i].y > *max_y) *max_y = g_pts[i].y;
+    int32_t tx, ty;
+    ttf_xform_pt(xf, g_pts[i].x, g_pts[i].y, size_q6, face->units_per_em,
+                 &tx, &ty);
+    g_pts[i].x = tx;
+    g_pts[i].y = ty;
+    if (tx < *min_x) *min_x = tx;
+    if (tx > *max_x) *max_x = tx;
+    if (ty < *min_y) *min_y = ty;
+    if (ty > *max_y) *max_y = ty;
   }
 
   {
@@ -500,6 +526,74 @@ static int decode_simple_glyph(const struct capy_ttf_face *face, uint16_t gid,
   return 1;
 }
 
+static int decode_glyph_rec(const struct capy_ttf_face *face, uint16_t gid,
+                            uint32_t size_q6, const struct ttf_comp_ref *parent_xf,
+                            uint32_t depth, uint32_t *edge_cnt,
+                            int32_t *min_x, int32_t *min_y,
+                            int32_t *max_x, int32_t *max_y) {
+  uint32_t goff = 0u, glen = 0u, pos = 10u, nc = 0u;
+  const uint8_t *g;
+  int16_t n_cont;
+  int any = 0;
+  if (depth >= TTF_COMP_DEPTH || !glyph_range(face, gid, &goff, &glen) || glen < 10u)
+    return 0;
+  g = face->data + goff;
+  n_cont = rd_s16(g);
+  if (n_cont > 0) {
+    return decode_simple_glyph_xf(face, gid, size_q6, parent_xf, edge_cnt,
+                                  min_x, min_y, max_x, max_y);
+  }
+  if (n_cont == 0) return 0;
+  while (nc < TTF_COMP_MAX && pos + 4u <= glen) {
+    uint16_t fl = rd_u16(g + pos);
+    struct ttf_comp_ref cr;
+    int32_t arg1 = 0, arg2 = 0;
+    cr.gid = rd_u16(g + pos + 2u);
+    pos += 4u;
+    cr.a = 16384; cr.b = 0; cr.c = 0; cr.d = 16384; cr.tx = 0; cr.ty = 0;
+    if (fl & 0x0001u) {
+      if (pos + 4u > glen) break;
+      arg1 = rd_s16(g + pos); arg2 = rd_s16(g + pos + 2u); pos += 4u;
+    } else {
+      if (pos + 2u > glen) break;
+      arg1 = (int8_t)g[pos]; arg2 = (int8_t)g[pos + 1u]; pos += 2u;
+    }
+    if (fl & 0x0002u) { cr.tx = arg1; cr.ty = arg2; }
+    if (fl & 0x0008u) {
+      if (pos + 2u > glen) break;
+      cr.a = cr.d = rd_s16(g + pos); pos += 2u;
+    } else if (fl & 0x0040u) {
+      if (pos + 4u > glen) break;
+      cr.a = rd_s16(g + pos); cr.d = rd_s16(g + pos + 2u); pos += 4u;
+    } else if (fl & 0x0080u) {
+      if (pos + 8u > glen) break;
+      cr.a = rd_s16(g + pos); cr.b = rd_s16(g + pos + 2u);
+      cr.c = rd_s16(g + pos + 4u); cr.d = rd_s16(g + pos + 6u);
+      pos += 8u;
+    }
+    if (parent_xf) {
+      struct ttf_comp_ref m;
+      m.gid = cr.gid;
+      m.a = (int32_t)(((int64_t)parent_xf->a * cr.a + (int64_t)parent_xf->c * cr.b) >> 14);
+      m.b = (int32_t)(((int64_t)parent_xf->b * cr.a + (int64_t)parent_xf->d * cr.b) >> 14);
+      m.c = (int32_t)(((int64_t)parent_xf->a * cr.c + (int64_t)parent_xf->c * cr.d) >> 14);
+      m.d = (int32_t)(((int64_t)parent_xf->b * cr.c + (int64_t)parent_xf->d * cr.d) >> 14);
+      m.tx = (int32_t)(((int64_t)parent_xf->a * cr.tx + (int64_t)parent_xf->c * cr.ty) >> 14) + parent_xf->tx;
+      m.ty = (int32_t)(((int64_t)parent_xf->b * cr.tx + (int64_t)parent_xf->d * cr.ty) >> 14) + parent_xf->ty;
+      cr = m;
+    }
+    g_comps[depth][nc++] = cr;
+    if (!(fl & 0x0020u)) break;
+  }
+  for (uint32_t i = 0u; i < nc; ++i) {
+    if (decode_glyph_rec(face, g_comps[depth][i].gid, size_q6,
+                         &g_comps[depth][i], depth + 1u, edge_cnt,
+                         min_x, min_y, max_x, max_y))
+      any = 1;
+  }
+  return any;
+}
+
 static struct ttf_glyph_cache_entry *rasterize_cached(
     int face_slot, const struct capy_ttf_face *face, uint16_t gid,
     uint32_t size_q6) {
@@ -512,12 +606,12 @@ static struct ttf_glyph_cache_entry *rasterize_cached(
   }
   {
     uint32_t edge_cnt = 0u;
-    int32_t min_x = 0, min_y = 0, max_x = 0, max_y = 0;
+    int32_t min_x = 1 << 20, min_y = 1 << 20, max_x = -(1 << 20), max_y = -(1 << 20);
     int32_t ix0, iy0, ix1, iy1, w, h;
     struct ttf_glyph_cache_entry *e;
-    if (!decode_simple_glyph(face, gid, size_q6, &edge_cnt,
-                             &min_x, &min_y, &max_x, &max_y) ||
-        edge_cnt == 0u) {
+    if (!decode_glyph_rec(face, gid, size_q6, NULL, 0u, &edge_cnt,
+                          &min_x, &min_y, &max_x, &max_y) ||
+        edge_cnt == 0u || max_x < min_x || max_y < min_y) {
       return NULL;
     }
     ix0 = (min_x >> 6) - 1;

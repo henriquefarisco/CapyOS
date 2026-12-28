@@ -11,6 +11,7 @@
 #include "kernel/process.h"
 #include "kernel/scheduler.h"
 #include "kernel/syscall_native_abi.h"
+#include "kernel/syscall_net.h"
 #include "kernel/syscall_poll.h"
 #include "kernel/task.h"
 #include "memory/pmm.h"
@@ -214,6 +215,26 @@ int main(void) {
       process_fd_free(p, rfd);
     } else f++;
   }
+
+  /* 9. Wave 14: stalled socket wait terminates bounded without starvation. */
+  {
+    int u_st = process_fd_alloc(p);
+    struct capy_pollfd sp;
+    p->fds[u_st].type = FD_TYPE_SOCKET;
+    p->fds[u_st].private_data = (void *)(intptr_t)7;
+    sp = (struct capy_pollfd){ .fd = u_st, .events = CAPY_POLLIN,
+                               .expected_gen = p->fds[u_st].fd_gen };
+    g_fake_us = 0u;
+    g_sleeps = 0u;
+    g_mock_sock_ev = 0u;
+    if (poll_fds_wait(p, &sp, 1u, 100, NULL) != 0) f++;
+    if (g_sleeps == 0u || g_sleeps > 160u || g_fake_us < 100000ULL) f++;
+    process_fd_free(p, u_st);
+  }
+
+  /* 10. Wave 16: capy_sockaddr_in6 ABI layout & IPv6 DNS flag contract. */
+  if (sizeof(struct capy_sockaddr_in6) != 28u) f++;
+  if (CAPY_AF_INET6 != AF_INET6 || CAPY_DNS_FLAG_AAAA != 1) f++;
 
   process_destroy(p);
   poll_set_hooks(NULL, NULL, NULL);

@@ -177,12 +177,16 @@ int main(void) {
     dma_step();
     assert(refilled(5, 0) == 6000 && refilled(5, 1) == 6000); /* 4000 + 2000 */
 
+    assert(audio_service_set_paused(1, status.playback_id, 1) == -1);
+    assert(audio_service_set_paused(1, first_id, 1) == 0);
     /* Per-app gain reaches new fragments only; nothing restarts. */
     assert(audio_service_set_app_volume(2, 500) == 0);
     dma_step();
-    assert(plays == 1 && refilled(6, 0) == 5000 && refilled(5, 0) == 6000);
+    assert(plays == 1 && refilled(6, 0) == 1000 && refilled(5, 0) == 6000);
     assert(audio_service_set_app_volume(2, 1000) == 0);
 
+    assert(audio_service_get_app_status(1, &app) == 0 && app.played_frames == 5u * 1024u);
+    assert(audio_service_set_paused(1, first_id, 0) == 0);
     /* B's frames were queued from stream offset (16 + 4) * 4096; it has played
      * out once the DMA is 8 fragments past that, i.e. after 28 steps. */
     while (steps < 27) dma_step();
@@ -201,7 +205,7 @@ int main(void) {
     assert(stops == 1 && allocations == 1); /* B reaped in task context; A lives. */
     assert(audio_service_get_app_status(2, &app) == 0 && !app.playing && !app.completed);
     assert(audio_service_get_app_status(1, &app) == 0 && app.playing);
-    assert(app.played_frames == 28u * 1024u && app.playback_id == first_id);
+    assert(app.played_frames == 27u * 1024u && app.playback_id == first_id);
     dma_step();
     assert(refilled(29, 0) == 4000); /* A alone again in the ring. */
 

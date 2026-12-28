@@ -35,10 +35,49 @@ int capy_tls_is_supported(void) {
 #endif
 }
 
-struct capy_tls_context *capy_tls_connect_tcp(
+static int capy_tls_alpn_valid(const char *s) {
+  size_t len = 0u;
+  if (!s || s[0] == '\0') return 0;
+  while (s[len]) {
+    unsigned char ch = (unsigned char)s[len];
+    if (ch < 0x21u || ch > 0x7Eu) return 0;
+    if (++len >= CAPY_TLS_ALPN_MAX_LEN) return 0;
+  }
+  return 1;
+}
+
+static int capy_tls_set_alpn(struct capy_tls_context *ctx,
+                             const char *const *alpn_protocols,
+                             size_t alpn_count) {
+  size_t i, j;
+  if (!ctx) return 0;
+  if (!alpn_protocols && alpn_count == 0u) {
+    static const char k_default_h1[] = "http/1.1";
+    for (j = 0u; k_default_h1[j]; ++j) ctx->alpn_names[0][j] = k_default_h1[j];
+    ctx->alpn_names[0][j] = '\0';
+    ctx->alpn_ptrs[0] = ctx->alpn_names[0];
+    ctx->alpn_count = 1u;
+    return 1;
+  }
+  if (!alpn_protocols || alpn_count == 0u || alpn_count > CAPY_TLS_ALPN_MAX_LIST)
+    return 0;
+  for (i = 0u; i < alpn_count; ++i) {
+    if (!capy_tls_alpn_valid(alpn_protocols[i])) return 0;
+    for (j = 0u; alpn_protocols[i][j]; ++j)
+      ctx->alpn_names[i][j] = alpn_protocols[i][j];
+    ctx->alpn_names[i][j] = '\0';
+    ctx->alpn_ptrs[i] = ctx->alpn_names[i];
+  }
+  ctx->alpn_count = alpn_count;
+  return 1;
+}
+
+struct capy_tls_context *capy_tls_connect_tcp_alpn(
     int socket_fd,
     const char *hostname,
-    const struct capy_tls_config *config) {
+    const struct capy_tls_config *config,
+    const char *const *alpn_protocols,
+    size_t alpn_count) {
   struct capy_tls_effective_config effective;
   struct capy_tls_context *prepared;
   capy_tls_err_t backend_err;
@@ -54,7 +93,8 @@ struct capy_tls_context *capy_tls_connect_tcp(
     return 0;
   }
   if (!capy_tls_context_prepare(prepared, socket_fd, hostname,
-                                &effective)) {
+                                &effective) ||
+      !capy_tls_set_alpn(prepared, alpn_protocols, alpn_count)) {
     capy_tls_context_release(prepared);
     capy_tls_record(CAPY_TLS_STATE_ERROR, CAPY_TLS_EINVAL);
     return 0;
@@ -82,6 +122,13 @@ struct capy_tls_context *capy_tls_connect_tcp(
 #endif
 }
 
+struct capy_tls_context *capy_tls_connect_tcp(
+    int socket_fd,
+    const char *hostname,
+    const struct capy_tls_config *config) {
+  return capy_tls_connect_tcp_alpn(socket_fd, hostname, config, 0, 0u);
+}
+
 int capy_tls_send(struct capy_tls_context *ctx, const void *data, size_t len) {
   if (!ctx || (!data && len > 0)) {
     capy_tls_record(CAPY_TLS_STATE_ERROR, CAPY_TLS_EINVAL);
@@ -93,6 +140,15 @@ int capy_tls_send(struct capy_tls_context *ctx, const void *data, size_t len) {
     return -1;
   }
   if (len == 0) return 0;
+  if (ctx->tls13_active) {
+    int n = capy_t13_send_app(&ctx->tls13, data, len);
+    if (n < 0) {
+      capy_tls_record(CAPY_TLS_STATE_ERROR, CAPY_TLS_ESTATE);
+      return -1;
+    }
+    capy_tls_record(CAPY_TLS_STATE_INIT, CAPY_TLS_OK);
+    return n;
+  }
   if (br_sslio_write_all(&ctx->bearssl_io, data, len) < 0 ||
       br_sslio_flush(&ctx->bearssl_io) < 0) {
     capy_tls_record(CAPY_TLS_STATE_ERROR, CAPY_TLS_ESTATE);
@@ -116,6 +172,19 @@ int capy_tls_recv(struct capy_tls_context *ctx, void *buf, size_t len) {
     int r;
     unsigned engine_state;
     if (!ctx->bearssl_connected) {
+      capy_tls_record(CAPY_TLS_STATE_ERROR, CAPY_TLS_ESTATE);
+      return -1;
+    }
+    if (ctx->tls13_active) {
+      r = capy_t13_recv_app(&ctx->tls13, buf, len);
+      if (r > 0) {
+        capy_tls_record(CAPY_TLS_STATE_INIT, CAPY_TLS_OK);
+        return r;
+      }
+      if (r == 0) {
+        capy_tls_record(CAPY_TLS_STATE_CLOSED, CAPY_TLS_OK);
+        return 0;
+      }
       capy_tls_record(CAPY_TLS_STATE_ERROR, CAPY_TLS_ESTATE);
       return -1;
     }
@@ -147,7 +216,12 @@ int capy_tls_close(struct capy_tls_context *ctx) {
   }
 #ifdef CAPYOS_TLS_USERLAND_HANDSHAKE
   if (ctx->bearssl_connected) {
-    (void)br_sslio_close(&ctx->bearssl_io);
+    if (ctx->tls13_active) {
+      (void)capy_t13_close(&ctx->tls13);
+      ctx->tls13_active = 0;
+    } else {
+      (void)br_sslio_close(&ctx->bearssl_io);
+    }
     ctx->bearssl_connected = 0;
   }
   capy_tls_record(CAPY_TLS_STATE_CLOSED, CAPY_TLS_OK);
@@ -211,7 +285,9 @@ int capy_tls_get_security_info(
   info->custom_anchor_loaded = ctx->config.ca_cert_len > 0u ? 1 : 0;
   info->session_resumed = ctx->backend.session_resumed ? 1 : 0;
   {
-    const char *alpn = br_ssl_engine_get_selected_protocol(&ctx->bearssl_client.eng);
+    const char *alpn = ctx->tls13_active
+                           ? ctx->tls13.alpn
+                           : br_ssl_engine_get_selected_protocol(&ctx->bearssl_client.eng);
     if (alpn) {
       size_t i = 0u;
       while (i + 1u < CAPY_TLS_ALPN_MAX_LEN && alpn[i] != '\0') {

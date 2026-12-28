@@ -3,6 +3,7 @@
  * localStorage / sessionStorage backend for CapyJS 2.0 (lazy capy_mmap/calloc).
  */
 #include "browser_app_runtime.h"
+#include "browser_app_sandbox_idb.h"
 
 #include "net/http_cookies.h"
 #include "net/http_privacy.h"
@@ -46,6 +47,8 @@ struct rt_origin_store {
 };
 
 static struct rt_origin_store *g_stores;
+static struct rt_origin_store *g_private_stores;
+static int g_private_mode_active;
 static int g_stores_loaded;
 #if !RTS_HOST_BUILD
 static char g_storage_io_buf[65536];
@@ -96,25 +99,47 @@ static struct rt_kv *rts_ensure_tbl(struct rt_origin_store *st, int is_session) 
   return *slot;
 }
 
-static struct rt_origin_store *rts_ensure_stores(void) {
-  if (g_stores) return g_stores;
+static struct rt_origin_store *rts_ensure_pool(int is_private) {
+  struct rt_origin_store **pool = is_private ? &g_private_stores : &g_stores;
+  if (*pool) return *pool;
 #if RTS_HOST_BUILD
-  g_stores = (struct rt_origin_store *)calloc(RT_STORAGE_ORIGINS,
-                                              sizeof(*g_stores));
+  *pool = (struct rt_origin_store *)calloc(RT_STORAGE_ORIGINS,
+                                           sizeof(**pool));
 #else
   {
-    void *p = capy_mmap(NULL, RT_STORAGE_ORIGINS * sizeof(*g_stores),
+    void *p = capy_mmap(NULL, RT_STORAGE_ORIGINS * sizeof(**pool),
                         CAPY_PROT_READ | CAPY_PROT_WRITE, 0u);
-    if (p && p != (void *)-1) g_stores = (struct rt_origin_store *)p;
+    if (p && p != (void *)-1) *pool = (struct rt_origin_store *)p;
   }
 #endif
-  return g_stores;
+  return *pool;
+}
+
+void browser_rt_storage_set_private_mode(int enabled) {
+  g_private_mode_active = enabled ? 1 : 0;
+}
+
+void browser_rt_storage_clear_private(void) {
+  size_t s, k;
+  if (!g_private_stores) return;
+  for (s = 0u; s < RT_STORAGE_ORIGINS; ++s) {
+    if (g_private_stores[s].local) {
+      for (k = 0u; k < RT_STORAGE_KEYS; ++k)
+        g_private_stores[s].local[k].used = 0u;
+    }
+    if (g_private_stores[s].session) {
+      for (k = 0u; k < RT_STORAGE_KEYS; ++k)
+        g_private_stores[s].session[k].used = 0u;
+    }
+    g_private_stores[s].used = 0u;
+    g_private_stores[s].origin[0] = '\0';
+  }
 }
 
 void browser_rt_storage_load_disk(void) {
-  if (g_stores_loaded) return;
+  if (g_private_mode_active || g_stores_loaded) return;
   g_stores_loaded = 1;
-  if (!rts_ensure_stores()) return;
+  if (!rts_ensure_pool(0)) return;
 #if !RTS_HOST_BUILD
   {
     char *buf = g_storage_io_buf;
@@ -238,21 +263,28 @@ static void rts_save_disk(int privacy_strict) {
 #endif
 }
 
-static struct rt_origin_store *rts_get_store(const char *origin, int create) {
+static struct rt_origin_store *rts_get_store_in(int is_private,
+                                                const char *origin, int create) {
+  struct rt_origin_store *pool;
   size_t i, olen = rts_strlen(origin);
-  if (olen == 0u || olen >= RT_STORAGE_ORIGIN_MAX || !rts_ensure_stores())
-    return NULL;
+  if (olen == 0u || olen >= RT_STORAGE_ORIGIN_MAX) return NULL;
+  pool = rts_ensure_pool(is_private);
+  if (!pool) return NULL;
   for (i = 0u; i < RT_STORAGE_ORIGINS; ++i)
-    if (g_stores[i].used && rts_eq(g_stores[i].origin, origin)) return &g_stores[i];
+    if (pool[i].used && rts_eq(pool[i].origin, origin)) return &pool[i];
   if (!create) return NULL;
   for (i = 0u; i < RT_STORAGE_ORIGINS; ++i) {
-    if (!g_stores[i].used) {
-      g_stores[i].used = 1u;
-      rts_copy(g_stores[i].origin, sizeof(g_stores[i].origin), origin);
-      return &g_stores[i];
+    if (!pool[i].used) {
+      pool[i].used = 1u;
+      rts_copy(pool[i].origin, sizeof(pool[i].origin), origin);
+      return &pool[i];
     }
   }
   return NULL;
+}
+
+static struct rt_origin_store *rts_get_store(const char *origin, int create) {
+  return rts_get_store_in(g_private_mode_active, origin, create);
 }
 
 int browser_rt_storage_get_ctx(const char *origin, uint32_t context_id,
@@ -289,14 +321,15 @@ int browser_rt_storage_set_ex(const char *origin, uint32_t context_id,
   if (!origin || !origin[0] || !key || !key[0] || !val) return RTS_ERR_INVAL;
   if (rts_strlen(key) >= RT_STORAGE_KEY_MAX ||
       rts_strlen(val) >= RT_STORAGE_VAL_MAX) return RTS_ERR_QUOTA;
-  st = rts_get_store(origin, 1);
+  st = rts_get_store_in(privacy_strict || g_private_mode_active, origin, 1);
   if (!st) return RTS_ERR_QUOTA; /* never evict/overwrite slot 0 */
   tbl = rts_ensure_tbl(st, is_session);
   if (!tbl) return RTS_ERR_QUOTA;
   for (i = 0u; i < RT_STORAGE_KEYS; ++i) {
     if (tbl[i].used && tbl[i].context_id == cid && rts_eq(tbl[i].key, key)) {
       rts_copy(tbl[i].val, RT_STORAGE_VAL_MAX, val);
-      if (!is_session && !privacy_strict) rts_save_disk(privacy_strict);
+      if (!is_session && !privacy_strict && !g_private_mode_active)
+        rts_save_disk(privacy_strict);
       return RTS_OK;
     }
     if (!tbl[i].used && empty == RT_STORAGE_KEYS) empty = i;
@@ -306,7 +339,8 @@ int browser_rt_storage_set_ex(const char *origin, uint32_t context_id,
     tbl[empty].context_id = cid;
     rts_copy(tbl[empty].key, RT_STORAGE_KEY_MAX, key);
     rts_copy(tbl[empty].val, RT_STORAGE_VAL_MAX, val);
-    if (!is_session && !privacy_strict) rts_save_disk(privacy_strict);
+    if (!is_session && !privacy_strict && !g_private_mode_active)
+      rts_save_disk(privacy_strict);
     return RTS_OK;
   }
   return RTS_ERR_QUOTA;
@@ -321,7 +355,8 @@ void browser_rt_storage_set(const char *origin, int is_session,
 
 void browser_rt_storage_del(const char *origin, int is_session,
                             int privacy_strict, const char *key) {
-  struct rt_origin_store *st = rts_get_store(origin, 0);
+  struct rt_origin_store *st =
+      rts_get_store_in(privacy_strict || g_private_mode_active, origin, 0);
   struct rt_kv *tbl;
   size_t i;
   if (!st || !key) return;
@@ -330,7 +365,8 @@ void browser_rt_storage_del(const char *origin, int is_session,
   for (i = 0u; i < RT_STORAGE_KEYS; ++i) {
     if (tbl[i].used && rts_eq(tbl[i].key, key)) {
       tbl[i].used = 0u;
-      if (!is_session) rts_save_disk(privacy_strict);
+      if (!is_session && !privacy_strict && !g_private_mode_active)
+        rts_save_disk(privacy_strict);
       return;
     }
   }
@@ -338,14 +374,16 @@ void browser_rt_storage_del(const char *origin, int is_session,
 
 void browser_rt_storage_clr(const char *origin, int is_session,
                             int privacy_strict) {
-  struct rt_origin_store *st = rts_get_store(origin, 0);
+  struct rt_origin_store *st =
+      rts_get_store_in(privacy_strict || g_private_mode_active, origin, 0);
   struct rt_kv *tbl;
   size_t i;
   if (!st) return;
   tbl = is_session ? st->session : st->local;
   if (!tbl) return;
   for (i = 0u; i < RT_STORAGE_KEYS; ++i) tbl[i].used = 0u;
-  if (!is_session) rts_save_disk(privacy_strict);
+  if (!is_session && !privacy_strict && !g_private_mode_active)
+    rts_save_disk(privacy_strict);
 }
 
 void browser_rt_cookies_load_disk(struct http_cookie_jar *jar, long now) {
@@ -392,3 +430,168 @@ void browser_rt_cookies_save_disk(const struct http_cookie_jar *jar,
   (void)now;
 #endif
 }
+
+/* ---- Origin-Scoped Transactional IndexedDB (moved from sandbox_idb.c) --- */
+
+#define IDB_DISK_FILE "/home/admin/.config/capybrowser/idb.dat"
+#define IDB_DISK_TMP  "/home/admin/.config/capybrowser/idb.dat.tmp"
+
+static struct idb_engine *g_idb_normal;
+static struct idb_engine *g_idb_private;
+static int g_idb_loaded;
+static uint32_t g_idb_disk_writes;
+#if !RTS_HOST_BUILD
+static char g_idb_io_buf[32768];
+static struct idb_tx g_idb_load_tx;
+#endif
+
+static int idb_rt_eq_c(const char *a, const char *b) {
+  size_t i = 0u;
+  if (!a || !b) return 0;
+  while (a[i] && b[i]) { if (a[i] != b[i]) return 0; i++; }
+  return a[i] == b[i];
+}
+
+static struct idb_engine *idb_ensure_engine(int private_mode) {
+  struct idb_engine **slot = private_mode ? &g_idb_private : &g_idb_normal;
+  if (*slot) return *slot;
+#if RTS_HOST_BUILD
+  *slot = (struct idb_engine *)calloc(1u, sizeof(**slot));
+#else
+  {
+    void *p = capy_mmap(NULL, sizeof(**slot), CAPY_PROT_READ | CAPY_PROT_WRITE, 0u);
+    if (p && p != (void *)-1) {
+      uint8_t *b = (uint8_t *)p;
+      *slot = (struct idb_engine *)p;
+      for (size_t z = 0u; z < sizeof(**slot); ++z) b[z] = 0u;
+    }
+  }
+#endif
+  if (*slot) idb_engine_init(*slot);
+  return *slot;
+}
+
+static void idb_load_disk_once(void) {
+  if (g_idb_loaded) return;
+  g_idb_loaded = 1;
+#if !RTS_HOST_BUILD
+  {
+    struct idb_engine *eng = idb_ensure_engine(0);
+    int fd;
+    size_t len = 0u, pos = 0u;
+    if (!eng) return;
+    fd = capy_open(IDB_DISK_FILE, CAPY_O_RDONLY);
+    if (fd < 0) return;
+    while (len + 1u < sizeof(g_idb_io_buf)) {
+      long r = capy_read(fd, g_idb_io_buf + len, sizeof(g_idb_io_buf) - 1u - len);
+      if (r <= 0) break;
+      len += (size_t)r;
+    }
+    (void)capy_close(fd);
+    g_idb_io_buf[len] = '\0';
+    if (len >= 6u && g_idb_io_buf[0] == 'C' && g_idb_io_buf[1] == 'I' &&
+        g_idb_io_buf[2] == 'D' && g_idb_io_buf[3] == 'B' &&
+        g_idb_io_buf[4] == '1' && g_idb_io_buf[5] == '\n') pos = 6u;
+    else return;
+    while (pos < len) {
+      char orig[IDB_ORIGIN_MAX], name[IDB_NAME_MAX], store[IDB_NAME_MAX];
+      char key[IDB_KEY_MAX], val[IDB_VAL_MAX], ver_s[16];
+      uint32_t ver = 0u; struct idb_db *db = NULL; size_t k = 0u;
+      char *fields[6] = {orig, name, ver_s, store, key, val};
+      size_t caps[6] = {sizeof(orig), sizeof(name), sizeof(ver_s),
+                        sizeof(store), sizeof(key), sizeof(val)};
+      for (int fidx = 0; fidx < 6; ++fidx) {
+        size_t p = 0u; char delim = (fidx == 5) ? '\n' : '\t';
+        while (pos < len && g_idb_io_buf[pos] != delim && g_idb_io_buf[pos] != '\n') {
+          if (p + 1u < caps[fidx]) fields[fidx][p++] = g_idb_io_buf[pos];
+          pos++;
+        }
+        fields[fidx][p] = '\0';
+        if (pos < len && g_idb_io_buf[pos] == delim) pos++;
+      }
+      for (k = 0u; ver_s[k] >= '0' && ver_s[k] <= '9'; ++k)
+        ver = ver * 10u + (uint32_t)(ver_s[k] - '0');
+      if (ver == 0u) continue;
+      if (idb_open(eng, orig, name, ver, &db) == IDB_OK &&
+          idb_create_store(db, store) == IDB_OK &&
+          idb_tx_begin(db, IDB_TX_READWRITE, &g_idb_load_tx) == IDB_OK) {
+        (void)idb_tx_put(&g_idb_load_tx, store, key, val);
+        (void)idb_tx_commit(&g_idb_load_tx);
+      }
+    }
+  }
+#endif
+}
+
+static void idb_flush_disk(int private_mode) {
+  if (private_mode || !g_idb_normal) return;
+  g_idb_disk_writes++;
+#if !RTS_HOST_BUILD
+  {
+    size_t pos = 0u, d, s, r; int fd;
+    static const char magic[] = "CIDB1\n";
+    for (size_t m = 0u; m + 1u < sizeof(magic); ++m) g_idb_io_buf[pos++] = magic[m];
+    for (d = 0u; d < IDB_MAX_DBS; ++d) {
+      const struct idb_db *db = &g_idb_normal->dbs[d];
+      if (!db->used) continue;
+      for (s = 0u; s < IDB_MAX_STORES; ++s) {
+        const struct idb_store *st = &db->stores[s];
+        if (!st->used) continue;
+        for (r = 0u; r < IDB_MAX_RECORDS; ++r) {
+          const struct idb_record *rc = &st->records[r];
+          char vbuf[16]; int vn = 0, pi; uint32_t v = db->version; size_t need = 8u;
+          const char *parts[6];
+          if (!rc->used) continue;
+          if (v == 0u) vbuf[vn++] = '0';
+          else while (v > 0u && vn < 15) { vbuf[vn++] = (char)('0' + (v % 10u)); v /= 10u; }
+          for (int a = 0; a < vn / 2; ++a) { char t = vbuf[a]; vbuf[a] = vbuf[vn - 1 - a]; vbuf[vn - 1 - a] = t; }
+          vbuf[vn] = '\0';
+          parts[0] = db->origin; parts[1] = db->name; parts[2] = vbuf;
+          parts[3] = st->name; parts[4] = rc->key; parts[5] = rc->val;
+          for (pi = 0; pi < 6; ++pi) { size_t l = 0u; while (parts[pi][l]) l++; need += l + 1u; }
+          if (pos + need >= sizeof(g_idb_io_buf)) break;
+          for (pi = 0; pi < 6; ++pi) {
+            size_t l = 0u;
+            while (parts[pi][l]) { char c = parts[pi][l++]; g_idb_io_buf[pos++] = (c == '\n' || c == '\t') ? ' ' : c; }
+            g_idb_io_buf[pos++] = (pi == 5) ? '\n' : '\t';
+          }
+        }
+      }
+    }
+    fd = capy_open(IDB_DISK_TMP, CAPY_O_WRONLY | CAPY_O_CREAT | CAPY_O_TRUNC);
+    if (fd >= 0) {
+      long ok = (capy_write(fd, g_idb_io_buf, pos) == (long)pos);
+      (void)capy_close(fd);
+      if (ok) (void)capy_rename(IDB_DISK_TMP, IDB_DISK_FILE);
+      else (void)capy_unlink(IDB_DISK_TMP);
+    }
+  }
+#endif
+}
+
+int browser_rt_idb_open(const char *origin, int private_mode, const char *name,
+                        uint32_t version, struct idb_db **out_db) {
+  struct idb_engine *eng;
+  if (!origin || !origin[0] || idb_rt_eq_c(origin, "null")) return IDB_ERR_INVAL;
+  if (!private_mode) idb_load_disk_once();
+  eng = idb_ensure_engine(private_mode);
+  return eng ? idb_open(eng, origin, name, version, out_db) : IDB_ERR_QUOTA;
+}
+int browser_rt_idb_create_store(struct idb_db *db, const char *s) { return idb_create_store(db, s); }
+int browser_rt_idb_tx_begin(struct idb_db *db, enum idb_tx_mode m, struct idb_tx *tx) { return idb_tx_begin(db, m, tx); }
+int browser_rt_idb_tx_put(struct idb_tx *tx, const char *s, const char *k, const char *v, int pm) { (void)pm; return idb_tx_put(tx, s, k, v); }
+int browser_rt_idb_tx_get(const struct idb_tx *tx, const char *s, const char *k, char *out, size_t cap) { return idb_tx_get(tx, s, k, out, cap); }
+int browser_rt_idb_tx_delete(struct idb_tx *tx, const char *s, const char *k, int pm) { (void)pm; return idb_tx_delete(tx, s, k); }
+int browser_rt_idb_tx_commit(struct idb_tx *tx, int pm) {
+  int rc = idb_tx_commit(tx);
+  if (rc == IDB_OK && !pm && tx && tx->mode == IDB_TX_READWRITE) idb_flush_disk(0);
+  return rc;
+}
+int browser_rt_idb_tx_abort(struct idb_tx *tx) { return idb_tx_abort(tx); }
+void browser_rt_idb_clear_private(void) { if (g_idb_private) idb_engine_init(g_idb_private); }
+void browser_rt_idb_reset_all(void) {
+  if (g_idb_normal) idb_engine_init(g_idb_normal);
+  if (g_idb_private) idb_engine_init(g_idb_private);
+  g_idb_loaded = 0; g_idb_disk_writes = 0u;
+}
+uint32_t browser_rt_idb_disk_writes(void) { return g_idb_disk_writes; }

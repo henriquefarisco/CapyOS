@@ -43,8 +43,10 @@ struct shm_object {
 struct shm_mapping {
   uint8_t used;
   uint8_t vmm_mapped;
-  uint16_t pad;
+  uint8_t dup_noted;
+  uint8_t peer_charged;
   uint32_t pid;
+  uint32_t container_id;
   uint32_t obj_idx;
   uint32_t obj_gen;
   uint32_t perms;
@@ -142,7 +144,7 @@ static void shm_try_reclaim_locked(struct shm_object *o) {
     o->frames = NULL;
   }
   if (o->container_id != 0u && o->page_count != 0u) {
-    (void)o->container_id;
+    container_uncharge_shm_pages(o->container_id, o->page_count);
   }
   si_zero_mem(o->grants, sizeof(o->grants));
   o->used = 0u;
@@ -160,16 +162,29 @@ static struct ipc_channel *ipc_lookup_locked(struct capy_gen_handle h) {
 
 static void shm_ipc_reset_tables(void) {
   uint64_t flags = si_lock();
+  for (size_t i = 0u; i < SHM_MAX_MAPPINGS; ++i) {
+    if (g_maps[i].used && g_maps[i].peer_charged && g_maps[i].container_id != 0u) {
+      container_uncharge_shm_pages(g_maps[i].container_id, g_maps[i].page_count);
+    }
+    if (g_maps[i].used && g_maps[i].dup_noted && g_maps[i].container_id != 0u) {
+      container_shm_note_vmm_unmap(g_maps[i].container_id, g_maps[i].page_count);
+    }
+  }
   for (size_t i = 0u; i < SHM_MAX_OBJECTS; ++i) {
-    if (g_shm[i].used && g_shm[i].frames) {
-      for (uint32_t p = 0u; p < g_shm[i].page_count; ++p) {
-        uint64_t phys = g_shm[i].frames[p];
-        if (phys != 0u && pmm_frame_refcount_dec(phys) == 0u) {
-          pmm_free_page(phys);
-        }
+    if (g_shm[i].used) {
+      if (g_shm[i].container_id != 0u && g_shm[i].page_count != 0u) {
+        container_uncharge_shm_pages(g_shm[i].container_id, g_shm[i].page_count);
       }
-      kfree(g_shm[i].frames);
-      g_shm[i].frames = NULL;
+      if (g_shm[i].frames) {
+        for (uint32_t p = 0u; p < g_shm[i].page_count; ++p) {
+          uint64_t phys = g_shm[i].frames[p];
+          if (phys != 0u && pmm_frame_refcount_dec(phys) == 0u) {
+            pmm_free_page(phys);
+          }
+        }
+        kfree(g_shm[i].frames);
+        g_shm[i].frames = NULL;
+      }
     }
     si_zero_mem(&g_shm[i], sizeof(g_shm[i]));
   }
@@ -181,7 +196,9 @@ static void shm_ipc_reset_tables(void) {
 }
 
 void shm_ipc_init(void) {
+  extern void capy_ipc_origin_init(void) __attribute__((weak));
   shm_ipc_reset_tables();
+  if (capy_ipc_origin_init) capy_ipc_origin_init();
 }
 
 int shm_create(uint32_t owner_pid, uint32_t container_id, uint64_t size,
@@ -204,11 +221,12 @@ int shm_create(uint32_t owner_pid, uint32_t container_id, uint64_t size,
     return CAPY_ERR_BADSIZE;
   }
   pages = (uint32_t)pages64;
-  if (container_id != 0u && !container_check_ram_alloc(container_id, pages)) {
+  if (container_id != 0u && container_charge_shm_pages(container_id, pages) != 0) {
     return CAPY_ERR_NOMEM;
   }
   frames = (uint64_t *)kmalloc((size_t)pages * sizeof(uint64_t));
   if (!frames) {
+    container_uncharge_shm_pages(container_id, pages);
     return CAPY_ERR_NOMEM;
   }
   si_zero_mem(frames, (size_t)pages * sizeof(uint64_t));
@@ -219,6 +237,7 @@ int shm_create(uint32_t owner_pid, uint32_t container_id, uint64_t size,
         if (pmm_frame_refcount_dec(frames[j]) == 0u) pmm_free_page(frames[j]);
       }
       kfree(frames);
+      container_uncharge_shm_pages(container_id, pages);
       return CAPY_ERR_NOMEM;
     }
 #if defined(__x86_64__) && !defined(UNIT_TEST)
@@ -241,6 +260,7 @@ int shm_create(uint32_t owner_pid, uint32_t container_id, uint64_t size,
       if (pmm_frame_refcount_dec(frames[i]) == 0u) pmm_free_page(frames[i]);
     }
     kfree(frames);
+    container_uncharge_shm_pages(container_id, pages);
     return CAPY_ERR_NOMEM;
   }
   gen = g_shm_next_gen++;
@@ -342,7 +362,32 @@ int shm_map(uint32_t caller_pid, struct capy_gen_handle handle,
   vmm_flags = VMM_PAGE_USER | VMM_PAGE_NX;
   if (req_perms & SHM_PERM_WRITE) vmm_flags |= VMM_PAGE_WRITE;
 
+  uint32_t caller_cid = 0u;
+  uint8_t dup_noted = 0u;
+  uint8_t peer_charged = 0u;
   proc = process_by_pid(caller_pid);
+  caller_cid = proc ? proc->container_id : 0u;
+  /* Charge SHM mapped physical pages BEFORE mapping (zero double-charge):
+   * - Same container as creator: already charged in shm_pages; if VMM maps
+   *   the pages into as->rss_pages, note dup so sum_rss subtracts it once.
+   * - Different container: charge/check caller container before mapping. */
+  if (caller_cid != 0u && caller_cid != o->container_id) {
+#if !defined(UNIT_TEST)
+    if (proc && proc->address_space) {
+      if (container_check_ram_alloc(caller_cid, pages) != 0) {
+        si_unlock(flags);
+        return CAPY_ERR_NOMEM;
+      }
+    } else
+#endif
+    {
+      if (container_charge_shm_pages(caller_cid, pages) != 0) {
+        si_unlock(flags);
+        return CAPY_ERR_NOMEM;
+      }
+      peer_charged = 1u;
+    }
+  }
   if (proc && proc->address_space) {
 #if !defined(UNIT_TEST)
     uint32_t mapped_i = 0u;
@@ -353,11 +398,16 @@ int shm_map(uint32_t caller_pid, struct capy_gen_handle handle,
           (void)vmm_unmap_page(proc->address_space,
                                va + (uint64_t)j * VMM_PAGE_SIZE);
         }
+        if (peer_charged) container_uncharge_shm_pages(caller_cid, pages);
         si_unlock(flags);
         return CAPY_ERR_NOMEM;
       }
     }
     mapped = 1u;
+    if (caller_cid != 0u && caller_cid == o->container_id) {
+      container_shm_note_vmm_map(caller_cid, pages);
+      dup_noted = 1u;
+    }
 #else
     (void)vmm_flags;
 #endif
@@ -366,7 +416,10 @@ int shm_map(uint32_t caller_pid, struct capy_gen_handle handle,
   o->map_refs++;
   g_maps[mslot].used = 1u;
   g_maps[mslot].vmm_mapped = mapped;
+  g_maps[mslot].dup_noted = dup_noted;
+  g_maps[mslot].peer_charged = peer_charged;
   g_maps[mslot].pid = caller_pid;
+  g_maps[mslot].container_id = caller_cid;
   g_maps[mslot].obj_idx = handle.id - 1u;
   g_maps[mslot].obj_gen = handle.generation;
   g_maps[mslot].perms = req_perms;
@@ -391,6 +444,12 @@ static void shm_unmap_slot_locked(size_t mslot) {
                            m->virt_addr + (uint64_t)i * VMM_PAGE_SIZE);
     }
 #endif
+  }
+  if (m->dup_noted && m->container_id != 0u) {
+    container_shm_note_vmm_unmap(m->container_id, m->page_count);
+  }
+  if (m->peer_charged && m->container_id != 0u) {
+    container_uncharge_shm_pages(m->container_id, m->page_count);
   }
   if (o->used && o->generation == m->obj_gen && o->frames) {
     for (uint32_t i = 0u; i < m->page_count && i < o->page_count; ++i) {
@@ -699,6 +758,10 @@ void shm_ipc_on_process_exit(uint32_t pid) {
     }
   }
   si_unlock(flags);
+  {
+    extern void capy_ipc_origin_on_process_exit(uint32_t pid) __attribute__((weak));
+    if (capy_ipc_origin_on_process_exit) capy_ipc_origin_on_process_exit(pid);
+  }
 }
 
 void shm_ipc_stats_get(struct shm_ipc_stats *out) {

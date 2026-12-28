@@ -65,6 +65,8 @@ int audio_service_play_test_tone(uint32_t app_id);
 void audio_service_stop(void);
 /* Stops one application's source (or its tone); other applications keep
  * playing. -1 when that application has nothing playing. */
+/* The stream remains owned and active while paused. */
+int audio_service_set_paused(uint32_t app, uint64_t playback_id, int paused);
 int audio_service_stop_app(uint32_t app_id);
 /* Per-application view: playing/completed/frames/playback_id of that
  * application's source; zeros when it has none. Global fields as get_status. */
@@ -78,6 +80,7 @@ int audio_service_get_app_levels(uint32_t app_id, uint16_t *left, uint16_t *righ
  * worker retains no desktop/session/PCM pointer outside the serialized engine.
  * Play/stop/gain remain single foreground-owner commands, never IRQ calls. */
 int audio_service_start_worker(void);
+int audio_service_ensure_astream_running(void);
 #ifdef CAPYOS_MEDIA_PLAYER_SMOKE
 int audio_service_smoke_preemption(void);
 int audio_service_smoke_guarded_playback(void);

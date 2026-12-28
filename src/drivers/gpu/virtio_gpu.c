@@ -2,6 +2,7 @@
 #include "arch/x86_64/timebase.h"
 #include "drivers/pcie.h"
 #include "kernel/log/klog.h"
+#include "kernel/media_stream_abi.h"
 #include "memory/kmem.h"
 #include "memory/pmm.h"
 #include "memory/vmm.h"
@@ -179,6 +180,7 @@ struct virtio_gpu_state {
   uint32_t width;
   uint32_t height;
   uint32_t resource_id;
+  struct capy_surface_slot slot;
 };
 
 static struct virtio_gpu_state g_vgpu;
@@ -466,7 +468,12 @@ int virtio_gpu_init(uint32_t target_w, uint32_t target_h) {
   g_vgpu.width = target_w;
   g_vgpu.height = target_h;
   g_vgpu.resource_id = VGPU_RESOURCE_ID;
-  size_t fb_bytes = (size_t)target_w * (size_t)target_h * sizeof(uint32_t);
+  uint64_t fb_bytes64 = (uint64_t)target_w * (uint64_t)target_h * sizeof(uint32_t);
+  if (fb_bytes64 == 0u || fb_bytes64 > (uint64_t)UINT32_MAX) {
+    virtio_gpu_shutdown();
+    return -1;
+  }
+  size_t fb_bytes = (size_t)fb_bytes64;
   g_vgpu.backing_pages = (fb_bytes + PMM_PAGE_SIZE - 1u) / PMM_PAGE_SIZE;
   g_vgpu.backing_phys = pmm_alloc_pages(g_vgpu.backing_pages);
   if (!g_vgpu.backing_phys) {
@@ -518,6 +525,7 @@ int virtio_gpu_init(uint32_t target_w, uint32_t target_h) {
     return -1;
   }
 
+  (void)capy_surf_resize_reset(&g_vgpu.slot, target_w, target_h, target_w * 4u);
   g_vgpu.active = 1;
   klog(KLOG_INFO, "[virtio-gpu] 2D scanout resource ready.");
   return 0;
@@ -538,6 +546,7 @@ void virtio_gpu_get_mode(uint32_t *out_w, uint32_t *out_h) {
 
 int virtio_gpu_set_mode(uint32_t width, uint32_t height) {
   if (!g_vgpu.active) return -1;
+  if (g_vgpu.slot.state == CAPY_SURF_DISPLAYING) return -1;
   if (width < 640u || width > 3840u || height < 480u || height > 2160u) {
     return -1;
   }
@@ -648,13 +657,98 @@ int virtio_gpu_set_mode(uint32_t width, uint32_t height) {
   g_vgpu.backing_phys = new_phys;
   g_vgpu.backing_pages = new_pages;
   g_vgpu.backing = new_backing;
+  (void)capy_surf_resize_reset(&g_vgpu.slot, width, height, width * 4u);
   if (old_phys && old_pages) pmm_free_pages(old_phys, old_pages);
+  return 0;
+}
+
+static int vgpu_union_clamped_rects(uint32_t w, uint32_t h,
+                                    const struct gui_rect *rects, uint32_t count,
+                                    uint32_t *ox, uint32_t *oy,
+                                    uint32_t *ow, uint32_t *oh) {
+  int found = 0;
+  uint32_t ux0 = w, uy0 = h, ux1 = 0u, uy1 = 0u;
+  for (uint32_t i = 0u; i < count; ++i) {
+    int32_t x0 = rects[i].x < 0 ? 0 : rects[i].x;
+    int32_t y0 = rects[i].y < 0 ? 0 : rects[i].y;
+    int64_t x1 = (int64_t)rects[i].x + (int64_t)rects[i].width;
+    int64_t y1 = (int64_t)rects[i].y + (int64_t)rects[i].height;
+    if (x1 > (int64_t)w) x1 = (int64_t)w;
+    if (y1 > (int64_t)h) y1 = (int64_t)h;
+    if (x0 >= x1 || y0 >= y1) continue;
+    if ((uint32_t)x0 < ux0) ux0 = (uint32_t)x0;
+    if ((uint32_t)y0 < uy0) uy0 = (uint32_t)y0;
+    if ((uint32_t)x1 > ux1) ux1 = (uint32_t)x1;
+    if ((uint32_t)y1 > uy1) uy1 = (uint32_t)y1;
+    found = 1;
+  }
+  if (!found) return 0;
+  *ox = ux0; *oy = uy0; *ow = ux1 - ux0; *oh = uy1 - uy0;
+  return 1;
+}
+
+static int vgpu_cpu_blit_clamped(const uint32_t *src, uint32_t src_stride_px,
+                                 uint32_t x0, uint32_t y0,
+                                 uint32_t cw, uint32_t ch) {
+  if (src == g_vgpu.backing) return 0;
+  if ((uint64_t)x0 + (uint64_t)cw > (uint64_t)src_stride_px) return -1;
+  if (x0 == 0u && cw == g_vgpu.width && src_stride_px == g_vgpu.width) {
+    kmemcpy(g_vgpu.backing + (size_t)y0 * g_vgpu.width,
+            src + (size_t)y0 * src_stride_px,
+            (size_t)ch * (size_t)cw * sizeof(uint32_t));
+  } else {
+    for (uint32_t r = 0u; r < ch; ++r) {
+      uint32_t gy = y0 + r;
+      kmemcpy(g_vgpu.backing + (size_t)gy * g_vgpu.width + (size_t)x0,
+              src + (size_t)gy * src_stride_px + (size_t)x0,
+              (size_t)cw * sizeof(uint32_t));
+    }
+  }
+  return 0;
+}
+
+int virtio_gpu_surface_status(struct capy_surface_slot *out) {
+  if (!out) return -1;
+  *out = g_vgpu.slot;
   return 0;
 }
 
 void virtio_gpu_present_rects(const uint32_t *src, uint32_t src_stride_px,
                               const struct gui_rect *rects, uint32_t count) {
+  uint32_t ux = 0u, uy = 0u, uw = 0u, uh = 0u, gen;
   if (!g_vgpu.active || !src || !rects || count == 0u || !g_vgpu.backing) return;
+  if (g_vgpu.slot.state == CAPY_SURF_DISPLAYING) return;
+  if (!vgpu_union_clamped_rects(g_vgpu.width, g_vgpu.height, rects, count,
+                                &ux, &uy, &uw, &uh)) {
+    return;
+  }
+  if (g_vgpu.slot.width != g_vgpu.width || g_vgpu.slot.height != g_vgpu.height) {
+    if (capy_surf_resize_reset(&g_vgpu.slot, g_vgpu.width, g_vgpu.height,
+                               g_vgpu.width * 4u) != 0) return;
+  }
+  if (capy_surf_begin_write(&g_vgpu.slot, g_vgpu.width, g_vgpu.height,
+                            g_vgpu.width * 4u) != 0) return;
+
+  for (uint32_t i = 0u; i < count; ++i) {
+    int32_t x0 = rects[i].x < 0 ? 0 : rects[i].x;
+    int32_t y0 = rects[i].y < 0 ? 0 : rects[i].y;
+    int64_t x1 = (int64_t)rects[i].x + (int64_t)rects[i].width;
+    int64_t y1 = (int64_t)rects[i].y + (int64_t)rects[i].height;
+    if (x1 > (int64_t)g_vgpu.width) x1 = (int64_t)g_vgpu.width;
+    if (y1 > (int64_t)g_vgpu.height) y1 = (int64_t)g_vgpu.height;
+    if (x0 >= x1 || y0 >= y1) continue;
+    if (vgpu_cpu_blit_clamped(src, src_stride_px, (uint32_t)x0, (uint32_t)y0,
+                              (uint32_t)(x1 - x0), (uint32_t)(y1 - y0)) != 0) {
+      g_vgpu.slot.state = CAPY_SURF_FREE;
+      return;
+    }
+  }
+  if (capy_surf_commit_ready(&g_vgpu.slot, ux, uy, uw, uh) != 0) {
+    g_vgpu.slot.state = CAPY_SURF_FREE;
+    return;
+  }
+  gen = g_vgpu.slot.generation;
+  if (capy_surf_acquire_display(&g_vgpu.slot, gen) != 0) return;
 
   for (uint32_t i = 0u; i < count; ++i) {
     int32_t x0 = rects[i].x < 0 ? 0 : rects[i].x;
@@ -667,21 +761,6 @@ void virtio_gpu_present_rects(const uint32_t *src, uint32_t src_stride_px,
 
     uint32_t cw = (uint32_t)(x1 - x0);
     uint32_t ch = (uint32_t)(y1 - y0);
-    if (src != g_vgpu.backing) {
-      if (x0 == 0 && cw == g_vgpu.width && src_stride_px == g_vgpu.width) {
-        kmemcpy(g_vgpu.backing + (size_t)y0 * g_vgpu.width,
-                src + (size_t)y0 * src_stride_px,
-                (size_t)ch * (size_t)cw * sizeof(uint32_t));
-      } else {
-        for (uint32_t r = 0u; r < ch; ++r) {
-          uint32_t gy = (uint32_t)y0 + r;
-          kmemcpy(g_vgpu.backing + (size_t)gy * g_vgpu.width + (size_t)x0,
-                  src + (size_t)gy * src_stride_px + (size_t)x0,
-                  (size_t)cw * sizeof(uint32_t));
-        }
-      }
-    }
-
     struct vgpu_transfer_to_host_2d xfer;
     vgpu_zero(&xfer, sizeof(xfer));
     xfer.hdr.type = VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D;
@@ -699,10 +778,26 @@ void virtio_gpu_present_rects(const uint32_t *src, uint32_t src_stride_px,
     fl.r = xfer.r;
     fl.resource_id = g_vgpu.resource_id;
     if (submit_ctrl_pair_sync(&xfer, sizeof(xfer), sizeof(struct vgpu_ctrl_hdr),
-                              &fl, sizeof(fl), sizeof(struct vgpu_ctrl_hdr)) != 0)
+                              &fl, sizeof(fl), sizeof(struct vgpu_ctrl_hdr)) != 0) {
+      /* Release slot before returning so caller fallback never sees stuck state. */
+      (void)capy_surf_release_display(&g_vgpu.slot, gen);
       return;
+    }
   }
+  (void)capy_surf_release_display(&g_vgpu.slot, gen);
 }
+
+#ifdef UNIT_TEST
+void virtio_gpu_test_bind(uint32_t *backing, uint32_t w, uint32_t h) {
+  vgpu_zero(&g_vgpu, sizeof(g_vgpu));
+  g_vgpu.backing = backing;
+  g_vgpu.width = w;
+  g_vgpu.height = h;
+  g_vgpu.active = (backing && w && h) ? 1 : 0;
+  if (g_vgpu.active) (void)capy_surf_resize_reset(&g_vgpu.slot, w, h, w * 4u);
+}
+void virtio_gpu_test_set_state(uint32_t st) { g_vgpu.slot.state = st; }
+#endif
 
 void virtio_gpu_shutdown(void) {
   g_vgpu.active = 0;
@@ -718,4 +813,5 @@ void virtio_gpu_shutdown(void) {
   g_vgpu.backing_phys = 0u;
   g_vgpu.q_phys = 0u;
   g_vgpu.cmd_phys = 0u;
+  vgpu_zero(&g_vgpu.slot, sizeof(g_vgpu.slot));
 }

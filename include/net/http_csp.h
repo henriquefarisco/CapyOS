@@ -11,6 +11,8 @@
 
 #define HTTP_CSP_MAX_SOURCES 12u
 #define HTTP_CSP_SOURCE_MAX  64u
+#define HTTP_CSP_MAX_NONCES  8u
+#define HTTP_CSP_NONCE_MAX   64u
 
 enum http_csp_directive {
   HTTP_CSP_DEFAULT_SRC = 0,
@@ -31,6 +33,8 @@ struct http_csp_rule {
   int allow_unsafe_inline;
   size_t host_count;
   char hosts[HTTP_CSP_MAX_SOURCES][HTTP_CSP_SOURCE_MAX];
+  size_t nonce_count;
+  char nonces[HTTP_CSP_MAX_NONCES][HTTP_CSP_NONCE_MAX];
 };
 
 struct http_csp_policy {
@@ -49,6 +53,12 @@ void http_csp_parse_header(struct http_csp_policy *policy, const char *value);
 
 /* Returns 1 if inline <script> execution is allowed under `policy`. */
 int http_csp_allow_inline_script(const struct http_csp_policy *policy);
+
+/* W3C CSP2/3 inline <script nonce="..."> check (constant-time comparison).
+ * When a policy specifies one or more nonces, 'unsafe-inline' is ignored per
+ * CSP2 §4.2 (use http_csp_allow_inline_script() only when no nonce exists). */
+int http_csp_allow_inline_script_nonce(const struct http_csp_policy *policy,
+                                       const char *nonce);
 
 /* Returns 1 if inline <style> is allowed under `policy`. */
 int http_csp_allow_inline_style(const struct http_csp_policy *policy);

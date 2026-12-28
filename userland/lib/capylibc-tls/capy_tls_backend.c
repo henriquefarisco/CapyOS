@@ -11,7 +11,7 @@
 extern const br_x509_trust_anchor *capyos_tls_trust_anchors(void);
 extern size_t capyos_tls_trust_anchor_count(void);
 
-static const char *const g_capy_tls_alpn_protocols[] = { "http/1.1" };
+static const char *g_capy_tls_alpn_protocols[] = { "http/1.1" };
 
 /* BearSSL's ssl_engine references br_prng_seeder_system (sysrng.c is not
  * linked); CapyOS seeds the DRBG explicitly via SYS_GETRANDOM, so this
@@ -91,8 +91,72 @@ static void capy_tls_engine_set_time(struct capy_tls_context *ctx) {
   capy_tls_unix_to_x509_time((uint64_t)unix_time, &days, &seconds);
   br_x509_minimal_set_time(&ctx->bearssl_x509, days, seconds);
 }
+static int t13_sock_read(void *ctx, uint8_t *buf, size_t len) {
+  return capy_tls_engine_socket_read(ctx, buf, len);
+}
+
+static int t13_sock_write(void *ctx, const uint8_t *buf, size_t len) {
+  return capy_tls_engine_socket_write(ctx, buf, len);
+}
+
+/* Bounded clean TLS 1.2 fallback cache: populated ONLY when a peer sends a
+ * valid ServerHello(0x0303) with NO supported_versions=0x0304 and NO RFC 8446
+ * §4.1.3 downgrade sentinel. Never populated on cert/sig/Finished/alert error. */
+#define CAPY_TLS12_FALLBACK_SLOTS 8u
+struct t12_fb_entry {
+  char host[CAPY_TLS_HOSTNAME_BUFFER_LEN];
+  long expires_sec;
+  uint8_t used;
+};
+static struct t12_fb_entry g_t12_fb[CAPY_TLS12_FALLBACK_SLOTS];
+static int g_t12_fb_hint = 0;
+
+static int t12_host_eq(const char *a, const char *b) {
+  size_t i = 0u;
+  while (a[i] && b[i]) {
+    char ca = a[i], cb = b[i];
+    if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + 32);
+    if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + 32);
+    if (ca != cb) return 0;
+    i++;
+  }
+  return a[i] == '\0' && b[i] == '\0';
+}
+
+static int t12_fb_lookup(const char *host, long now) {
+  for (size_t i = 0u; i < CAPY_TLS12_FALLBACK_SLOTS; ++i) {
+    if (g_t12_fb[i].used && t12_host_eq(g_t12_fb[i].host, host)) {
+      if (now >= g_t12_fb[i].expires_sec) { g_t12_fb[i].used = 0u; return 0; }
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void t12_fb_record(const char *host, long now) {
+  size_t slot = 0u, i;
+  for (i = 0u; i < CAPY_TLS12_FALLBACK_SLOTS; ++i) {
+    if (!g_t12_fb[i].used || t12_host_eq(g_t12_fb[i].host, host)) {
+      slot = i; break;
+    }
+  }
+  for (i = 0u; host[i] && i + 1u < sizeof(g_t12_fb[slot].host); ++i)
+    g_t12_fb[slot].host[i] = host[i];
+  g_t12_fb[slot].host[i] = '\0';
+  g_t12_fb[slot].expires_sec = now + 300L;
+  g_t12_fb[slot].used = 1u;
+}
 #endif /* CAPYOS_TLS_USERLAND_HANDSHAKE */
 
+int capy_tls_last_tls12_fallback_hint(void) {
+#ifdef CAPYOS_TLS_USERLAND_HANDSHAKE
+  return g_t12_fb_hint;
+#else
+  return 0;
+#endif
+}
+
+#ifndef CAPYOS_TLS_USERLAND_HANDSHAKE
 static void capy_tls_backend_state_zero(
     struct capy_tls_backend_state *state) {
   uint8_t *p = (uint8_t *)state;
@@ -263,6 +327,7 @@ static int capy_tls_backend_prepare_state(struct capy_tls_context *ctx) {
   ctx->backend.timeout_ms = ctx->config.timeout_ms;
   return 1;
 }
+#endif /* !CAPYOS_TLS_USERLAND_HANDSHAKE */
 
 capy_tls_err_t capy_tls_backend_connect(struct capy_tls_context *ctx) {
 #ifdef CAPYOS_TLS_USERLAND_HANDSHAKE
@@ -275,9 +340,17 @@ capy_tls_err_t capy_tls_backend_connect(struct capy_tls_context *ctx) {
 
   if (!ctx) return CAPY_TLS_EINVAL;
   ctx->bearssl_connected = 0;
+  ctx->tls13_active = 0;
+  g_t12_fb_hint = 0;
   if (ctx->socket_fd < 0) return CAPY_TLS_EINVAL;
   if (!tls_hostname_policy_valid(ctx->hostname)) return CAPY_TLS_EINVAL;
-  if (!capy_tls_backend_config_ready(&ctx->config)) return CAPY_TLS_EINVAL;
+  if (ctx->config.verify_peer != 1 ||
+      (ctx->config.ca_cert && ctx->config.ca_cert_len == 0) ||
+      (!ctx->config.ca_cert && ctx->config.ca_cert_len > 0) ||
+      ctx->config.timeout_ms < CAPY_TLS_TIMEOUT_MIN_MS ||
+      ctx->config.timeout_ms > CAPY_TLS_TIMEOUT_MAX_MS) {
+    return CAPY_TLS_EINVAL;
+  }
   /* Custom CA pinning is not wired into the userland engine yet. */
   if (ctx->config.ca_cert || ctx->config.ca_cert_len) return CAPY_TLS_EUNSUPPORTED;
 
@@ -285,14 +358,63 @@ capy_tls_err_t capy_tls_backend_connect(struct capy_tls_context *ctx) {
   anchor_count = capyos_tls_trust_anchor_count();
   if (!anchors || anchor_count == 0u) return CAPY_TLS_ESTATE;
 
+  /* Try RFC 8446 TLS 1.3 first unless this host cleanly negotiated TLS 1.2
+   * without any downgrade sentinel within the last 300s. */
+  {
+    long now_s = capy_clock_realtime();
+    if (now_s < 0) now_s = 0;
+    if (!t12_fb_lookup(ctx->hostname, now_s)) {
+      uint8_t entropy[96];
+      uint32_t days = 0u, secs = 0u;
+      struct capy_t13_io io = { t13_sock_read, t13_sock_write, ctx };
+      const char *const *alpn_p = (ctx->alpn_count > 0u)
+                                      ? ctx->alpn_ptrs
+                                      : g_capy_tls_alpn_protocols;
+      size_t alpn_n = (ctx->alpn_count > 0u) ? ctx->alpn_count : 1u;
+      int rc13;
+      if (capy_getrandom(entropy, sizeof(entropy), 0) != (long)sizeof(entropy))
+        return CAPY_TLS_ESTATE;
+      capy_tls_unix_to_x509_time((uint64_t)now_s, &days, &secs);
+      rc13 = capy_t13_connect(&ctx->tls13, io, ctx->bearssl_iobuf,
+                              sizeof(ctx->bearssl_iobuf), ctx->hostname,
+                              alpn_p, alpn_n, &ctx->bearssl_x509,
+                              anchors, anchor_count, days, secs,
+                              entropy, sizeof(entropy));
+      capy_tls_secure_zero(entropy, sizeof(entropy));
+      if (rc13 == CAPY_T13_OK) {
+        ctx->tls13_active = 1;
+        ctx->bearssl_connected = 1;
+        ctx->backend.session_resumed = 0;
+        ctx->backend.negotiated_version = 0x0304u;
+        ctx->backend.negotiated_cipher = ctx->tls13.cipher_suite;
+        ctx->backend.trust_anchor_count = (uint32_t)anchor_count;
+        return CAPY_TLS_OK;
+      }
+      if (rc13 == CAPY_T13_FALLBACK_TLS12) {
+        /* Clean ServerHello(0x0303) without downgrade sentinel: caller may
+         * open a fresh TCP socket and retry (will use BearSSL TLS 1.2). */
+        t12_fb_record(ctx->hostname, now_s);
+        g_t12_fb_hint = 1;
+        return CAPY_TLS_EUNSUPPORTED;
+      }
+      /* Fail-closed: NEVER downgrade on cert/sig/Finished/downgrade/alert! */
+      return CAPY_TLS_ESTATE;
+    }
+  }
+
   br_ssl_client_init_full(&ctx->bearssl_client, &ctx->bearssl_x509,
                           anchors, anchor_count);
   capy_tls_engine_set_time(ctx);
   br_ssl_engine_set_buffer(&ctx->bearssl_client.eng, ctx->bearssl_iobuf,
                            sizeof ctx->bearssl_iobuf, 1);
   br_ssl_engine_set_versions(&ctx->bearssl_client.eng, BR_TLS12, BR_TLS12);
-  br_ssl_engine_set_protocol_names(&ctx->bearssl_client.eng,
-                                   g_capy_tls_alpn_protocols, 1u);
+  if (ctx->alpn_count > 0u) {
+    br_ssl_engine_set_protocol_names(&ctx->bearssl_client.eng,
+                                     ctx->alpn_ptrs, ctx->alpn_count);
+  } else {
+    br_ssl_engine_set_protocol_names(&ctx->bearssl_client.eng,
+                                     g_capy_tls_alpn_protocols, 1u);
+  }
   br_ssl_session_parameters cached_params;
   br_ssl_session_parameters negotiated_params;
   uint64_t anchor_hash = capy_tls_fnv1a64(ctx->config.ca_cert,

@@ -47,5 +47,29 @@ int futex_validate_thread_args(uint64_t entry_rip, uint64_t user_rsp,
                                uint64_t tls_base);
 
 #define FUTEX_MAX_THREADS_PER_PROC 32u
+#define FUTEX_THREAD_RECORDS_MAX   128u
+
+#define CAPY_THREAD_FLAG_DETACHED   0x01u
+#define CAPY_THREAD_FLAG_VALID_MASK 0x01u
+
+/* P10b: pure validator for optional guard page below a per-thread user stack.
+ * When guard_va != 0, it must be canonical user, page-aligned, strictly below
+ * [user_rsp - 16, user_rsp), and non-overlapping. */
+int futex_validate_guard_page(uint64_t user_rsp, uint64_t guard_va);
+
+/* P10b: detached exit-record table so SYS_THREAD_JOIN never dereferences a
+ * recycled struct task slot even if scheduler_tick reaps a zombie thread. */
+void futex_thread_rec_reset(void);
+int futex_thread_rec_register(uint32_t tgid, uint32_t tid, uint8_t detached);
+void futex_thread_rec_mark_exit(uint32_t tgid, uint32_t tid, int exit_code);
+int futex_thread_rec_join_begin(uint32_t tgid, uint32_t tid,
+                                int *out_exited, int *out_code);
+void futex_thread_rec_join_finish(uint32_t tgid, uint32_t tid);
+void futex_thread_rec_on_process_exit(uint32_t tgid);
+uint32_t futex_thread_rec_count(void);
+
+#ifdef CAPYOS_THREADS_SMOKE
+void futex_threads_smoke_emit(const char *marker);
+#endif
 
 #endif /* KERNEL_FUTEX_H */

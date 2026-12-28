@@ -134,9 +134,14 @@ void compositor_invalidate_rect(uint32_t id, struct gui_rect *rect) {
     damage = *rect;
     ++invalidations;
 }
-int inline_prompt_show(const char *title, const char *text, int32_t x, int32_t y,
-                        inline_prompt_submit_fn cb, void *ctx) {
-    (void)title; (void)text; (void)x; (void)y; (void)cb; (void)ctx; return 0;
+void fm_pick_audio(struct gui_window *win) { (void)win; }
+void fm_picker_detach(struct gui_window *win) { (void)win; }
+void file_activity_note(const char *path, enum file_event event) { (void)path; (void)event; }
+static int paused;
+int audio_service_set_paused(uint32_t app, uint64_t id, int pause) {
+    assert(app == MEDIA_PLAYER_APP_ID && id == mock_audio.playback_id);
+    paused = pause;
+    return 0;
 }
 int audio_service_get_status(struct audio_service_status *out) { *out = mock_audio; return 0; }
 int audio_service_play_wav_file(uint32_t app, const char *path) {
@@ -180,6 +185,10 @@ static void eof(void) {
 }
 int main(void) {
     reset_player();
+    mock_window.on_key(&mock_window, ' ', 0);
+    assert(paused && g_media.auto_advance && plays == 1 && !stops);
+    mock_window.on_key(&mock_window, ' ', 0);
+    assert(!paused && plays == 1 && !stops);
     assert(media_player_enqueue("/c.wav") == 0); /* Selection != playing track. */
     mock_audio.played_frames = 50;
     media_player_poll();

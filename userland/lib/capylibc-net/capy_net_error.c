@@ -57,6 +57,8 @@ const char *capy_net_strerror(capy_net_err_t err) {
     return "malformed HTTP response";
   case CAPY_NET_EUNSUPPORTED:
     return "feature not supported";
+  case CAPY_NET_EABORTED:
+    return "request aborted";
   }
   return "unknown network error";
 }
@@ -86,6 +88,8 @@ capy_net_stage_t capy_net_diagnose_stage(capy_net_err_t net_err,
   case CAPY_NET_ERECV:
     return CAPY_NET_STAGE_TCP;
   case CAPY_NET_EHTTP:
+    return CAPY_NET_STAGE_HTTP;
+  case CAPY_NET_EABORTED:
     return CAPY_NET_STAGE_HTTP;
   case CAPY_NET_EINVAL:
   case CAPY_NET_EPARSE:
